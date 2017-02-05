@@ -165,7 +165,13 @@ public class ParseDialog extends JDialog {
 									}
 								}, parser);
                 taskModel.removeAll();
-                contestName.setText(contest.description);
+                
+                Parser oj = (Parser) parserCombo.getSelectedItem();
+				if (oj.getName().equals("HDU")) {
+					contestName.setText("HDU");
+				} else {
+					contestName.setText(contest.description);
+				}
             }
         });
         JScrollPane contestScroll = new JScrollPane(contestList, JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED, JScrollPane.HORIZONTAL_SCROLLBAR_NEVER);

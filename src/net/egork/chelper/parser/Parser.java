@@ -10,7 +10,7 @@ import java.util.Collection;
  * @author Egor Kulikov (kulikov@devexperts.com)
  */
 public interface Parser {
-    public static final Parser[] PARSERS = {new CodeforcesParser(), new TimusParser(),
+    public static final Parser[] PARSERS = {new CodeforcesParser(), new HDUParser(), new TimusParser(),
 		new RCCParser(), new GCJParser(), new KattisParser()};
 
 	public Icon getIcon();

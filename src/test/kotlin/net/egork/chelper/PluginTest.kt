@@ -1,0 +1,122 @@
+package net.egork.chelper
+
+import com.intellij.execution.configurations.ConfigurationTypeUtil
+import com.intellij.openapi.actionSystem.ActionManager
+import com.intellij.openapi.application.ReadAction
+import com.intellij.testFramework.fixtures.LightJavaCodeInsightFixtureTestCase
+import net.egork.chelper.checkers.TokenChecker
+import net.egork.chelper.codegeneration.MainFileTemplate
+import net.egork.chelper.codegeneration.SolutionGenerator
+import net.egork.chelper.configurations.TaskConfigurationType
+import net.egork.chelper.task.StreamConfiguration
+import net.egork.chelper.task.Task
+import net.egork.chelper.task.Test
+import net.egork.chelper.task.TestType
+import net.egork.chelper.util.TaskUtilities
+import net.egork.chelper.util.Utilities
+
+class PluginTest : LightJavaCodeInsightFixtureTestCase() {
+    fun testPluginIsRegistered() {
+        val actions = ActionManager.getInstance()
+        for (id in listOf(
+            "newTaskCustom", "editTests", "archiveTask", "deleteTask", "newTask", "codeforces", "copySource",
+            "submitTask", "editProjectProperties", "unarchiveTask", "editTask", "bulkAdd", "CHelper.Group",
+        )) {
+            assertNotNull("action $id", actions.getAction(id))
+        }
+        val type = ConfigurationTypeUtil.findConfigurationType(TaskConfigurationType::class.java)
+        assertEquals("Task", type.id)
+        assertEquals("Task", type.configurationFactories.single().id)
+    }
+
+    fun testTaskJsonKeepsUrl() {
+        val task = sampleTask("TaskA", "main.TaskA").setUrl("https://codeforces.com/contest/1/problem/A")
+        val json = TaskUtilities.mapper.writeValueAsString(task)
+        val restored = TaskUtilities.mapper.readValue(json, Task::class.java)
+        assertEquals(task.url, restored.url)
+        assertEquals("main.TaskA", restored.taskClass)
+        // files written by older versions have no url
+        val old = TaskUtilities.mapper.readValue(json.replace(Regex(",?\\s*\"url\"\\s*:\\s*\"[^\"]*\""), ""), Task::class.java)
+        assertNull(old.url)
+    }
+
+    fun testJavaInliner() {
+        myFixture.addFileToProject(
+            "lib/io/Reader.java", """
+            package lib.io;
+            import java.io.InputStream;
+            public class Reader {
+                private final InputStream stream;
+                public Reader(InputStream stream) { this.stream = stream; }
+                public int readInt() { return Helper.parse("1"); }
+                public int unused() { return 2; }
+                public String next() { return "x"; }
+            }
+            """.trimIndent()
+        )
+        myFixture.addFileToProject(
+            "lib/io/Helper.java", """
+            package lib.io;
+            public class Helper {
+                public static int parse(String s) { return Integer.parseInt(s); }
+                public static int neverCalled() { return 0; }
+            }
+            """.trimIndent()
+        )
+        myFixture.addFileToProject(
+            "lib/io/Writer.java", """
+            package lib.io;
+            import java.io.OutputStream;
+            import java.io.PrintWriter;
+            public class Writer {
+                private final PrintWriter writer;
+                public Writer(OutputStream stream) { writer = new PrintWriter(stream); }
+                public Writer(java.io.Writer w) { writer = new PrintWriter(w); }
+                public void printLine(int x) { writer.println(x); }
+                public void close() { writer.close(); }
+            }
+            """.trimIndent()
+        )
+        myFixture.addFileToProject(
+            "main/TaskA.java", """
+            package main;
+            import lib.io.Reader;
+            import lib.io.Writer;
+            public class TaskA {
+                public void solve(int testNumber, Reader in, Writer out) {
+                    out.printLine(in.readInt());
+                }
+            }
+            """.trimIndent()
+        )
+        Utilities.addProjectData(
+            project,
+            ProjectData(
+                "lib.io.Reader", "lib.io.Writer", arrayOf("java.", "javax.", "com.sun."), "output", "", "archive",
+                "main", "test", false, false, ProjectData.CURRENT_LIBRARY_VERSION, false, true, "java"
+            )
+        )
+        val task = sampleTask("TaskA", "main.TaskA")
+        val source = ReadAction.compute<String, RuntimeException> {
+            val generator = SolutionGenerator(
+                setOf("java.", "javax.", "com.sun."), SolutionGenerator.createMainClassTemplate(task, project), true,
+                MainFileTemplate.getMethod(project, task.taskClass, "solve", "void", "int", task.inputClass, task.outputClass)
+            )
+            generator.createInlinedSource()
+        }
+        assertTrue(source, source.contains("public class Main"))
+        assertTrue(source, source.contains("static class TaskA"))
+        assertTrue(source, source.contains("static class Helper"))
+        assertTrue(source, source.contains("readInt"))
+        assertTrue(source, source.contains("parse"))
+        assertFalse(source, source.contains("unused"))
+        assertFalse(source, source.contains("neverCalled"))
+        assertFalse(source, source.contains("import lib."))
+    }
+
+    private fun sampleTask(name: String, taskClass: String) = Task(
+        name, TestType.SINGLE, StreamConfiguration.STANDARD, StreamConfiguration.STANDARD, arrayOfNulls<Test>(0),
+        "main", "", "Main", taskClass, TokenChecker::class.java.canonicalName, "", arrayOfNulls<String>(0),
+        "2026.12.05", "Test", true, "lib.io.Reader", "lib.io.Writer", false, false
+    )
+}

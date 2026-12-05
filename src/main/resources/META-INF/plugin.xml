@@ -10,7 +10,11 @@
 
     <depends>com.intellij.modules.platform</depends>
     <depends>com.intellij.modules.java</depends>
-    <depends optional="true" config-file="chelper-kotlin.xml">org.jetbrains.kotlin</depends>
+    <depends>org.jetbrains.kotlin</depends>
+
+    <extensions defaultExtensionNs="org.jetbrains.kotlin">
+        <supportsKotlinPluginMode supportsK1="true" supportsK2="true"/>
+    </extensions>
 
     <extensions defaultExtensionNs="com.intellij">
         <configurationType implementation="net.egork.chelper.configurations.TaskConfigurationType"/>
@@ -45,6 +49,11 @@
                 icon="/icons/copy.png" description="Copies source to clipboard">
             <keyboard-shortcut keymap="$default" first-keystroke="alt F8"/>
         </action>
+        <action id="submitTask" class="net.egork.chelper.actions.SubmitAction" text="Submit Solution"
+                icon="AllIcons.Actions.Upload"
+                description="Builds the submission file and sends it to the judge with the submitter tool">
+            <keyboard-shortcut keymap="$default" first-keystroke="alt F9"/>
+        </action>
         <action id="editProjectProperties" class="net.egork.chelper.actions.EditProjectProperties"
                 icon="/icons/settings.png"
                 text="Edit CHelper Project Settings"/>
@@ -61,6 +70,7 @@
             <reference ref="newTask"/>
             <reference ref="editTests"/>
             <reference ref="copySource"/>
+            <reference ref="submitTask"/>
             <reference ref="editTask"/>
             <reference ref="editProjectProperties"/>
             <reference ref="archiveTask"/>

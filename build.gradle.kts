@@ -29,6 +29,7 @@ dependencies {
         bundledPlugin("org.jetbrains.kotlin")
         testFramework(TestFrameworkType.Platform)
         testFramework(TestFrameworkType.Plugin.Java)
+        pluginVerifier()
     }
     testImplementation("junit:junit:4.13.2")
 }
@@ -53,6 +54,11 @@ intellijPlatform {
         ideaVersion {
             sinceBuild = "263"
             untilBuild = provider { null }
+        }
+    }
+    pluginVerification {
+        ides {
+            create(org.jetbrains.intellij.platform.gradle.IntelliJPlatformType.IntellijIdea, "2026.3")
         }
     }
 }

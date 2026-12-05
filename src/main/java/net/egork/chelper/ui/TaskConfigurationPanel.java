@@ -295,7 +295,7 @@ public class TaskConfigurationPanel extends JPanel {
                 task.tests, location.getText(), vmArgs.getText(), mainClass.getText(),
                 taskClass.getText(), checkerClass.getText(), checkerParameters.getText(), getTestClass(),
                 date.getText(), contestName.getText(), truncate.isSelected(), task.inputClass, task.outputClass,
-                includeLocale.isSelected(), failOnOverflow.isSelected(), template.getText(), isInteractive.isSelected(), interactor.getText());
+                includeLocale.isSelected(), failOnOverflow.isSelected(), template.getText(), isInteractive.isSelected(), interactor.getText()).setUrl(task.url);
     }
 
     private String[] getTestClass() {

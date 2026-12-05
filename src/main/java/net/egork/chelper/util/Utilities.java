@@ -95,6 +95,12 @@ public class Utilities {
     private static void ensureLibrary(final Project project) {
         final ProjectData data = Utilities.getData(project);
         if (data.libraryVersion == ProjectData.CURRENT_LIBRARY_VERSION) {
+            // a copy made for a Gradle/Maven build has to follow plugin updates
+            String path = getRuntimeJarPath();
+            String basePath = project.getBasePath();
+            if (path != null && basePath != null && new File(basePath, "lib/chelper-runtime.jar").isFile()) {
+                copyRuntimeJar(project, path);
+            }
             return;
         }
         fixLibrary(project);

@@ -35,6 +35,11 @@ public class ProjectData {
     public final boolean extensionProposed;
     public final String language;
 
+    // Submitting through https://github.com/EgorKulikov/submitter; edited in chelper.properties
+    public String submitterCommand = "submitter";
+    public String kotlinSubmitLanguage = "Kotlin";
+    public String javaSubmitLanguage = "Java";
+
     public ProjectData(String inputClass, String outputClass, String[] excludedPackages, String outputDirectory, String author, String archiveDirectory, String defaultDirectory, String testDirectory, boolean enableUnitTests, boolean failOnIntegerOverflowForNewTasks, int libraryVersion, boolean smartTesting, boolean extensionProposed, String language) {
         this.extensionProposed = extensionProposed;
         this.language = language == null ? "java" : language.trim().toLowerCase();
@@ -68,6 +73,21 @@ public class ProjectData {
         smartTesting = Boolean.valueOf(properties.getProperty("smartTesting", Boolean.toString(DEFAULT.smartTesting)));
         extensionProposed = Boolean.valueOf(properties.getProperty("extensionProposed", Boolean.toString(DEFAULT.extensionProposed)));
         language = properties.getProperty("language", DEFAULT.language).trim().toLowerCase();
+        submitterCommand = properties.getProperty("submitterCommand", submitterCommand).trim();
+        kotlinSubmitLanguage = properties.getProperty("kotlinSubmitLanguage", kotlinSubmitLanguage).trim();
+        javaSubmitLanguage = properties.getProperty("javaSubmitLanguage", javaSubmitLanguage).trim();
+    }
+
+    /**
+     * Carries over the settings that have no place in the settings dialog.
+     */
+    public ProjectData copySubmitSettings(ProjectData from) {
+        if (from != null) {
+            submitterCommand = from.submitterCommand;
+            kotlinSubmitLanguage = from.kotlinSubmitLanguage;
+            javaSubmitLanguage = from.javaSubmitLanguage;
+        }
+        return this;
     }
 
     public boolean isKotlin() {
@@ -127,6 +147,9 @@ public class ProjectData {
                     properties.setProperty("smartTesting", Boolean.toString(smartTesting));
                     properties.setProperty("extensionProposed", Boolean.toString(extensionProposed));
                     properties.setProperty("language", language);
+                    properties.setProperty("submitterCommand", submitterCommand);
+                    properties.setProperty("kotlinSubmitLanguage", kotlinSubmitLanguage);
+                    properties.setProperty("javaSubmitLanguage", javaSubmitLanguage);
                     OutputStream outputStream = config.getOutputStream(null);
                     properties.store(outputStream, "");
                     outputStream.close();
@@ -150,7 +173,7 @@ public class ProjectData {
 
     public void completeMigration(Project project) {
         ProjectData newData = new ProjectData(inputClass, outputClass, excludedPackages, outputDirectory, author,
-                archiveDirectory, defaultDirectory, testDirectory, enableUnitTests, failOnIntegerOverflowForNewTasks, CURRENT_LIBRARY_VERSION, smartTesting, extensionProposed, language);
+                archiveDirectory, defaultDirectory, testDirectory, enableUnitTests, failOnIntegerOverflowForNewTasks, CURRENT_LIBRARY_VERSION, smartTesting, extensionProposed, language).copySubmitSettings(this);
         newData.save(project);
         Utilities.addProjectData(project, newData);
     }

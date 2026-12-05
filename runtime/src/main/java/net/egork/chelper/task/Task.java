@@ -41,6 +41,8 @@ public class Task {
     public final boolean failOnOverflow;
     public final boolean interactive;
     public final String interactor;
+    //Where the task came from, used for submitting
+    public final String url;
 
     @JsonCreator
     public Task(@JsonProperty("name") String name,
@@ -63,10 +65,11 @@ public class Task {
                 @JsonProperty("includeLocale") boolean includeLocale,
                 @JsonProperty("failOnOverflow") boolean failOnOverflow,
                 @JsonProperty("interactive") boolean interactive,
-                @JsonProperty("interactor") String interactor) {
+                @JsonProperty("interactor") String interactor,
+                @JsonProperty("url") String url) {
         this(name, testType, input, output, tests, location, vmArgs, mainClass, taskClass, checkerClass,
                 checkerParameters, testClasses, date, contestName, truncate, inputClass, outputClass, includeLocale,
-                failOnOverflow, null, interactive, interactor);
+                failOnOverflow, null, interactive, interactor, url);
     }
 
     public Task(String name, TestType testType, StreamConfiguration input, StreamConfiguration output, Test[] tests,
@@ -84,7 +87,7 @@ public class Task {
                 String inputClass, String outputClass, boolean includeLocale, boolean failOnOverflow, String template) {
         this(name, testType, input, output, tests, location, vmArgs, mainClass, taskClass, checkerClass,
                 checkerParameters, testClasses, date, contestName, truncate, inputClass, outputClass, includeLocale,
-                failOnOverflow, template, false, null);
+                failOnOverflow, template, false, null, null);
     }
 
     public Task(String name, TestType testType, StreamConfiguration input, StreamConfiguration output, Test[] tests,
@@ -92,6 +95,17 @@ public class Task {
                 String checkerParameters, String[] testClasses, String date, String contestName, boolean truncate,
                 String inputClass, String outputClass, boolean includeLocale, boolean failOnOverflow, String template,
                 boolean interactive, String interactor) {
+        this(name, testType, input, output, tests, location, vmArgs, mainClass, taskClass, checkerClass,
+                checkerParameters, testClasses, date, contestName, truncate, inputClass, outputClass, includeLocale,
+                failOnOverflow, template, interactive, interactor, null);
+    }
+
+    public Task(String name, TestType testType, StreamConfiguration input, StreamConfiguration output, Test[] tests,
+                String location, String vmArgs, String mainClass, String taskClass, String checkerClass,
+                String checkerParameters, String[] testClasses, String date, String contestName, boolean truncate,
+                String inputClass, String outputClass, boolean includeLocale, boolean failOnOverflow, String template,
+                boolean interactive, String interactor, String url) {
+        this.url = trim(url);
         this.name = trim(name);
         this.testType = testType;
         this.input = input;
@@ -220,78 +234,84 @@ public class Task {
     public Task setTests(Test[] tests) {
         return new Task(name, testType, input, output, tests, location, vmArgs, mainClass, taskClass, checkerClass,
                 checkerParameters, testClasses, date, contestName, truncate, inputClass, outputClass, includeLocale,
-                failOnOverflow, template, interactive, interactor);
+                failOnOverflow, template, interactive, interactor, url);
     }
 
     public Task setTestClasses(String[] testClasses) {
         return new Task(name, testType, input, output, tests, location, vmArgs, mainClass, taskClass, checkerClass,
                 checkerParameters, testClasses, date, contestName, truncate, inputClass, outputClass, includeLocale,
-                failOnOverflow, template, interactive, interactor);
+                failOnOverflow, template, interactive, interactor, url);
     }
 
     public Task setTaskClass(String taskClass) {
         return new Task(name, testType, input, output, tests, location, vmArgs, mainClass, taskClass, checkerClass,
                 checkerParameters, testClasses, date, contestName, truncate, inputClass, outputClass, includeLocale,
-                failOnOverflow, template, interactive, interactor);
+                failOnOverflow, template, interactive, interactor, url);
     }
 
     public Task setCheckerClass(String checkerClass) {
         return new Task(name, testType, input, output, tests, location, vmArgs, mainClass, taskClass, checkerClass,
                 checkerParameters, testClasses, date, contestName, truncate, inputClass, outputClass, includeLocale,
-                failOnOverflow, template, interactive, interactor);
+                failOnOverflow, template, interactive, interactor, url);
     }
 
     public Task setInteractor(String interactor) {
         return new Task(name, testType, input, output, tests, location, vmArgs, mainClass, taskClass, checkerClass,
                 checkerParameters, testClasses, date, contestName, truncate, inputClass, outputClass, includeLocale,
-                failOnOverflow, template, interactive, interactor);
+                failOnOverflow, template, interactive, interactor, url);
     }
 
     public Task setLocation(String location) {
         return new Task(name, testType, input, output, tests, location, vmArgs, mainClass, taskClass, checkerClass,
                 checkerParameters, testClasses, date, contestName, truncate, inputClass, outputClass, includeLocale,
-                failOnOverflow, template, interactive, interactor);
+                failOnOverflow, template, interactive, interactor, url);
     }
 
     public Task setTestType(TestType testType) {
         return new Task(name, testType, input, output, tests, location, vmArgs, mainClass, taskClass, checkerClass,
                 checkerParameters, testClasses, date, contestName, truncate, inputClass, outputClass, includeLocale,
-                failOnOverflow, template, interactive, interactor);
+                failOnOverflow, template, interactive, interactor, url);
     }
 
     public Task setContestName(String contestName) {
         return new Task(name, testType, input, output, tests, location, vmArgs, mainClass, taskClass, checkerClass,
                 checkerParameters, testClasses, date, contestName, truncate, inputClass, outputClass, includeLocale,
-                failOnOverflow, template, interactive, interactor);
+                failOnOverflow, template, interactive, interactor, url);
     }
 
     public Task setName(String name) {
         return new Task(name, testType, input, output, tests, location, vmArgs, mainClass, taskClass, checkerClass,
                 checkerParameters, testClasses, date, contestName, truncate, inputClass, outputClass, includeLocale,
-                failOnOverflow, template, interactive, interactor);
+                failOnOverflow, template, interactive, interactor, url);
     }
 
     public Task setFailOnIntegerOverflow(boolean failOnOverflow) {
         return new Task(name, testType, input, output, tests, location, vmArgs, mainClass, taskClass, checkerClass,
                 checkerParameters, testClasses, date, contestName, truncate, inputClass, outputClass, includeLocale,
-                failOnOverflow, template, interactive, interactor);
+                failOnOverflow, template, interactive, interactor, url);
     }
 
     public Task setDate(String date) {
         return new Task(name, testType, input, output, tests, location, vmArgs, mainClass, taskClass, checkerClass,
                 checkerParameters, testClasses, date, contestName, truncate, inputClass, outputClass, includeLocale,
-                failOnOverflow, template, interactive, interactor);
+                failOnOverflow, template, interactive, interactor, url);
     }
 
     public Task setInputOutputClasses(String inputClass, String outputClass) {
         return new Task(name, testType, input, output, tests, location, vmArgs, mainClass, taskClass, checkerClass,
                 checkerParameters, testClasses, date, contestName, truncate, inputClass, outputClass, includeLocale,
-                failOnOverflow, template, interactive, interactor);
+                failOnOverflow, template, interactive, interactor, url);
+    }
+
+    public Task setUrl(String url) {
+        return new Task(name, testType, input, output, tests, location, vmArgs, mainClass, taskClass, checkerClass,
+                checkerParameters, testClasses, date, contestName, truncate, inputClass, outputClass, includeLocale,
+                failOnOverflow, template, interactive, interactor, url);
     }
 
     public Task setTemplate(String template) {
         return new Task(name, testType, input, output, tests, location, vmArgs, mainClass, taskClass, checkerClass,
                 checkerParameters, testClasses, date, contestName, truncate, inputClass, outputClass, includeLocale,
-                failOnOverflow, template, interactive, interactor);
+                failOnOverflow, template, interactive, interactor, url);
     }
 }

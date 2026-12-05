@@ -83,6 +83,11 @@ public class JSONParser implements Parser {
                     new String[0], null, contestName, true,
                     null, null, false, false);
 
+            String url = obj.optString("url", null);
+            if (url != null && !url.isEmpty()) {
+                task = task.setUrl(url);
+            }
+
             return Collections.singleton(task);
         } catch (JSONException e) {
             return Collections.emptyList();

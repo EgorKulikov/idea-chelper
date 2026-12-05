@@ -596,7 +596,7 @@ public class SolutionGenerator {
         for (PsiMethod method : methods) {
             JvmParameter[] parameters = method.getParameters();
             if ("main".equals(method.getName()) && method.hasModifier(JvmModifier.STATIC) &&
-                    PsiType.VOID.equals(method.getReturnType()) && parameters.length == 1 &&
+                    PsiTypes.voidType().equals(method.getReturnType()) && parameters.length == 1 &&
                     stringArrayType.equals(parameters[0].getType()))
             {
                 mainMethod = method;

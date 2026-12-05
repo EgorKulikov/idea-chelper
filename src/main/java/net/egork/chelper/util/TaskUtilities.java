@@ -4,7 +4,7 @@ import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
-import com.intellij.notification.NotificationType;
+import com.intellij.openapi.application.Application;
 import com.intellij.openapi.application.ApplicationManager;
 import com.intellij.openapi.fileEditor.FileDocumentManager;
 import com.intellij.openapi.project.Project;
@@ -27,21 +27,31 @@ public class TaskUtilities {
     /**
      * Writes the single-file version of the solution, ready for submission, to the output directory.
      */
-    public static void createSourceFile(Task task, Project project) {
-        ApplicationManager.getApplication().invokeAndWait(new Runnable() {
-            public void run() {
-                PsiDocumentManager.getInstance(project).commitAllDocuments();
-                FileDocumentManager.getInstance().saveAllDocuments();
+    public static void createSourceFile(final Task task, final Project project) {
+        Application application = ApplicationManager.getApplication();
+        if (!application.isDispatchThread()) {
+            // files are written on the UI thread; a caller that holds a read lock must not wait for it
+            Runnable onUiThread = new Runnable() {
+                public void run() {
+                    ExecuteUtils.allowSlowOperations(new Runnable() {
+                        public void run() {
+                            createSourceFile(task, project);
+                        }
+                    });
+                }
+            };
+            if (application.isReadAccessAllowed()) {
+                application.invokeLater(onUiThread);
+            } else {
+                application.invokeAndWait(onUiThread);
             }
-        });
+            return;
+        }
+        PsiDocumentManager.getInstance(project).commitAllDocuments();
+        FileDocumentManager.getInstance().saveAllDocuments();
         VirtualFile taskFile = findTaskFile(project, task);
         if (taskFile != null && "kt".equals(taskFile.getExtension())) {
-            try {
-                KotlinSolutionGenerator.createSourceFile(task, project, taskFile);
-            } catch (NoClassDefFoundError e) {
-                Messenger.publishMessage("Kotlin plugin is required to build the submission for a Kotlin task",
-                        NotificationType.ERROR);
-            }
+            KotlinSolutionGenerator.createSourceFile(task, project, taskFile);
             return;
         }
         SolutionGenerator.createSourceFile(task, project);

@@ -36,8 +36,19 @@ public class ExecuteUtils {
      * arriving from the browser; the user is waiting for exactly that, so it is treated like an action.
      */
     public static void allowSlowOperations(Runnable action) {
-        try (AccessToken ignored = SlowOperations.startSection(SlowOperations.ACTION_PERFORM)) {
+        AccessToken token;
+        try {
+            token = SlowOperations.startSection(SlowOperations.ACTION_PERFORM);
+        } catch (Throwable e) {
+            // the section API is internal to the platform; without it the IDE only logs a complaint
+            token = null;
+        }
+        try {
             action.run();
+        } finally {
+            if (token != null) {
+                token.finish();
+            }
         }
     }
 }

@@ -50,6 +50,9 @@ tasks.withType<JavaCompile> {
 }
 
 intellijPlatform {
+    // the sandbox IDE needs a file system with Unix sockets; pass -PchelperSandbox=<dir> when the checkout
+    // is on a Windows drive mounted into WSL
+    providers.gradleProperty("chelperSandbox").orNull?.let { sandboxContainer.set(file(it)) }
     pluginConfiguration {
         ideaVersion {
             sinceBuild = "263"

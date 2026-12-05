@@ -1,1 +1,104 @@
-CHelper is distrubuted under LGPL
+# CHelper
+
+IntelliJ IDEA plugin for competitive programming in Java and Kotlin. It creates a task from its samples, runs
+the solution against them, and builds a single source file for submission by inlining the library code the
+solution uses.
+
+CHelper is distributed under LGPL.
+
+## Building and installing
+
+Requires IntelliJ IDEA 2026.3 or newer. The build downloads its own JDK and IDE.
+
+```
+./gradlew buildPlugin        # build/distributions/chelper-<version>.zip
+./gradlew runIde             # start a sandbox IDE with the plugin
+./gradlew test               # see "Tests" below
+```
+
+Install the zip with *Settings | Plugins | ⚙ | Install Plugin from Disk*.
+
+## Setting up a project
+
+A project becomes a CHelper project once it has a `chelper.properties` file in its root. Create it with
+*Tools | CHelper | Edit CHelper Project Settings* (the actions are also on the main toolbar):
+
+| Setting | Meaning |
+|---|---|
+| Language of new tasks | `java` or `kotlin` |
+| Default directory | where new tasks go; must be a package inside a source root, e.g. `src/main/kotlin/tasks` |
+| Archive directory | where *Archive Task* moves finished tasks |
+| Output directory | where the submission file (`Main.java` / `Main.kt`) is written |
+| Input class / Output class | the reader and writer handed to `solve` |
+| Exclude packages | packages that are never inlined |
+
+The tester runs inside the project's own JVM. For IDE-managed (non-Gradle) projects the plugin adds its
+runtime jar as the project library `CHelper`. For Gradle and Maven projects it adds the jar to the classpath
+when a task is run and keeps a copy in `lib/chelper-runtime.jar`; refer to that copy from the build file if
+you write your own checkers or test generators:
+
+```kotlin
+dependencies {
+    implementation(files("lib/chelper-runtime.jar"))
+}
+```
+
+## Tasks
+
+A task is a class with a `solve` method plus a json file with its tests and settings; each task has a run
+configuration, and running it builds the project, writes the submission file and runs the tests.
+
+```kotlin
+class TaskA {
+    fun solve(testNumber: Int, inp: InputReader, out: OutputWriter) {
+    }
+}
+```
+
+New task files come from `TaskClass.template` (Java) or `TaskClassKotlin.template` (Kotlin) in the project
+root; edit them to taste.
+
+The input class needs a constructor taking an `InputStream` and, for the "number of tests in the first line"
+test type, a `next(): String` method. The output class needs constructors taking an `OutputStream` and a
+`Writer`, and `close()`; if it buffers, give it a `flush()`.
+
+### Kotlin inlining
+
+The submission file consists of the task file as it is, a generated `main`, and every top-level function,
+property and class of the project that the task reaches, each copied as written. Member functions that
+nothing needs are dropped. Everything ends up in one file in the default package, so library code should
+
+- import what it uses instead of referring to project code by fully qualified name;
+- not use import aliases for project code;
+- keep top-level names unique across the library (overloads are fine); a clash is reported when the
+  submission is built.
+
+### Getting tasks from the browser
+
+The plugin listens on port 4243. [Competitive Companion](https://github.com/jmerle/competitive-companion)
+sends tasks there out of the box (CHelper is one of its built-in targets): click its button on a problem
+page and the task dialog opens in the IDE. The problem URL is stored with the task.
+
+### Submitting
+
+*Submit Solution* (Alt+F9) builds the submission file and runs
+[submitter](https://github.com/EgorKulikov/submitter) on it, showing the output and the verdict in the Run
+tool window. `submitter` has to be on the `PATH`; otherwise set `submitterCommand` in `chelper.properties`.
+The language names passed to it are `kotlinSubmitLanguage` (default `Kotlin`) and `javaSubmitLanguage`
+(default `Java`). Log in beforehand with `submitter login <site>`.
+
+## Tests
+
+`./gradlew test` starts a headless IDE. `KotlinInlinerTest` inlines the sample tasks from
+`src/test/testData/tasks` against a real Kotlin library and writes the results to `build/inlined`; the library
+is taken from `../kotlin/src/main/kotlin` or from the `chelperTestLibrary` Gradle property:
+
+```
+./gradlew test -PchelperTestLibrary=/path/to/library/src/main/kotlin
+```
+
+## Layout
+
+- `src/main` — the plugin (Java, with the Kotlin-specific parts in Kotlin)
+- `runtime` — tester, checkers and the task model; packaged as the self-contained `chelper-runtime.jar`
+- `extension` — the old Chrome extension, superseded by Competitive Companion

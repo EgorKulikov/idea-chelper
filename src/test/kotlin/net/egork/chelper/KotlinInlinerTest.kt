@@ -90,4 +90,65 @@ class KotlinInlinerTest : LightJavaCodeInsightFixtureTestCase() {
             assertFalse(source, source.contains("package "))
         }
     }
+
+    /**
+     * The path a new Kotlin task takes in the IDE, minus the dialogs: source file from the template, run
+     * configuration with its json, then the submission file written to the output directory.
+     */
+    fun testCreateTaskAndBuildSubmission() {
+        myFixture.addFileToProject(
+            "lib/io/In.kt",
+            "package lib.io\n\nimport java.io.InputStream\n\nclass In(private val stream: InputStream) {\n" +
+                    "    fun next(): String = \"1\"\n    fun readInt(): Int = next().toInt()\n    fun unused(): Int = 0\n}\n"
+        )
+        myFixture.addFileToProject(
+            "lib/io/Out.kt",
+            "package lib.io\n\nimport java.io.OutputStream\nimport java.io.PrintWriter\nimport java.io.Writer\n\n" +
+                    "class Out {\n    private val writer: PrintWriter\n" +
+                    "    constructor(stream: OutputStream) { writer = PrintWriter(stream) }\n" +
+                    "    constructor(writer: Writer) { this.writer = PrintWriter(writer) }\n" +
+                    "    fun printLine(x: Int) { writer.println(x) }\n    fun close() { writer.close() }\n    fun flush() { writer.flush() }\n}\n"
+        )
+        val data = ProjectData(
+            "lib.io.In", "lib.io.Out", arrayOf("java.", "javax.", "com.sun."), "output", "", "archive", "tasks",
+            "test", false, false, ProjectData.CURRENT_LIBRARY_VERSION, false, true, "kotlin"
+        )
+        Utilities.addProjectData(project, data)
+        var task = Task(
+            "Task X", TestType.MULTI_NUMBER, StreamConfiguration.STANDARD, StreamConfiguration.STANDARD,
+            arrayOf(Test("1\n5\n", "5\n", 0)), "tasks", "-Xmx256m", "Main", "TaskX", TokenChecker::class.java.canonicalName, "",
+            arrayOfNulls<String>(0), "2026.12.05", "Test", true, "lib.io.In", "lib.io.Out", false, false
+        ).setUrl("https://codeforces.com/contest/1/problem/A")
+        com.intellij.testFramework.runInEdtAndWait {
+            val fqn = net.egork.chelper.util.FileUtilities.createTaskClass(task, project, "tasks", "TaskX")
+            assertEquals("tasks.TaskX", fqn)
+            task = task.setTaskClass(fqn)
+            Utilities.createConfiguration(task, true, project)
+        }
+        val taskFile = net.egork.chelper.util.TaskUtilities.findTaskFile(project, task)
+        assertNotNull(taskFile)
+        assertEquals("TaskX.kt", taskFile!!.name)
+        val text = String(taskFile.contentsToByteArray())
+        assertTrue(text, text.contains("fun solve(testNumber: Int, inp: In, out: Out)"))
+        assertTrue(text, text.contains("package tasks"))
+        val selected = com.intellij.execution.RunManager.getInstance(project).selectedConfiguration
+        assertTrue(selected?.configuration is net.egork.chelper.configurations.TaskConfiguration)
+        com.intellij.testFramework.runInEdtAndWait { com.intellij.testFramework.PlatformTestUtil.dispatchAllEventsInIdeEventQueue() }
+        val json = net.egork.chelper.util.FileUtilities.getFile(project, "tasks/Task X.json")
+        assertNotNull("task json", json)
+        val stored = net.egork.chelper.util.TaskUtilities.mapper.readValue(json!!.inputStream, Task::class.java)
+        assertEquals(task.url, stored.url)
+        assertEquals("tasks.TaskX", stored.taskClass)
+
+        net.egork.chelper.util.TaskUtilities.createSourceFile(task, project)
+        val main = net.egork.chelper.util.FileUtilities.getFile(project, "output/Main.kt")
+        assertNotNull("generated submission", main)
+        val source = String(main!!.contentsToByteArray())
+        assertTrue(source, source.contains("fun main()"))
+        assertTrue(source, source.contains("class TaskX"))
+        assertTrue(source, source.contains("val testCount = inp.next().toInt()"))
+        assertTrue(source, source.contains("fun next()"))
+        assertFalse(source, source.contains("fun unused()"))
+        assertFalse(source, source.contains("import lib."))
+    }
 }

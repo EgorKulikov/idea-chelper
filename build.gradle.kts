@@ -1,0 +1,65 @@
+import org.jetbrains.intellij.platform.gradle.TestFrameworkType
+
+plugins {
+    id("java")
+    kotlin("jvm") version "2.4.10"
+    id("org.jetbrains.intellij.platform") version "2.20.1"
+}
+
+group = "net.egork"
+version = "5.0.0"
+
+repositories {
+    mavenCentral()
+    intellijPlatform {
+        defaultRepositories()
+    }
+}
+
+dependencies {
+    implementation(project(":runtime"))
+    compileOnly("com.fasterxml.jackson.core:jackson-databind:2.17.2")
+    implementation("commons-lang:commons-lang:2.6")
+    implementation("org.json:json:20240303")
+    implementation(files("lib/cojac.jar"))
+
+    intellijPlatform {
+        intellijIdea("2026.3")
+        bundledPlugin("com.intellij.java")
+        bundledPlugin("org.jetbrains.kotlin")
+        testFramework(TestFrameworkType.Platform)
+        testFramework(TestFrameworkType.Plugin.Java)
+    }
+    testImplementation("junit:junit:4.13.2")
+}
+
+java {
+    toolchain {
+        languageVersion = JavaLanguageVersion.of(25)
+    }
+}
+
+kotlin {
+    jvmToolchain(25)
+}
+
+tasks.withType<JavaCompile> {
+    options.encoding = "UTF-8"
+    options.compilerArgs.add("-Xlint:deprecation,removal")
+}
+
+intellijPlatform {
+    pluginConfiguration {
+        ideaVersion {
+            sinceBuild = "263"
+            untilBuild = provider { null }
+        }
+    }
+}
+
+tasks.test {
+    // the Kotlin library the inliner test runs against; see KotlinInlinerTest
+    systemProperty("chelper.test.library", providers.gradleProperty("chelperTestLibrary").getOrElse("../kotlin/src/main/kotlin"))
+    systemProperty("chelper.test.output", layout.buildDirectory.dir("inlined").get().asFile.path)
+    outputs.upToDateWhen { false }
+}

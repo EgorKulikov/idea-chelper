@@ -1,2 +1,7 @@
-.idea/*
+.idea/
 out/
+build/
+.gradle/
+.intellijPlatform/
+.kotlin/
+*.iml

@@ -112,6 +112,14 @@ class PluginTest : LightJavaCodeInsightFixtureTestCase() {
         assertFalse(source, source.contains("unused"))
         assertFalse(source, source.contains("neverCalled"))
         assertFalse(source, source.contains("import lib."))
+
+        // the full path used when a task is run: file written to the output directory and reformatted
+        TaskUtilities.createSourceFile(task, project)
+        val main = net.egork.chelper.util.FileUtilities.getFile(project, "output/Main.java")
+        assertNotNull("generated submission", main)
+        val written = String(main!!.contentsToByteArray())
+        assertTrue(written, written.contains("public class Main"))
+        assertTrue(written, written.contains("solver.solve(1, in, out);"))
     }
 
     private fun sampleTask(name: String, taskClass: String) = Task(

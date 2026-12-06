@@ -37,7 +37,7 @@ public class SingleTestConfigurationProducer extends LazyRunConfigurationProduce
         }
         configuration.setConfiguration(task);
         configuration.setOnlyTests(new int[]{test.index});
-        configuration.setName(task.name + " #" + test.index);
+        configuration.setName(task.name + " #" + (test.index + 1));
         return true;
     }
 

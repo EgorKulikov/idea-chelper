@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
 import net.egork.chelper.checkers.Checker;
 import net.egork.chelper.task.Task;
+import net.egork.chelper.task.TaskFiles;
 import net.egork.chelper.task.Test;
 import net.egork.chelper.task.TestType;
 import net.egork.chelper.util.EncodingUtilities;
@@ -133,7 +134,7 @@ public class NewTester {
             }
             task = Task.loadTask(input);
         } else {
-            task = mapper.readValue(new File(taskFileName), Task.class);
+            task = TaskFiles.load(new File(taskFileName));
         }
         String readerFQN = task.inputClass;
         String fqn = task.taskClass;
@@ -176,7 +177,7 @@ public class NewTester {
                 verdicts.add(Verdict.SKIPPED);
                 continue;
             }
-            String testName = "Test #" + test.index;
+            String testName = "Test #" + (test.index + 1);
             if (!test.active) {
                 verdicts.add(Verdict.SKIPPED);
                 serviceMessage("testIgnored", "name", testName, "message", "Test is switched off");
@@ -193,6 +194,14 @@ public class NewTester {
             }
             long duration = System.currentTimeMillis() - start;
             System.out.flush();
+            if (lastOutput != null && test.index < task.tests.length && TaskFiles.hasOwnDirectory(new File(taskFileName))) {
+                try {
+                    TaskFiles.write(TaskFiles.testFile(new File(taskFileName), test.index, TaskFiles.OUTPUT_EXTENSION),
+                            lastOutput);
+                } catch (IOException e) {
+                    System.out.println(bad("Could not save the output: " + e.getMessage()));
+                }
+            }
             Verdict verdict = verdicts.get(verdicts.size() - 1);
             if (verdict.type != Verdict.VerdictType.OK && verdict.type != Verdict.VerdictType.UNDECIDED) {
                 if (lastOutput != null && test.output != null) {
@@ -214,7 +223,7 @@ public class NewTester {
         } else {
             for (int i = 0; i < verdicts.size(); i++) {
                 if (verdicts.get(i).type != Verdict.VerdictType.SKIPPED) {
-                    System.out.println(label("Test #" + i + ": ") + colored(verdicts.get(i)));
+                    System.out.println(label("Test #" + (i + 1) + ": ") + colored(verdicts.get(i)));
                 }
             }
         }
@@ -396,8 +405,8 @@ public class NewTester {
                 console.flush();
                 Test[] tests = Arrays.copyOf(task.tests, task.tests.length + 1);
                 tests[task.tests.length] = test;
-                mapper.writeValue(taskFile, task.setTests(tests));
-                console.println(label("Added to the task as test #" + test.index));
+                TaskFiles.save(taskFile, task.setTests(tests));
+                console.println(label("Added to the task as test #" + (test.index + 1)));
                 if (lastOutput != null && test.output != null) {
                     serviceMessage("testFailed", "name", name, "message", verdict.toString(),
                             "type", "comparisonFailure", "expected", test.output, "actual", lastOutput);

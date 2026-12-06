@@ -6,6 +6,7 @@ import com.intellij.openapi.util.IconLoader;
 import com.intellij.psi.PsiDirectory;
 import net.egork.chelper.ProjectData;
 import net.egork.chelper.task.Task;
+import net.egork.chelper.task.TaskFiles;
 import net.egork.chelper.util.FileUtilities;
 import net.egork.chelper.util.TaskUtilities;
 import net.egork.chelper.util.Utilities;
@@ -70,6 +71,14 @@ public class CreateTaskDialog extends JDialog {
     }
 
     public static Task showDialog(PsiDirectory directory, String defaultName, Task template, boolean isNewTask) {
+        return showDialog(directory, defaultName, template, isNewTask, false);
+    }
+
+    /**
+     * @param silent do not ask anything, create the task as it is described by the template
+     */
+    public static Task showDialog(PsiDirectory directory, String defaultName, Task template, boolean isNewTask,
+                                  boolean silent) {
         Task defaultTask = template == null ? Utilities.getDefaultTask() : template;
         String name = defaultName == null ? "Task" : defaultName;
         Project project = directory.getProject();
@@ -88,13 +97,25 @@ public class CreateTaskDialog extends JDialog {
                 defaultTask.date, defaultTask.contestName, defaultTask.truncate, defaultTask.inputClass,
                 defaultTask.outputClass, defaultTask.includeLocale, defaultTask.failOnOverflow, defaultTask.template,
                 defaultTask.interactive, defaultTask.interactor, defaultTask.url, defaultTask.generator);
-        CreateTaskDialog dialog = new CreateTaskDialog(task, isNewTask, project);
-        dialog.setVisible(true);
-        Utilities.updateDefaultTask(dialog.task);
-        if (dialog.task != null) {
-            dialog.task = dialog.task.setTaskClass(FileUtilities.createIfNeeded(dialog.task, dialog.task.taskClass, project, dialog.task.location));
+        Task result;
+        if (silent) {
+            result = task;
+        } else {
+            CreateTaskDialog dialog = new CreateTaskDialog(task, isNewTask, project);
+            dialog.setVisible(true);
+            Utilities.updateDefaultTask(dialog.task);
+            result = dialog.task;
         }
-        return dialog.task;
+        if (result != null) {
+            if (isNewTask) {
+                // every task gets a directory, and so a package, of its own
+                String ownDirectory = result.location + "/" + TaskFiles.directoryName(result.name);
+                FileUtilities.createDirectoryIfMissing(project, ownDirectory);
+                result = result.setLocation(ownDirectory);
+            }
+            result = result.setTaskClass(FileUtilities.createIfNeeded(result, result.taskClass, project, result.location));
+        }
+        return result;
     }
 
     @Override

@@ -46,6 +46,15 @@ public class DeleteTaskAction extends CHelperAction {
             ApplicationManager.getApplication().runWriteAction(new Runnable() {
                 public void run() {
                     try {
+                        if (TaskUtilities.hasOwnDirectory(task)) {
+                            VirtualFile taskDirectory = FileUtilities.getFile(project, task.location);
+                            if (taskDirectory != null) {
+                                taskDirectory.delete(this);
+                            }
+                            manager.removeConfiguration(manager.getSelectedConfiguration());
+                            ArchiveAction.setOtherConfiguration(manager, task);
+                            return;
+                        }
                         PsiElement main = JavaPsiFacade.getInstance(project).findClass(task.taskClass, GlobalSearchScope.allScope(project));
                         VirtualFile mainFile = main == null ? null : main.getContainingFile() == null ? null : main.getContainingFile().getVirtualFile();
                         if (mainFile != null) {

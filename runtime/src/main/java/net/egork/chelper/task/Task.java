@@ -114,7 +114,7 @@ public class Task {
         this.testType = testType;
         this.input = input;
         this.output = output;
-        this.tests = tests;
+        this.tests = tests == null ? new Test[0] : tests;
         this.location = trim(location);
         this.vmArgs = trim(vmArgs);
         this.mainClass = trim(mainClass);

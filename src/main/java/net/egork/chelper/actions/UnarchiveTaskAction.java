@@ -11,6 +11,9 @@ import com.intellij.openapi.util.IconLoader;
 import com.intellij.openapi.vfs.VirtualFile;
 import net.egork.chelper.codegeneration.CodeGenerationUtilities;
 import net.egork.chelper.task.Task;
+import net.egork.chelper.task.TaskFiles;
+import com.intellij.openapi.vfs.VfsUtil;
+import com.intellij.openapi.vfs.VfsUtilCore;
 import net.egork.chelper.util.*;
 
 import javax.swing.*;
@@ -50,6 +53,10 @@ public class UnarchiveTaskAction extends CHelperAction {
                             if (unarchiveTask(taskFile, task, project)) {
                                 return;
                             }
+                        } else if (TaskFiles.TASK_FILE.equals(taskFile.getName())) {
+                            if (restoreDirectory(taskFile, project)) {
+                                return;
+                            }
                         } else if ("json".equals(taskFile.getExtension())) {
                             Task task = TaskUtilities.mapper.readValue(FileUtilities.getInputStream(taskFile), Task.class);
                             if (task.testType != null) {
@@ -66,6 +73,29 @@ public class UnarchiveTaskAction extends CHelperAction {
         });
     }
 
+
+    /**
+     * Puts the directory of an archived task back where it was.
+     *
+     * @return true if restoring should stop
+     */
+    private boolean restoreDirectory(VirtualFile taskFile, Project project) throws IOException {
+        Task task = TaskFiles.load(VfsUtilCore.virtualToIoFile(taskFile));
+        if (task.location == null || FileUtilities.getFile(project, task.location) != null) {
+            Messenger.publishMessage("Directory " + task.location + " already exists, task is not restored",
+                    NotificationType.ERROR);
+            return true;
+        }
+        int slash = task.location.lastIndexOf('/');
+        VirtualFile parent = slash == -1 ? null : FileUtilities.createDirectoryIfMissing(project, task.location.substring(0, slash));
+        if (parent == null) {
+            Messenger.publishMessage("Cannot create " + task.location, NotificationType.ERROR);
+            return true;
+        }
+        VfsUtil.copy(this, taskFile.getParent(), parent);
+        Utilities.createConfiguration(task, true, project);
+        return false;
+    }
 
     private boolean unarchiveTask(VirtualFile taskFile, Task task, Project project) throws IOException {
         VirtualFile baseDirectory = FileUtilities.getFile(project, task.location);

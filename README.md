@@ -45,8 +45,21 @@ dependencies {
 
 ## Tasks
 
-A task is a class with a `solve` method plus a json file with its tests and settings; each task has a run
+A task is a class with a `solve` method in a directory, and package, of its own; each task has a run
 configuration, and running it builds the project, writes the submission file and runs the tests.
+
+```
+src/main/kotlin/tasks/
+  a_minutes_before_the_new_year/
+    AMinutesBeforeTheNewYear.kt   the solution; generator and checker go here too
+    task.json                     settings
+    tests/
+      1.in  1.ans                 input and expected answer (the answer is optional)
+      1.out                       what the solution printed on the last run
+```
+
+The directory is named after the task. Tests can be edited as files or with *Edit Tests*. Tasks created by
+versions before this layout (one json file per task, tests inside) keep working as they are.
 
 ```kotlin
 class TaskA {
@@ -95,7 +108,8 @@ Tests come from three places:
 
 The plugin listens on port 4243. [Competitive Companion](https://github.com/jmerle/competitive-companion)
 sends tasks there out of the box (CHelper is one of its built-in targets): click its button on a problem
-page and the task dialog opens in the IDE. The problem URL is stored with the task.
+page and the task is created and its source opened, without questions. Use *Edit Task* to change settings
+such as the test type afterwards. The problem URL is stored with the task.
 
 ### Submitting
 

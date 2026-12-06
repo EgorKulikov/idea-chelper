@@ -115,7 +115,7 @@ public class ChromeParser {
         }
         for (Task task : tasks) {
             task = task.setTemplate(Utilities.getDefaultTask().template);
-            NewTaskDefaultAction.createTaskInDefaultDirectory(project, task);
+            NewTaskDefaultAction.createTaskInDefaultDirectory(project, task, true);
         }
     }
 }

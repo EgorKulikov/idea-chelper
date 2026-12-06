@@ -89,7 +89,8 @@ public class TaskTestConsoleProperties extends SMTRunnerConsoleProperties {
     }
 
     /**
-     * @return indices of the tests among the given nodes; tests are named "Test #index"
+     * @return indices of the tests among the given nodes; tests are named "Test #number", numbered from 1
+     * like their files
      */
     static int[] indices(List<? extends AbstractTestProxy> tests) {
         List<Integer> result = new ArrayList<Integer>();
@@ -100,7 +101,7 @@ public class TaskTestConsoleProperties extends SMTRunnerConsoleProperties {
                 continue;
             }
             try {
-                result.add(Integer.parseInt(name.substring(at + 1).trim()));
+                result.add(Integer.parseInt(name.substring(at + 1).trim()) - 1);
             } catch (NumberFormatException ignored) {
             }
         }

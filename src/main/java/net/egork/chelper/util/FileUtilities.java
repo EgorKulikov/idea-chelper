@@ -7,7 +7,10 @@ import com.intellij.openapi.actionSystem.LangDataKeys;
 import com.intellij.openapi.application.ApplicationManager;
 import com.intellij.openapi.fileEditor.FileDocumentManager;
 import com.intellij.openapi.project.Project;
+import com.intellij.notification.NotificationType;
+import com.intellij.openapi.vfs.LocalFileSystem;
 import com.intellij.openapi.vfs.VfsUtil;
+import net.egork.chelper.task.TaskFiles;
 import com.intellij.openapi.vfs.VirtualFile;
 import com.intellij.psi.*;
 import com.intellij.psi.search.GlobalSearchScope;
@@ -213,11 +216,54 @@ public class FileUtilities {
         return null;
     }
 
+    /**
+     * @return the file on disk for a path relative to the project
+     */
+    public static File ioFile(Project project, String relativePath) {
+        VirtualFile base = ProjectUtil.guessProjectDir(project);
+        if (base != null && base.isInLocalFileSystem()) {
+            return new File(base.getPath(), relativePath);
+        }
+        String basePath = project.getBasePath();
+        return basePath == null ? null : new File(basePath, relativePath);
+    }
+
     public static Task readTask(String fileName, Project project) {
+        File file = fileName == null ? null : ioFile(project, fileName);
+        if (file == null) {
+            return null;
+        }
         try {
-            return TaskUtilities.mapper.readValue(getInputStream(getFile(project, fileName)), Task.class);
+            return TaskFiles.load(file);
         } catch (IOException e) {
             return null;
+        }
+    }
+
+    /**
+     * Writes the settings and the tests of the task to its files.
+     */
+    public static void saveTask(Project project, Task task) {
+        String location = TaskUtilities.getTaskFileLocation(task.location, task.name);
+        File file = location == null ? null : ioFile(project, location);
+        if (file == null || !file.getParentFile().isDirectory()) {
+            return;
+        }
+        try {
+            TaskFiles.save(file, task);
+        } catch (IOException e) {
+            Messenger.publishMessage("Could not save task " + task.name + ": " + e.getMessage(), NotificationType.ERROR);
+        }
+        refresh(file.getParentFile());
+    }
+
+    /**
+     * Lets the IDE notice files changed behind its back.
+     */
+    public static void refresh(File directory) {
+        VirtualFile virtualFile = LocalFileSystem.getInstance().refreshAndFindFileByIoFile(directory);
+        if (virtualFile != null) {
+            VfsUtil.markDirtyAndRefresh(true, true, true, virtualFile);
         }
     }
 

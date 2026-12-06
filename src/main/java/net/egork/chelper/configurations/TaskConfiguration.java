@@ -7,8 +7,8 @@ import com.intellij.execution.ExecutionResult;
 import com.intellij.execution.process.ProcessEvent;
 import com.intellij.execution.process.ProcessHandler;
 import com.intellij.execution.process.ProcessListener;
-import com.intellij.openapi.vfs.LocalFileSystem;
 import net.egork.chelper.tester.NewTester;
+import net.egork.chelper.task.TaskFiles;
 import java.io.File;
 import java.io.IOException;
 import com.intellij.execution.runners.ProgramRunner;
@@ -116,19 +116,29 @@ public class TaskConfiguration extends ModuleBasedConfiguration<JavaRunConfigura
      */
     private void reloadFromFile() {
         Task current = configuration;
-        String basePath = getProject().getBasePath();
-        if (current == null || current.location == null || current.name == null || basePath == null) {
+        if (current == null || current.location == null || current.name == null) {
             return;
         }
-        File file = new File(basePath, TaskUtilities.getTaskFileLocation(current.location, current.name));
+        File file = FileUtilities.ioFile(getProject(), TaskUtilities.getTaskFileLocation(current.location, current.name));
+        if (file == null) {
+            return;
+        }
         try {
-            Task loaded = TaskUtilities.mapper.readValue(file, Task.class);
+            Task loaded = TaskFiles.load(file);
             if (loaded != null && loaded.tests != null) {
                 configuration = loaded.setTemplate(current.template);
             }
         } catch (IOException ignored) {
         }
-        LocalFileSystem.getInstance().refreshAndFindFileByIoFile(file);
+        FileUtilities.refresh(file.getParentFile());
+    }
+
+    private void refreshFiles() {
+        Task current = configuration;
+        File directory = current == null || current.location == null ? null : FileUtilities.ioFile(getProject(), current.location);
+        if (directory != null) {
+            FileUtilities.refresh(directory);
+        }
     }
 
     RunProfileState createState(@NotNull Executor executor, @NotNull ExecutionEnvironment env, int[] tests) {
@@ -154,14 +164,13 @@ public class TaskConfiguration extends ModuleBasedConfiguration<JavaRunConfigura
             public ExecutionResult execute(@NotNull Executor executor, @NotNull ProgramRunner<?> runner)
                     throws ExecutionException {
                 ProcessHandler handler = startProcess();
-                if (stress) {
-                    handler.addProcessListener(new ProcessListener() {
-                        @Override
-                        public void processTerminated(@NotNull ProcessEvent event) {
-                            ApplicationManager.getApplication().invokeLater(self::reloadFromFile);
-                        }
-                    });
-                }
+                handler.addProcessListener(new ProcessListener() {
+                    @Override
+                    public void processTerminated(@NotNull ProcessEvent event) {
+                        // the tester saves outputs and, when stress testing, may add a test
+                        ApplicationManager.getApplication().invokeLater(stress ? self::reloadFromFile : self::refreshFiles);
+                    }
+                });
                 TaskTestConsoleProperties properties = new TaskTestConsoleProperties(self, executor);
                 ConsoleView console = SMTestRunnerConnectionUtil.createAndAttachConsole("CHelper", handler, properties);
                 DefaultExecutionResult result = new DefaultExecutionResult(console, handler,
@@ -245,7 +254,7 @@ public class TaskConfiguration extends ModuleBasedConfiguration<JavaRunConfigura
 
     private void saveConfiguration(Task configuration) {
         if (configuration != null && configuration.location != null && configuration.name != null && configuration.name.length() != 0) {
-            FileUtilities.saveConfiguration(configuration.location, TaskUtilities.getTaskFileName(configuration.name), configuration, getProject());
+            FileUtilities.saveTask(getProject(), configuration);
         }
     }
 

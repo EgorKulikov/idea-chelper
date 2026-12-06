@@ -51,12 +51,28 @@ public class ArchiveAction extends CHelperAction {
                         NotificationType.ERROR);
                 return;
             }
-            if (!TaskUtilities.isKotlinTask(project, task)) {
+            if (!TaskUtilities.isKotlinTask(project, task) && !TaskUtilities.hasOwnDirectory(task)) {
                 CodeGenerationUtilities.createUnitTest(task, project);
             }
             ApplicationManager.getApplication().runWriteAction(new Runnable() {
                 public void run() {
                     try {
+                        if (TaskUtilities.hasOwnDirectory(task)) {
+                            VirtualFile taskDirectory = FileUtilities.getFile(project, task.location);
+                            if (taskDirectory != null) {
+                                VirtualFile existing = directory.findChild(taskDirectory.getName());
+                                if (existing != null) {
+                                    existing.delete(this);
+                                }
+                                VfsUtil.copy(this, taskDirectory, directory);
+                                taskDirectory.delete(this);
+                            }
+                            manager.removeConfiguration(manager.getSelectedConfiguration());
+                            setOtherConfiguration(manager, task);
+                            Messenger.publishMessage("Configuration '" + configuration.getName() + "' successfully archived",
+                                    NotificationType.INFORMATION);
+                            return;
+                        }
                         VirtualFile mainFile = FileUtilities.getFileByFQN(task.taskClass, project);
                         if (mainFile != null) {
                             VfsUtil.copyFile(this, mainFile, directory);

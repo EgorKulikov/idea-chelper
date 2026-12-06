@@ -26,6 +26,13 @@ public class NewTaskDefaultAction extends CHelperAction {
     }
 
     public static void createTaskInDefaultDirectory(Project project, Task task) {
+        createTaskInDefaultDirectory(project, task, false);
+    }
+
+    /**
+     * @param silent create the task without showing the task dialog, and open its source
+     */
+    public static void createTaskInDefaultDirectory(Project project, Task task, boolean silent) {
         ProjectData data = Utilities.getData(project);
         PsiDirectory directory = FileUtilities.getPsiDirectory(project, data.defaultDirectory);
         if (directory == null) {
@@ -41,7 +48,7 @@ public class NewTaskDefaultAction extends CHelperAction {
             Messenger.publishMessage("defaultDirectory should be under source and in non-default package", NotificationType.WARNING);
             return;
         }
-        PsiElement[] result = NewTaskAction.createTask(task == null ? null : task.name, directory, task);
+        PsiElement[] result = NewTaskAction.createTask(task == null ? null : task.name, directory, task, silent);
         for (PsiElement element : result) {
             Utilities.openElement(project, element);
         }

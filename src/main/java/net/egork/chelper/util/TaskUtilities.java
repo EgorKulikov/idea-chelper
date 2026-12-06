@@ -13,6 +13,7 @@ import net.egork.chelper.codegeneration.KotlinSolutionGenerator;
 import com.intellij.openapi.vfs.VirtualFile;
 import net.egork.chelper.codegeneration.SolutionGenerator;
 import net.egork.chelper.task.Task;
+import net.egork.chelper.task.TaskFiles;
 
 /**
  * @author Egor Kulikov (egorku@yandex-team.ru)
@@ -95,11 +96,29 @@ public class TaskUtilities {
         return FileUtilities.getFile(project, location + "/" + name + ".java");
     }
 
+    /**
+     * @return path of the settings file of the task, relative to the project
+     */
     public static String getTaskFileLocation(String location, String name) {
         if (location != null && name != null) {
+            if (hasOwnDirectory(location, name)) {
+                return location + "/" + TaskFiles.TASK_FILE;
+            }
             return location + "/" + getTaskFileName(name);
         }
         return null;
+    }
+
+    /**
+     * Tasks get a directory of their own, named after the task; tasks created by older versions share
+     * a directory and keep everything in one json file each.
+     */
+    public static boolean hasOwnDirectory(String location, String name) {
+        return location != null && name != null && location.endsWith("/" + TaskFiles.directoryName(name));
+    }
+
+    public static boolean hasOwnDirectory(Task task) {
+        return task != null && hasOwnDirectory(task.location, task.name);
     }
 
     public static String getTaskFileName(String name) {

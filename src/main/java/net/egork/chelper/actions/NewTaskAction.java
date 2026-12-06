@@ -32,10 +32,14 @@ public class NewTaskAction extends CreateElementActionBase {
     }
 
     public static PsiElement[] createTask(String s, PsiDirectory psiDirectory, Task template) {
+        return createTask(s, psiDirectory, template, false);
+    }
+
+    public static PsiElement[] createTask(String s, PsiDirectory psiDirectory, Task template, boolean silent) {
         if (!FileUtilities.isJavaDirectory(psiDirectory)) {
             return PsiElement.EMPTY_ARRAY;
         }
-        Task task = CreateTaskDialog.showDialog(psiDirectory, s, template, true);
+        Task task = CreateTaskDialog.showDialog(psiDirectory, s, template, true, silent);
         if (task == null) {
             return PsiElement.EMPTY_ARRAY;
         }

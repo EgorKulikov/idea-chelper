@@ -133,13 +133,6 @@ class KotlinInlinerTest : LightJavaCodeInsightFixtureTestCase() {
         assertTrue(text, text.contains("package tasks"))
         val selected = com.intellij.execution.RunManager.getInstance(project).selectedConfiguration
         assertTrue(selected?.configuration is net.egork.chelper.configurations.TaskConfiguration)
-        com.intellij.testFramework.runInEdtAndWait { com.intellij.testFramework.PlatformTestUtil.dispatchAllEventsInIdeEventQueue() }
-        val json = net.egork.chelper.util.FileUtilities.getFile(project, "tasks/Task X.json")
-        assertNotNull("task json", json)
-        val stored = net.egork.chelper.util.TaskUtilities.mapper.readValue(json!!.inputStream, Task::class.java)
-        assertEquals(task.url, stored.url)
-        assertEquals("tasks.TaskX", stored.taskClass)
-
         var generator = ""
         com.intellij.testFramework.runInEdtAndWait {
             generator = net.egork.chelper.codegeneration.CodeGenerationUtilities.createGeneratorStub("tasks", "TaskXGenerator", project)

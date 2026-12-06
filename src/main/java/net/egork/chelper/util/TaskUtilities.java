@@ -27,35 +27,56 @@ public class TaskUtilities {
 
     /**
      * Writes the single-file version of the solution, ready for submission, to the output directory.
+     * Whatever submission file was there before is removed first, so that after a failure there is no
+     * file of another task left to be taken for this one.
+     *
+     * @return whether the file was written; false also when the work was only scheduled, which is what
+     * happens for a caller that is not on the UI thread and holds a read lock
      */
-    public static void createSourceFile(final Task task, final Project project) {
+    public static boolean createSourceFile(final Task task, final Project project) {
         Application application = ApplicationManager.getApplication();
         if (!application.isDispatchThread()) {
             // files are written on the UI thread; a caller that holds a read lock must not wait for it
+            final boolean[] result = new boolean[1];
             Runnable onUiThread = new Runnable() {
                 public void run() {
                     ExecuteUtils.allowSlowOperations(new Runnable() {
                         public void run() {
-                            createSourceFile(task, project);
+                            result[0] = createSourceFile(task, project);
                         }
                     });
                 }
             };
             if (application.isReadAccessAllowed()) {
                 application.invokeLater(onUiThread);
-            } else {
-                application.invokeAndWait(onUiThread);
+                return false;
             }
-            return;
+            application.invokeAndWait(onUiThread);
+            return result[0];
         }
         PsiDocumentManager.getInstance(project).commitAllDocuments();
         FileDocumentManager.getInstance().saveAllDocuments();
+        final VirtualFile output = FileUtilities.createDirectoryIfMissing(project, Utilities.getData(project).outputDirectory);
+        if (output == null) {
+            return false;
+        }
+        application.runWriteAction(new Runnable() {
+            public void run() {
+                for (VirtualFile file : output.getChildren()) {
+                    if ("java".equals(file.getExtension()) || "kt".equals(file.getExtension())) {
+                        try {
+                            file.delete(null);
+                        } catch (java.io.IOException ignored) {
+                        }
+                    }
+                }
+            }
+        });
         VirtualFile taskFile = findTaskFile(project, task);
         if (taskFile != null && "kt".equals(taskFile.getExtension())) {
-            KotlinSolutionGenerator.createSourceFile(task, project, taskFile);
-            return;
+            return KotlinSolutionGenerator.createSourceFile(task, project, taskFile);
         }
-        SolutionGenerator.createSourceFile(task, project);
+        return SolutionGenerator.createSourceFile(task, project);
     }
 
     /**
@@ -85,6 +106,14 @@ public class TaskUtilities {
         String[] result = java.util.Arrays.copyOf(task.testClasses, task.testClasses.length + 1);
         result[task.testClasses.length] = task.generator;
         return result;
+    }
+
+    /**
+     * @return whether the text is an http(s) address with a host. Task addresses come from the browser
+     * and from tools; only such ones are opened or handed to the submitter.
+     */
+    public static boolean isWebAddress(String url) {
+        return net.egork.chelper.submit.Web.isWebAddress(url);
     }
 
     public static boolean isKotlinTask(Project project, Task task) {

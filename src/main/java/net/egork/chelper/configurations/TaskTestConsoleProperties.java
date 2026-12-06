@@ -92,7 +92,7 @@ public class TaskTestConsoleProperties extends SMTRunnerConsoleProperties {
      * @return indices of the tests among the given nodes; tests are named "Test #number", numbered from 1
      * like their files
      */
-    static int[] indices(List<? extends AbstractTestProxy> tests) {
+    public static int[] indices(List<? extends AbstractTestProxy> tests) {
         List<Integer> result = new ArrayList<Integer>();
         for (AbstractTestProxy test : tests) {
             String name = test.getName();

@@ -33,6 +33,8 @@ import com.intellij.openapi.util.ThrowableComputable;
 import com.intellij.openapi.util.WriteExternalException;
 import com.intellij.openapi.vfs.VirtualFile;
 import net.egork.chelper.task.Task;
+import net.egork.chelper.task.Test;
+import com.intellij.openapi.util.Key;
 import net.egork.chelper.ui.TaskConfigurationEditor;
 import net.egork.chelper.util.ExecuteUtils;
 import net.egork.chelper.util.FileUtilities;
@@ -49,13 +51,16 @@ import java.util.*;
 public class TaskConfiguration extends ModuleBasedConfiguration<JavaRunConfigurationModule, Element> {
     private Task configuration;
     private int[] onlyTests;
-    private static final long STRESS_REQUEST_LIFETIME = 120000;
-    private volatile long stressRequestedAt;
+    /** Set on the execution environment of a run that is a stress test, see StressTestAction. */
+    public static final Key<Boolean> STRESS = Key.create("chelper.stress");
 
+    /**
+     * The configuration only refers to the task: the task file and the test files are what counts, and
+     * creating or copying a configuration writes nothing.
+     */
     public TaskConfiguration(String name, Project project, Task configuration, ConfigurationFactory factory) {
         super(name, new JavaRunConfigurationModule(project, true), factory);
         this.configuration = configuration;
-        saveConfiguration(configuration);
     }
 
     @NotNull
@@ -94,9 +99,7 @@ public class TaskConfiguration extends ModuleBasedConfiguration<JavaRunConfigura
         if (task == null || task.location == null || task.taskClass == null) {
             throw new ExecutionException("Task is not configured");
         }
-        boolean stress = System.currentTimeMillis() - stressRequestedAt < STRESS_REQUEST_LIFETIME;
-        stressRequestedAt = 0;
-        if (stress) {
+        if (Boolean.TRUE.equals(env.getUserData(STRESS))) {
             return createState(executor, env, null, true);
         }
         ExecuteUtils.allowSlowOperations(() -> TaskUtilities.createSourceFile(task, getProject()));
@@ -104,33 +107,41 @@ public class TaskConfiguration extends ModuleBasedConfiguration<JavaRunConfigura
     }
 
     /**
-     * Makes the next run, if it starts soon, a stress test: tests come from the task's generator one by
-     * one until the solution fails.
-     */
-    public void requestStressTest() {
-        stressRequestedAt = System.currentTimeMillis();
-    }
-
-    /**
      * The tester may have added a test to the task file; pick it up.
      */
     private void reloadFromFile() {
-        Task current = configuration;
-        if (current == null || current.location == null || current.name == null) {
-            return;
-        }
-        File file = FileUtilities.ioFile(getProject(), TaskUtilities.getTaskFileLocation(current.location, current.name));
+        File file = taskFile(configuration);
         if (file == null) {
             return;
         }
-        try {
-            Task loaded = TaskFiles.load(file);
-            if (loaded != null && loaded.tests != null) {
-                configuration = loaded.setTemplate(current.template);
-            }
-        } catch (IOException ignored) {
-        }
+        loadConfiguration();
         FileUtilities.refresh(file.getParentFile());
+    }
+
+    private File taskFile(Task task) {
+        if (task == null || task.location == null || task.name == null || task.name.isEmpty()) {
+            return null;
+        }
+        return FileUtilities.ioFile(getProject(), TaskUtilities.getTaskFileLocation(task.location, task.name));
+    }
+
+    /**
+     * The task as its files have it now. Tests can be edited as files and are added by stress testing,
+     * so whatever is going to change the task starts from this and not from {@link #getConfiguration()}.
+     */
+    public Task loadConfiguration() {
+        Task current = configuration;
+        File file = taskFile(current);
+        if (file != null && file.isFile()) {
+            try {
+                Task loaded = TaskFiles.load(file);
+                if (loaded != null) {
+                    configuration = loaded.setTemplate(current.template);
+                }
+            } catch (IOException ignored) {
+            }
+        }
+        return configuration;
     }
 
     private void refreshFiles() {
@@ -243,13 +254,46 @@ public class TaskConfiguration extends ModuleBasedConfiguration<JavaRunConfigura
         this.onlyTests = onlyTests;
     }
 
+    /**
+     * The task as last read: fine for telling which task this is and where it lives, possibly out of
+     * date about its tests.
+     */
     public Task getConfiguration() {
         return configuration;
     }
 
-    public void setConfiguration(Task configuration) {
-        this.configuration = configuration;
-        saveConfiguration(configuration);
+    /**
+     * Points the configuration at a task without writing anything.
+     */
+    public void assign(Task task) {
+        this.configuration = task;
+    }
+
+    /**
+     * Changes the settings of the task and saves them. The tests are not settings: the ones in the test
+     * files stay, whatever the given task carries.
+     */
+    public void setConfiguration(Task task) {
+        File file = taskFile(configuration);
+        if (task != null && file != null && file.isFile()) {
+            Task stored = loadConfiguration();
+            if (stored != null) {
+                task = task.setTests(stored.tests);
+            }
+        }
+        this.configuration = task;
+        saveConfiguration(task);
+    }
+
+    /**
+     * Replaces the tests of the task, keeping its settings as they are in the task file.
+     */
+    public void setTests(Test[] tests) {
+        Task task = loadConfiguration();
+        if (task != null) {
+            this.configuration = task.setTests(tests);
+            saveConfiguration(this.configuration);
+        }
     }
 
     private void saveConfiguration(Task configuration) {

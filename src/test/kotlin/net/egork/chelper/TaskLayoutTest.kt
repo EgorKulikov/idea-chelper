@@ -87,13 +87,87 @@ class TaskLayoutTest : JavaCodeInsightFixtureTestCase() {
 
         // editing tests: one switched off, one removed, stale files go away
         File(directory, "tests/2.out").writeText("old output")
-        configuration.configuration = task.setTests(arrayOf(Test("7\n", "8\n", 0, false)))
+        configuration.setTests(arrayOf(Test("7\n", "8\n", 0, false)))
         assertEquals("7\n", File(directory, "tests/1.in").readText())
         assertFalse(File(directory, "tests/2.in").exists())
         assertFalse(File(directory, "tests/2.out").exists())
         val reloaded = TaskFiles.load(File(directory, "task.json"))
         assertEquals(1, reloaded.tests.size)
         assertFalse(reloaded.tests[0].active)
+
+        // Tests are files: what is edited or added there by hand (or by stress testing) is not undone by
+        // a configuration that read the task earlier, neither when it is copied nor when settings change.
+        File(directory, "tests/1.in").writeText("edited by hand\n")
+        File(directory, "tests/2.in").writeText("added by hand\n")
+        configuration.clone()
+        configuration.configuration = configuration.configuration.setUrl("https://codeforces.com/contest/1/problem/B")
+        assertEquals("edited by hand\n", File(directory, "tests/1.in").readText())
+        assertEquals("added by hand\n", File(directory, "tests/2.in").readText())
+        val afterSettings = TaskFiles.load(File(directory, "task.json"))
+        assertEquals("https://codeforces.com/contest/1/problem/B", afterSettings.url)
+        assertEquals(2, afterSettings.tests.size)
+        assertEquals("edited by hand\n", configuration.loadConfiguration().tests[0].input)
+
+        // the same task sent again opens the one that is there and changes nothing
+        File(directory, "AMinutesBeforeTheNewYear.java").writeText(
+            File(directory, "AMinutesBeforeTheNewYear.java").readText() + "// my solution\n")
+        NewTaskDefaultAction.createTaskInDefaultDirectory(project, parsed, true)
+        assertTrue(File(directory, "AMinutesBeforeTheNewYear.java").readText().endsWith("// my solution\n"))
+        assertEquals("edited by hand\n", File(directory, "tests/1.in").readText())
+        assertEquals("added by hand\n", File(directory, "tests/2.in").readText())
+        assertEquals("https://codeforces.com/contest/1/problem/B", TaskFiles.load(File(directory, "task.json")).url)
+    }
+
+    fun testGapsInTestNumbersAreClosed() {
+        val directory = java.nio.file.Files.createTempDirectory("chelper-gaps").toFile()
+        try {
+            val file = File(directory, "task.json")
+            val task = Task(
+                "Gaps", TestType.SINGLE, StreamConfiguration.STANDARD, StreamConfiguration.STANDARD,
+                arrayOf(Test("one\n", "1\n"), Test("two\n", "2\n"), Test("three\n", null, 2, false), Test("four\n", "4\n")),
+                "src/gaps", "", "Main", "gaps.Gaps", TokenChecker::class.java.canonicalName, "",
+                arrayOfNulls<String>(0), null, "", true, null, null, false, false
+            )
+            TaskFiles.save(file, task)
+            File(directory, "tests/2.out").writeText("output of two\n")
+            File(directory, "tests/4.out").writeText("output of four\n")
+            // the second test is deleted by hand
+            File(directory, "tests/2.in").delete()
+            File(directory, "tests/2.ans").delete()
+            val loaded = TaskFiles.load(file)
+            assertEquals(listOf("one\n", "three\n", "four\n"), loaded.tests.map { it.input })
+            assertEquals(listOf(true, false, true), loaded.tests.map { it.active })
+            assertEquals("4\n", loaded.tests[2].output)
+            assertEquals("four\n", File(directory, "tests/3.in").readText())
+            assertEquals("output of four\n", File(directory, "tests/3.out").readText())
+            assertFalse("the output of the deleted test is gone", File(directory, "tests/2.out").exists())
+            assertFalse(File(directory, "tests/4.in").exists())
+            // and it stays that way
+            val again = TaskFiles.load(file)
+            assertEquals(listOf(true, false, true), again.tests.map { it.active })
+            TaskFiles.save(file, again)
+            assertEquals(3, TaskFiles.load(file).tests.size)
+        } finally {
+            directory.deleteRecursively()
+        }
+    }
+
+    fun testOldTaskCalledTaskKeepsItsTests() {
+        val directory = java.nio.file.Files.createTempDirectory("chelper-legacy").toFile()
+        try {
+            // a task from before tasks had directories, which happens to be named "task"
+            val file = File(directory, "task.json")
+            file.writeText("""{"name": "task", "testType": "SINGLE", "tests": [{"input": "1\n", "output": "2\n", "index": 0, "active": true}],
+                "location": "src", "taskClass": "main.Task", "testClasses": [], "truncate": true}""")
+            assertFalse(TaskFiles.hasOwnDirectory(file))
+            val loaded = TaskFiles.load(file)
+            assertEquals(1, loaded.tests.size)
+            TaskFiles.save(file, loaded)
+            assertEquals("1\n", TaskFiles.load(file).tests[0].input)
+            assertFalse(File(directory, "tests").exists())
+        } finally {
+            directory.deleteRecursively()
+        }
     }
 
     fun testDirectoryNames() {

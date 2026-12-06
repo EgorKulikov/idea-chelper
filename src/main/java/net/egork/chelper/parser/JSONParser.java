@@ -6,6 +6,7 @@ import net.egork.chelper.task.Task;
 import net.egork.chelper.task.Test;
 import net.egork.chelper.task.TestType;
 import net.egork.chelper.tester.StdinInteractor;
+import net.egork.chelper.util.FileUtilities;
 import net.egork.chelper.util.TaskUtilities;
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -31,8 +32,15 @@ public class JSONParser {
             JSONObject languages = obj.getJSONObject("languages");
             JSONObject java = languages.getJSONObject("java");
 
-            String mainClass = java.getString("mainClass");
-            String taskClass = TaskUtilities.replaceCyrillics(java.getString("taskClass"));
+            // class names end up in file names and in generated source, so only real identifiers pass
+            String mainClass = java.optString("mainClass", "Main");
+            if (!FileUtilities.isValidClassName(mainClass)) {
+                mainClass = "Main";
+            }
+            String taskClass = TaskUtilities.replaceCyrillics(java.optString("taskClass", ""));
+            if (!FileUtilities.isValidClassName(taskClass)) {
+                taskClass = null;
+            }
 
             int memoryLimit = obj.getInt("memoryLimit");
 
@@ -60,7 +68,7 @@ public class JSONParser {
                     obj.optBoolean("interactive", false) ? StdinInteractor.class.getCanonicalName() : null);
 
             String url = obj.optString("url", null);
-            if (url != null && !url.isEmpty()) {
+            if (TaskUtilities.isWebAddress(url)) {
                 task = task.setUrl(url);
             }
 

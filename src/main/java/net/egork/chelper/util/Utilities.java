@@ -237,6 +237,12 @@ public class Utilities {
         }
         ConfigurationFactory factory = ConfigurationTypeUtil.findConfigurationType(TaskConfigurationType.class)
                 .getConfigurationFactories()[0];
+        // a task that is on disk already is left as it is
+        String taskFile = TaskUtilities.getTaskFileLocation(task.location, task.name);
+        java.io.File file = taskFile == null ? null : FileUtilities.ioFile(project, taskFile);
+        if (file != null && !file.isFile()) {
+            FileUtilities.saveTask(project, task);
+        }
         RunnerAndConfigurationSettings configuration = manager.createConfiguration(
                 new TaskConfiguration(task.name, project, task, factory), factory);
         manager.addConfiguration(configuration);

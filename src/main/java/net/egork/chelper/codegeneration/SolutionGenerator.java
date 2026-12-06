@@ -5,6 +5,9 @@ import com.intellij.lang.jvm.JvmModifier;
 import com.intellij.lang.jvm.JvmParameter;
 import com.intellij.notification.NotificationType;
 import com.intellij.openapi.application.ApplicationManager;
+import com.intellij.openapi.util.ThrowableComputable;
+import com.intellij.openapi.progress.ProgressManager;
+import com.intellij.openapi.application.ReadAction;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.vfs.LocalFileSystem;
 import com.intellij.openapi.vfs.VirtualFile;
@@ -297,31 +300,32 @@ public class SolutionGenerator {
         if (enumAdded) {
             source.append(";\n");
         }
-        for (PsiField field : aClass.getFields()) {
-            if (!toInline.contains(field)) {
+        // fields and initializer blocks in the order they are written: it is the order they run in
+        for (PsiElement member : aClass.getChildren()) {
+            if (member instanceof PsiClassInitializer) {
+                member.accept(visitor);
                 continue;
             }
-            if (!(field instanceof PsiEnumConstant)) {
-                PsiModifierList fieldModifierList = field.getModifierList();
-                modifierList = processModifierList(fieldModifierList);
-                source.append(modifierList);
-                if (!modifierList.isEmpty()) {
-                    source.append(" ");
-                }
-                field.getTypeElement().accept(visitor);
-                source.append(' ');
-                source.append(field.getName());
-                PsiExpression initializer = field.getInitializer();
-                if (initializer != null) {
-                    source.append(" = ");
-                    initializer.accept(visitor);
-                }
-                source.append(";\n");
-                fieldAdded = true;
+            if (!(member instanceof PsiField) || member instanceof PsiEnumConstant || !toInline.contains(member)) {
+                continue;
             }
-        }
-        for (PsiElement element : aClass.getInitializers()) {
-            element.accept(visitor);
+            PsiField field = (PsiField) member;
+            PsiModifierList fieldModifierList = field.getModifierList();
+            modifierList = processModifierList(fieldModifierList);
+            source.append(modifierList);
+            if (!modifierList.isEmpty()) {
+                source.append(" ");
+            }
+            field.getTypeElement().accept(visitor);
+            source.append(' ');
+            source.append(field.getName());
+            PsiExpression initializer = field.getInitializer();
+            if (initializer != null) {
+                source.append(" = ");
+                initializer.accept(visitor);
+            }
+            source.append(";\n");
+            fieldAdded = true;
         }
         if (fieldAdded) {
             source.append("\n");
@@ -465,15 +469,15 @@ public class SolutionGenerator {
         } else if (task.input.type != StreamConfiguration.StreamType.LOCAL_REGEXP) {
             builder.append("\t\tInputStream inputStream;\n");
             builder.append("\t\ttry {\n");
-            builder.append("\t\t\tinputStream = new FileInputStream(\"").append(task.input.
-                getFileName(task.name, ".in")).append("\");\n");
+            builder.append("\t\t\tinputStream = new FileInputStream(\"").append(literal(task.input.
+                getFileName(task.name, ".in"))).append("\");\n");
             builder.append("\t\t} catch (IOException e) {\n");
             builder.append("\t\t\tthrow new RuntimeException(e);\n");
             builder.append("\t\t}\n");
         } else {
             builder.append("\t\tInputStream inputStream;\n");
             builder.append("\t\ttry {\n");
-            builder.append("\t\t\tfinal String regex = \"").append(task.input.fileName).append("\";\n");
+            builder.append("\t\t\tfinal String regex = \"").append(literal(task.input.fileName)).append("\";\n");
             builder.append("\t\t\tFile directory = new File(\".\");\n" +
                 "\t\t\tFile[] candidates = directory.listFiles(new FilenameFilter() {\n" +
                 "\t\t\t\tpublic boolean accept(File dir, String name) {\n" +
@@ -495,8 +499,8 @@ public class SolutionGenerator {
         } else {
             builder.append("\t\tOutputStream outputStream;\n");
             builder.append("\t\ttry {\n");
-            builder.append("\t\t\toutputStream = new FileOutputStream(\"").append(task.output.getFileName(task.name,
-                ".out")).append("\");\n");
+            builder.append("\t\t\toutputStream = new FileOutputStream(\"").append(literal(task.output.getFileName(task.name,
+                ".out"))).append("\");\n");
             builder.append("\t\t} catch (IOException e) {\n");
             builder.append("\t\t\tthrow new RuntimeException(e);\n");
             builder.append("\t\t}\n");
@@ -524,7 +528,8 @@ public class SolutionGenerator {
                 builder.append("\t\t\tint testNumber = 1;\n");
                 builder.append("\t\t\twhile (true)\n");
                 builder.append("\t\t\t\tsolver.solve(testNumber++, in, out);\n");
-                builder.append("\t\t} catch (UnknownError e) {\n");
+                // readers signal the end of input in different ways; the tester accepts both as well
+                builder.append("\t\t} catch (UnknownError | java.util.NoSuchElementException e) {\n");
                 builder.append("\t\t\tout.close();\n");
                 builder.append("\t\t}\n");
                 break;
@@ -564,37 +569,67 @@ public class SolutionGenerator {
         return new MainFileTemplate(builder.toString(), entryPoints, toImport);
     }
 
+    /**
+     * @return the text as the inside of a Java string literal; file names and patterns come from outside
+     */
+    private static String literal(String text) {
+        return text == null ? "" : com.intellij.openapi.util.text.StringUtil.escapeStringCharacters(text);
+    }
+
     private static PsiMethod runMethod(Task task, Project project) {
         return MainFileTemplate.getMethod(project, task.taskClass, "run", "void", task.inputClass, task.outputClass);
     }
 
-    public static void createSourceFile(final Task task, final Project project) {
-        ApplicationManager.getApplication().runWriteAction(new Runnable() {
-            public void run() {
-                String outputDirectory = Utilities.getData(project).outputDirectory;
-                VirtualFile directory = FileUtilities.createDirectoryIfMissing(project, outputDirectory);
-                if (directory == null) {
-                    return;
-                }
-                for (VirtualFile file : directory.getChildren()) {
-                    if ("java".equals(file.getExtension()) || "kt".equals(file.getExtension())) {
-                        try {
-                            file.delete(null);
-                        } catch (IOException e) {
-                            throw new RuntimeException(e);
-                        }
-                    }
-                }
-                SolutionGenerator generator = new SolutionGenerator(new HashSet<String>(Arrays.asList(Utilities.getData(project).excludedPackages)),
-                        createMainClassTemplate(task, project), true, runMethod(task, project) != null ? runMethod(task, project)
-                        : MainFileTemplate.getMethod(project, task.taskClass, "solve", "void", "int", task.inputClass, task.outputClass));
-                String source = generator.createInlinedSource();
-                final VirtualFile file = FileUtilities.writeTextFile(directory, task.mainClass + ".java", source);
-                FileUtilities.synchronizeFile(file);
-                ReformatCodeProcessor processor = new ReformatCodeProcessor(PsiManager.getInstance(project).findFile(file), false);
-                processor.run();
+    /**
+     * Generates the submission for a Java task and writes it to the output directory.
+     *
+     * @return whether the file was written
+     */
+    public static boolean createSourceFile(final Task task, final Project project) {
+        final VirtualFile directory = FileUtilities.createDirectoryIfMissing(project,
+                Utilities.getData(project).outputDirectory);
+        if (directory == null) {
+            return false;
+        }
+        // Following the references of the solution through the library takes a while: it is done under
+        // a read action with a progress window, and only the writing of the result blocks everything.
+        final ThrowableComputable<String, RuntimeException> computation = () -> ReadAction.compute(() -> {
+            PsiMethod entryPoint = runMethod(task, project);
+            if (entryPoint == null) {
+                entryPoint = MainFileTemplate.getMethod(project, task.taskClass, "solve", "void", "int",
+                        task.inputClass, task.outputClass);
+            }
+            if (entryPoint == null) {
+                return null;
+            }
+            return new SolutionGenerator(
+                    new HashSet<String>(Arrays.asList(Utilities.getData(project).excludedPackages)),
+                    createMainClassTemplate(task, project), true, entryPoint).createInlinedSource();
+        });
+        final String source = ApplicationManager.getApplication().isDispatchThread()
+                ? ProgressManager.getInstance().runProcessWithProgressSynchronously(computation,
+                        "Inlining Library Code", true, project)
+                : computation.compute();
+        if (source == null) {
+            Messenger.publishMessage("No solve(int, " + CodeGenerationUtilities.getSimpleName(task.inputClass) + ", "
+                    + CodeGenerationUtilities.getSimpleName(task.outputClass) + ") or run method in " + task.taskClass
+                    + ", the submission file was not built", NotificationType.ERROR);
+            return false;
+        }
+        final boolean[] written = new boolean[1];
+        ApplicationManager.getApplication().invokeAndWait(() -> ApplicationManager.getApplication().runWriteAction(() -> {
+            VirtualFile file = FileUtilities.writeTextFile(directory, task.mainClass + ".java", source);
+            if (file == null) {
+                return;
+            }
+            FileUtilities.synchronizeFile(file);
+            PsiFile psiFile = PsiManager.getInstance(project).findFile(file);
+            if (psiFile != null) {
+                new ReformatCodeProcessor(psiFile, false).run();
                 FileUtilities.synchronizeFile(file);
             }
-        });
+            written[0] = true;
+        }));
+        return written[0];
     }
 }

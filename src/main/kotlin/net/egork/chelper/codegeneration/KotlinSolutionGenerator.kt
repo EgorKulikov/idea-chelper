@@ -85,6 +85,17 @@ class KotlinSolutionGenerator private constructor(
         for (declaration in taskFile.declarations) {
             scan(declaration)
         }
+        // The task file is copied whole, so what its overrides override has to be declared even when
+        // nothing calls it.
+        for (function in PsiTreeUtil.collectElementsOfType(taskFile, KtNamedFunction::class.java)) {
+            if (function.hasModifier(KtTokens.OVERRIDE_KEYWORD)) {
+                for (overridden in overriddenDeclarations(function)) {
+                    if (overridden != null) {
+                        addTarget(overridden)
+                    }
+                }
+            }
+        }
         val inputInlined = addClass(task.inputClass,
             if (!hasRun && task.testType == TestType.MULTI_NUMBER) setOf("next") else emptySet())
         val outputInlined = addClass(task.outputClass, setOf("close"))
@@ -99,9 +110,7 @@ class KotlinSolutionGenerator private constructor(
         val fileAnnotations = LinkedHashSet<String>()
         for (file in listOf(taskFile) + files) {
             for (directive in file.importDirectives) {
-                if (isExternal(directive)) {
-                    imports.add(directive.text.trim())
-                }
+                keptImport(directive)?.let { imports.add(it) }
             }
             file.fileAnnotationList?.let { fileAnnotations.add(it.text.trim()) }
         }
@@ -166,6 +175,12 @@ class KotlinSolutionGenerator private constructor(
         for (declaration in origin.declarations) {
             if (declaration is KtNamedFunction && declaration.name in calledFromMain) {
                 addTarget(declaration)
+            }
+        }
+        // the member may also be inherited from another class of the project
+        for (name in calledFromMain) {
+            for (method in aClass.findMethodsByName(name, true)) {
+                addTarget(method)
             }
         }
         return true
@@ -393,8 +408,37 @@ class KotlinSolutionGenerator private constructor(
         return result.toString()
     }
 
-    private fun isExternal(directive: KtImportDirective): Boolean {
-        val fqName = directive.importedFqName ?: return true
+    /**
+     * What an import becomes in the generated file, null if it goes away. Imports from outside the
+     * inlined code stay. Everything inlined ends up in the default package, so an import of a top level
+     * declaration is no longer needed, while an import of something nested (an enum entry, a member of
+     * an object, a nested class) is still needed, now without the package.
+     */
+    private fun keptImport(directive: KtImportDirective): String? {
+        val fqName = directive.importedFqName ?: return directive.text.trim()
+        val packageName = projectPackage(directive) ?: return directive.text.trim()
+        val alias = directive.aliasName
+        val full = fqName.asString()
+        val rest = if (packageName.isEmpty()) full else full.removePrefix(packageName).removePrefix(".")
+        if (directive.isAllUnder) {
+            return if (rest.isEmpty()) null else "import $rest.*"
+        }
+        if (!rest.contains('.')) {
+            if (alias != null) {
+                problems.add("'${directive.text.trim()}' renames a declaration that is inlined; import aliases " +
+                    "cannot be kept, use the real name")
+            }
+            return null
+        }
+        return if (alias == null) "import $rest" else "import $rest as $alias"
+    }
+
+    /**
+     * @return the package of the project the import takes something from, or null when it is an import
+     * from outside the inlined code (a library, or an excluded package of the project)
+     */
+    private fun projectPackage(directive: KtImportDirective): String? {
+        val fqName = directive.importedFqName ?: return null
         var name = if (directive.isAllUnder) fqName else fqName.parent()
         val facade = JavaPsiFacade.getInstance(project)
         val scope = GlobalSearchScope.projectScope(project)
@@ -403,11 +447,12 @@ class KotlinSolutionGenerator private constructor(
             if (aPackage != null && aPackage.getDirectories(scope).isNotEmpty()) {
                 val packageName = name.asString()
                 // code of an excluded package is not inlined, so its imports have to stay
-                return excludedPackages.any { packageName.startsWith(it) || "$packageName.".startsWith(it) }
+                val excluded = excludedPackages.any { packageName.startsWith(it) || "$packageName.".startsWith(it) }
+                return if (excluded) null else packageName
             }
             name = name.parent()
         }
-        return true
+        return null
     }
 
     private fun checkNameClashes() {
@@ -505,10 +550,10 @@ class KotlinSolutionGenerator private constructor(
          * Generates the submission for a Kotlin task and writes it to the output directory.
          */
         @JvmStatic
-        fun createSourceFile(task: Task, project: Project, taskVirtualFile: VirtualFile) {
+        fun createSourceFile(task: Task, project: Project, taskVirtualFile: VirtualFile): Boolean {
             if (DumbService.isDumb(project)) {
-                Messenger.publishMessage("Indexing is in progress, the submission file was not rebuilt", NotificationType.WARNING)
-                return
+                Messenger.publishMessage("Indexing is in progress, the submission file was not built", NotificationType.WARNING)
+                return false
             }
             val computation = ThrowableComputable<Result?, RuntimeException> {
                 ReadAction.compute<Result?, RuntimeException> {
@@ -522,24 +567,18 @@ class KotlinSolutionGenerator private constructor(
                     .runProcessWithProgressSynchronously(computation, "Inlining Library Code", true, project)
             } else {
                 computation.compute()
-            } ?: return
+            }
+            if (result == null) {
+                Messenger.publishMessage("${taskVirtualFile.name} could not be read as Kotlin, the submission file was " +
+                    "not built", NotificationType.ERROR)
+                return false
+            }
             for (problem in result.problems) {
                 Messenger.publishMessage(problem, NotificationType.WARNING)
             }
-            val directory = FileUtilities.createDirectoryIfMissing(project, Utilities.getData(project).outputDirectory) ?: return
-            ApplicationManager.getApplication().invokeAndWait {
-                ApplicationManager.getApplication().runWriteAction {
-                    for (file in directory.children) {
-                        if (file.extension == "java" || file.extension == "kt") {
-                            try {
-                                file.delete(null)
-                            } catch (ignored: IOException) {
-                            }
-                        }
-                    }
-                }
-            }
-            FileUtilities.writeTextFile(directory, task.mainClass + ".kt", result.source)
+            val directory = FileUtilities.createDirectoryIfMissing(project, Utilities.getData(project).outputDirectory)
+                ?: return false
+            return FileUtilities.writeTextFile(directory, task.mainClass + ".kt", result.source) != null
         }
 
         /**

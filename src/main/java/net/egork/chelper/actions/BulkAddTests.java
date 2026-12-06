@@ -27,8 +27,8 @@ public class BulkAddTests extends CHelperAction {
         RunConfiguration configuration = selectedConfiguration.getConfiguration();
         if (configuration instanceof TaskConfiguration) {
             TaskConfiguration taskConfiguration = (TaskConfiguration) configuration;
-            Task task = taskConfiguration.getConfiguration();
-            taskConfiguration.setConfiguration(task.setTests(BulkAddTestsDialog.show(project, task.tests)));
+            Task task = taskConfiguration.loadConfiguration();
+            taskConfiguration.setTests((BulkAddTestsDialog.show(project, task.tests)));
         }
     }
 }

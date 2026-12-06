@@ -22,7 +22,7 @@ public class TaskConfigurationEditor extends SettingsEditor<TaskConfiguration> {
     }
 
     private void applyTask() {
-        taskConfigurationPanel = new TaskConfigurationPanel(taskConfiguration.getConfiguration(), false, taskConfiguration.getProject(), null, null);
+        taskConfigurationPanel = new TaskConfigurationPanel(taskConfiguration.loadConfiguration(), false, taskConfiguration.getProject(), null, null);
         if (wrapper == null) {
             wrapper = new JPanel(new BorderLayout());
         }

@@ -12,8 +12,10 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 
 /**
@@ -36,6 +38,7 @@ public class TaskFiles {
     public static final String ANSWER_EXTENSION = ".ans";
     public static final String OUTPUT_EXTENSION = ".out";
     private static final String DISABLED_TESTS = "disabledTests";
+    private static final List<String> TEST_EXTENSIONS = Arrays.asList(INPUT_EXTENSION, ANSWER_EXTENSION, OUTPUT_EXTENSION);
 
     private static final ObjectMapper MAPPER = new ObjectMapper().setSerializationInclusion(JsonInclude.Include.NON_NULL)
             .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false)
@@ -45,10 +48,22 @@ public class TaskFiles {
     }
 
     /**
-     * @return whether the file is the settings file of a task that has a directory of its own
+     * @return whether the file is the settings file of a task that has a directory of its own. A task
+     * from before that, which keeps its tests inside its one json file, is not, even if it happens to be
+     * called "task".
      */
     public static boolean hasOwnDirectory(File taskFile) {
-        return TASK_FILE.equals(taskFile.getName());
+        if (!TASK_FILE.equals(taskFile.getName())) {
+            return false;
+        }
+        if (!taskFile.isFile()) {
+            return true;
+        }
+        try {
+            return !MAPPER.readTree(taskFile).has("tests");
+        } catch (IOException e) {
+            return true;
+        }
     }
 
     /**
@@ -82,6 +97,11 @@ public class TaskFiles {
         return new File(new File(taskFile.getParentFile(), TESTS_DIRECTORY), (index + 1) + extension);
     }
 
+    /**
+     * Reads the task with its tests. Tests are the numbered input files of the tests directory in the
+     * order of their numbers; if the numbers have gaps (a test file was deleted by hand), the files are
+     * renumbered first so that every other place can rely on test k being in file k.
+     */
     public static Task load(File taskFile) throws IOException {
         if (!hasOwnDirectory(taskFile)) {
             return MAPPER.readValue(taskFile, Task.class);
@@ -95,18 +115,50 @@ public class TaskFiles {
             }
         }
         Task task = MAPPER.treeToValue(tree, Task.class);
+        File testsDirectory = new File(taskFile.getParentFile(), TESTS_DIRECTORY);
+        List<Integer> numbers = new ArrayList<Integer>();
+        String[] names = testsDirectory.list();
+        if (names != null) {
+            for (String name : names) {
+                if (!name.endsWith(INPUT_EXTENSION)) {
+                    continue;
+                }
+                try {
+                    int number = Integer.parseInt(name.substring(0, name.length() - INPUT_EXTENSION.length()));
+                    if (number > 0 && name.equals(number + INPUT_EXTENSION)) {
+                        numbers.add(number);
+                    }
+                } catch (NumberFormatException ignored) {
+                }
+            }
+        }
+        Collections.sort(numbers);
+        boolean renumbered = false;
         List<Test> tests = new ArrayList<Test>();
-        while (true) {
-            int index = tests.size();
-            File input = testFile(taskFile, index, INPUT_EXTENSION);
-            if (!input.isFile()) {
-                break;
+        for (int index = 0; index < numbers.size(); index++) {
+            int number = numbers.get(index);
+            if (number != index + 1) {
+                renumbered = true;
+                for (String extension : TEST_EXTENSIONS) {
+                    File from = new File(testsDirectory, number + extension);
+                    File to = new File(testsDirectory, (index + 1) + extension);
+                    if (from.isFile()) {
+                        Files.move(from.toPath(), to.toPath(), StandardCopyOption.REPLACE_EXISTING);
+                    } else {
+                        Files.deleteIfExists(to.toPath());
+                    }
+                }
             }
             File answer = testFile(taskFile, index, ANSWER_EXTENSION);
-            tests.add(new Test(read(input), answer.isFile() ? read(answer) : null, index,
-                    !disabled.contains(index + 1)));
+            tests.add(new Test(read(testFile(taskFile, index, INPUT_EXTENSION)), answer.isFile() ? read(answer) : null,
+                    index, !disabled.contains(number)));
         }
-        return task.setTests(tests.toArray(new Test[0]));
+        task = task.setTests(tests.toArray(new Test[0]));
+        if (renumbered) {
+            // the list of switched off tests refers to the numbers
+            save(taskFile, task);
+        }
+        return task;
     }
 
     /**
@@ -152,7 +204,7 @@ public class TaskFiles {
             for (File file : files) {
                 String name = file.getName();
                 int dot = name.lastIndexOf('.');
-                if (dot <= 0 || !Arrays.asList(INPUT_EXTENSION, ANSWER_EXTENSION, OUTPUT_EXTENSION).contains(name.substring(dot))) {
+                if (dot <= 0 || !TEST_EXTENSIONS.contains(name.substring(dot))) {
                     continue;
                 }
                 try {

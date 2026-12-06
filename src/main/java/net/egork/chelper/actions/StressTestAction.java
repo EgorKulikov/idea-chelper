@@ -4,6 +4,8 @@ import com.intellij.execution.ProgramRunnerUtil;
 import com.intellij.execution.RunManager;
 import com.intellij.execution.RunnerAndConfigurationSettings;
 import com.intellij.execution.executors.DefaultRunExecutor;
+import com.intellij.execution.runners.ExecutionEnvironment;
+import com.intellij.execution.runners.ExecutionEnvironmentBuilder;
 import com.intellij.notification.NotificationType;
 import com.intellij.openapi.actionSystem.AnActionEvent;
 import com.intellij.openapi.fileEditor.FileEditorManager;
@@ -36,7 +38,7 @@ public class StressTestAction extends CHelperAction {
             return;
         }
         TaskConfiguration configuration = (TaskConfiguration) selected.getConfiguration();
-        Task task = configuration.getConfiguration();
+        Task task = configuration.loadConfiguration();
         if (task == null || task.location == null) {
             return;
         }
@@ -45,8 +47,14 @@ public class StressTestAction extends CHelperAction {
             createGenerator(project, configuration, task);
             return;
         }
-        configuration.requestStressTest();
-        ProgramRunnerUtil.executeConfiguration(selected, DefaultRunExecutor.getRunExecutorInstance());
+        ExecutionEnvironmentBuilder builder =
+                ExecutionEnvironmentBuilder.createOrNull(DefaultRunExecutor.getRunExecutorInstance(), selected);
+        if (builder == null) {
+            return;
+        }
+        ExecutionEnvironment environment = builder.build();
+        environment.putUserData(TaskConfiguration.STRESS, Boolean.TRUE);
+        ProgramRunnerUtil.executeConfiguration(environment, false, true);
     }
 
     private void createGenerator(Project project, TaskConfiguration configuration, Task task) {

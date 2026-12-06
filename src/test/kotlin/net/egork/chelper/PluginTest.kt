@@ -51,9 +51,20 @@ class PluginTest : LightJavaCodeInsightFixtureTestCase() {
             public class Reader {
                 private final InputStream stream;
                 public Reader(InputStream stream) { this.stream = stream; }
-                public int readInt() { return Helper.parse("1"); }
+                public int readInt() { return Helper.parse(next()); }
                 public int unused() { return 2; }
-                public String next() { return "x"; }
+                public String next() {
+                    try {
+                        StringBuilder token = new StringBuilder();
+                        int c = stream.read();
+                        while (c == ' ' || c == '\n' || c == '\r') c = stream.read();
+                        if (c == -1) throw new java.util.NoSuchElementException();
+                        while (c != -1 && c != ' ' && c != '\n' && c != '\r') { token.append((char) c); c = stream.read(); }
+                        return token.toString();
+                    } catch (java.io.IOException e) {
+                        throw new RuntimeException(e);
+                    }
+                }
             }
             """.trimIndent()
         )
@@ -70,13 +81,12 @@ class PluginTest : LightJavaCodeInsightFixtureTestCase() {
             "lib/io/Writer.java", """
             package lib.io;
             import java.io.OutputStream;
-            import java.io.PrintWriter;
             public class Writer {
-                private final PrintWriter writer;
-                public Writer(OutputStream stream) { writer = new PrintWriter(stream); }
-                public Writer(java.io.Writer w) { writer = new PrintWriter(w); }
-                public void printLine(int x) { writer.println(x); }
-                public void close() { writer.close(); }
+                private final java.io.PrintStream stream;
+                public Writer(OutputStream stream) { this.stream = new java.io.PrintStream(stream); }
+                public Writer(java.io.Writer w) { this.stream = null; }
+                public void printLine(int x) { stream.println(x); }
+                public void close() { stream.close(); }
             }
             """.trimIndent()
         )
@@ -86,8 +96,11 @@ class PluginTest : LightJavaCodeInsightFixtureTestCase() {
             import lib.io.Reader;
             import lib.io.Writer;
             public class TaskA {
+                int base = 1;
+                { base = 2; }
+                int scale = base * 10;
                 public void solve(int testNumber, Reader in, Writer out) {
-                    out.printLine(in.readInt());
+                    out.printLine(in.readInt() * scale);
                 }
             }
             """.trimIndent()
@@ -123,6 +136,72 @@ class PluginTest : LightJavaCodeInsightFixtureTestCase() {
         val written = String(main!!.contentsToByteArray())
         assertTrue(written, written.contains("public class Main"))
         assertTrue(written, written.contains("solver.solve(1, in, out);"))
+        // it compiles on its own and works; fields and initializer blocks keep their order (scale is 20)
+        assertEquals("60", Programs.java(written, "Main", "3\n").trim())
+
+        // a task with a run method reads its test cases itself, whatever the test type says
+        myFixture.addFileToProject(
+            "main/TaskB.java", """
+            package main;
+            import lib.io.Reader;
+            import lib.io.Writer;
+            public class TaskB {
+                public void solve(int testNumber, Reader in, Writer out) {
+                    out.printLine(in.readInt() + testNumber);
+                }
+                public void run(Reader in, Writer out) {
+                    int count = Integer.parseInt(in.next());
+                    for (int i = 1; i <= count; i++) solve(i, in, out);
+                }
+            }
+            """.trimIndent()
+        )
+        assertTrue(TaskUtilities.createSourceFile(sampleTask("TaskB", "main.TaskB"), project))
+        val withRun = String(net.egork.chelper.util.FileUtilities.getFile(project, "output/Main.java")!!.contentsToByteArray())
+        assertTrue(withRun, withRun.contains("solver.run(in, out);"))
+        assertEquals(listOf("11", "22"), Programs.java(withRun, "Main", "2\n10 20\n").trim().lines().map { it.trim() })
+
+        // a task with nothing to call leaves no submission behind, in particular not the previous one
+        myFixture.addFileToProject("main/TaskC.java", "package main;\npublic class TaskC {}\n")
+        assertFalse(TaskUtilities.createSourceFile(sampleTask("TaskC", "main.TaskC"), project))
+        assertNull(net.egork.chelper.util.FileUtilities.getFile(project, "output/Main.java"))
+    }
+
+    fun testCompetitiveCompanionPayload() {
+        // what the extension posts for https://codeforces.com/problemset/problem/954/G
+        val payload = """{"name":"G. Castle Defense","group":"Codeforces - Educational Codeforces Round 40 (Rated for Div. 2)",
+            "url":"https://codeforces.com/problemset/problem/954/G","interactive":false,"memoryLimit":256,"timeLimit":1500,
+            "tests":[{"input":"5 0 6\n5 4 3 4 9\n","output":"5\n"},{"input":"4 2 0\n1 2 3 4\n","output":"6\n"}],
+            "testType":"single","input":{"type":"stdin"},"output":{"type":"stdout"},
+            "languages":{"java":{"mainClass":"Main","taskClass":"GCastleDefense"}},
+            "batch":{"id":"123e67c8-03c6-44a4-a3f9-5918533f9fb2","size":1}}"""
+        val parser = net.egork.chelper.parser.JSONParser()
+        val task = parser.parse(payload).single()
+        assertEquals("G. Castle Defense", task.name)
+        assertEquals("Codeforces - Educational Codeforces Round 40 (Rated for Div. 2)", task.contestName)
+        assertEquals("https://codeforces.com/problemset/problem/954/G", task.url)
+        assertEquals("GCastleDefense", task.taskClass)
+        assertEquals("Main", task.mainClass)
+        assertEquals(TestType.SINGLE, task.testType)
+        assertEquals(listOf("5 0 6\n5 4 3 4 9\n", "4 2 0\n1 2 3 4\n"), task.tests.map { it.input })
+        assertEquals("6\n", task.tests[1].output)
+        assertFalse(task.interactive)
+
+        // what comes over the port is not trusted: names that are not identifiers and addresses that
+        // are not web addresses are dropped, interactive tasks are marked as such
+        val hostile = payload.replace("\"GCastleDefense\"", "\"../../Evil\"")
+            .replace("\"mainClass\":\"Main\"", "\"mainClass\":\"Main { static { } } class X\"")
+            .replace("https://codeforces.com/problemset/problem/954/G", "file:///etc/passwd")
+            .replace("\"interactive\":false", "\"interactive\":true")
+        val careful = parser.parse(hostile).single()
+        assertNull(careful.taskClass)
+        assertEquals("Main", careful.mainClass)
+        assertNull(careful.url)
+        assertTrue(careful.interactive)
+        assertEquals("net.egork.chelper.tester.StdinInteractor", careful.interactor)
+
+        assertTrue(parser.parse("not json").isEmpty())
+        assertTrue(parser.parse("{\"name\": \"x\"}").isEmpty())
     }
 
     fun testRunIsShownAsTests() {
@@ -136,16 +215,28 @@ class PluginTest : LightJavaCodeInsightFixtureTestCase() {
         val console = com.intellij.execution.testframework.sm.SMTestRunnerConnectionUtil
             .createAndAttachConsole("CHelper", handler, properties) as com.intellij.execution.testframework.sm.runner.ui.SMTRunnerConsoleView
         handler.startNotify()
-        val output = listOf(
-            "Test - TaskA",
-            "##teamcity[testStarted name='Test #0' captureStandardOutput='true' locationHint='chelper://0']",
-            "Verdict: OK in 0.009 s.",
-            "##teamcity[testFinished name='Test #0' duration='14']",
-            "##teamcity[testStarted name='Test #1' captureStandardOutput='true' locationHint='chelper://1']",
-            "##teamcity[testFailed name='Test #1' message='Wrong Answer (Difference in token #0)' type='comparisonFailure' expected='wrong' actual='6 6 30|n']",
-            "##teamcity[testFinished name='Test #1' duration='1']",
-            "##teamcity[testIgnored name='Test #2' message='Test is switched off']",
-        )
+        // what the tester really prints for a passing, a failing and a switched off test
+        val directory = java.nio.file.Files.createTempDirectory("chelper-tree").toFile()
+        val printed = java.io.ByteArrayOutputStream()
+        val console0 = System.out
+        try {
+            val taskFile = java.io.File(directory, "task.json")
+            net.egork.chelper.task.TaskFiles.save(taskFile, Task(
+                "TaskA", TestType.SINGLE, StreamConfiguration.STANDARD, StreamConfiguration.STANDARD,
+                arrayOf(Test("1\n1 2\n", "3\n"), Test("1\n1 2\n", "4\n"), Test("1\n1 2\n", "3\n", 2, false)),
+                "src/" + directory.name, "", "Main", net.egork.chelper.runtime.SumTask::class.java.name,
+                TokenChecker::class.java.canonicalName, "", arrayOfNulls<String>(0), null, "", true,
+                net.egork.chelper.runtime.Reader::class.java.name, net.egork.chelper.runtime.Printer::class.java.name,
+                false, false
+            ))
+            System.setOut(java.io.PrintStream(printed, true))
+            assertFalse(net.egork.chelper.tester.NewTester.test(taskFile.path))
+        } finally {
+            System.setOut(console0)
+            directory.deleteRecursively()
+        }
+        val output = printed.toString().lines()
+        assertTrue(printed.toString(), output.any { it.startsWith("##teamcity[testStarted name='Test #1'") })
         for (line in output) {
             handler.notifyTextAvailable(line + "\n", com.intellij.execution.process.ProcessOutputTypes.STDOUT)
         }
@@ -153,11 +244,15 @@ class PluginTest : LightJavaCodeInsightFixtureTestCase() {
         com.intellij.testFramework.PlatformTestUtil.dispatchAllEventsInIdeEventQueue()
         val root = console.resultsViewer.testsRootNode
         val tests = root.allTests.filter { it.isLeaf && it !== root }
-        assertEquals(listOf("Test #0", "Test #1", "Test #2"), tests.map { it.name })
+        assertEquals(listOf("Test #1", "Test #2", "Test #3"), tests.map { it.name })
         assertTrue(tests[0].isPassed)
         assertTrue(tests[1].isDefect)
+        assertTrue(tests[2].isIgnored)
         val failed = tests.filter { it.isDefect && !it.isIgnored }
-        assertEquals(listOf("Test #1"), failed.map { it.name })
+        assertEquals(listOf("Test #2"), failed.map { it.name })
+        // rerunning failed tests and running one test from the tree go by these indices
+        assertEquals(listOf(1), net.egork.chelper.configurations.TaskTestConsoleProperties.indices(failed).toList())
+        assertEquals(listOf(0, 1, 2), net.egork.chelper.configurations.TaskTestConsoleProperties.indices(tests).toList())
 
         val location = tests[1].getLocation(project, com.intellij.psi.search.GlobalSearchScope.allScope(project))
         assertTrue(location is net.egork.chelper.configurations.TaskTestConsoleProperties.TestLocation)

@@ -6,6 +6,7 @@ import com.google.gson.JsonElement
 import com.google.gson.JsonNull
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
+import net.egork.chelper.submit.Web
 import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.Path
@@ -78,9 +79,29 @@ object RustTasks {
         Files.writeString(workspace.taskDirectory(task).resolve("task.json"), GSON.toJson(description))
     }
 
+    /** Anything but a plain value counts as absent: the description comes from outside. */
     private fun JsonObject.string(key: String, default: String = ""): String {
         val value = get(key)
-        return if (value == null || value.isJsonNull) default else value.asString
+        return if (value == null || !value.isJsonPrimitive) default else value.asString
+    }
+
+    /**
+     * The text as the inside of a Rust string literal. File names and patterns of a task come from the
+     * browser and are put between quotes by the templates.
+     */
+    fun rustLiteral(text: String): String {
+        val result = StringBuilder()
+        for (c in text) {
+            when (c) {
+                '\\' -> result.append("\\\\")
+                '"' -> result.append("\\\"")
+                '\n' -> result.append("\\n")
+                '\r' -> result.append("\\r")
+                '\t' -> result.append("\\t")
+                else -> if (c < ' ') result.append("\\u{").append(Integer.toHexString(c.code)).append('}') else result.append(c)
+            }
+        }
+        return result.toString()
     }
 
     private fun JsonObject.child(key: String): JsonObject? {
@@ -91,8 +112,10 @@ object RustTasks {
     private fun stream(source: JsonObject?, default: String): JsonObject {
         val res = JsonObject()
         res.addProperty("type", source?.string("type", default) ?: default)
-        res.add("fileName", source?.get("fileName") ?: JsonNull.INSTANCE)
-        res.add("pattern", source?.get("pattern") ?: JsonNull.INSTANCE)
+        for (key in listOf("fileName", "pattern")) {
+            val value = source?.get(key)
+            res.add(key, if (value != null && value.isJsonPrimitive) value else JsonNull.INSTANCE)
+        }
         return res
     }
 
@@ -101,13 +124,16 @@ object RustTasks {
         val task = JsonObject()
         task.addProperty("name", source.string("name"))
         task.addProperty("group", source.string("group"))
-        task.addProperty("url", source.string("url"))
-        task.addProperty("interactive", source.get("interactive")?.takeIf { !it.isJsonNull }?.asBoolean ?: false)
-        task.addProperty("timeLimit", source.get("timeLimit")?.takeIf { !it.isJsonNull }?.asLong ?: 2000L)
+        task.addProperty("url", source.string("url").takeIf { Web.isWebAddress(it) } ?: "")
+        task.addProperty("interactive", source.string("interactive", "false") == "true")
+        task.addProperty("timeLimit", source.string("timeLimit", "2000").toDoubleOrNull()?.toLong() ?: 2000L)
         val tests = JsonArray()
         val given: JsonElement? = source.get("tests")
         if (given != null && given.isJsonArray) {
             for (element in given.asJsonArray) {
+                if (!element.isJsonObject) {
+                    continue
+                }
                 val test = JsonObject()
                 test.addProperty("input", element.asJsonObject.string("input"))
                 test.addProperty("output", element.asJsonObject.string("output"))
@@ -148,7 +174,8 @@ object RustTasks {
         fun required(path: String): String = template(path) ?: throw IOException("templates/$path not found")
 
         val manifest = lines(root.resolve("Cargo.toml"))
-        if (manifest.any { it.contains("\"tasks/$name\"") }) {
+        // the directory is checked too: a workspace may list its members as "tasks/*"
+        if (manifest.any { it.contains("\"tasks/$name\"") } || Files.exists(workspace.taskDirectory(name))) {
             return Created(name, 0, 0, true)
         }
         val members = manifest.indexOf("members = [")
@@ -208,18 +235,18 @@ object RustTasks {
             "regex" -> {
                 main = main.replace("\$INPUT", required("main/regex.rs"))
                 if (!input.string("pattern").isEmpty()) {
-                    main = main.replace("\$PATTERN", input.string("pattern"))
+                    main = main.replace("\$PATTERN", rustLiteral(input.string("pattern")))
                 }
             }
             "file" -> {
                 main = main.replace("\$INPUT", required("main/file_in.rs"))
-                main = main.replace("\$IN_FILE", input.string("fileName"))
+                main = main.replace("\$IN_FILE", rustLiteral(input.string("fileName")))
             }
             else -> main = main.replace("\$INPUT", required("main/stdin.rs"))
         }
         if (output.string("type") == "file") {
             main = main.replace("\$OUTPUT", required("main/file_out.rs"))
-            main = main.replace("\$OUT_FILE", output.string("fileName"))
+            main = main.replace("\$OUT_FILE", rustLiteral(output.string("fileName")))
         } else {
             main = main.replace("\$OUTPUT", required("main/stdout.rs"))
         }
@@ -241,7 +268,7 @@ object RustTasks {
 
     private fun ioSettings(interactive: Boolean, input: JsonObject, output: JsonObject): String {
         fun type(stream: JsonObject) = if (stream.string("type") == "file") {
-            "TaskIoType::File(\"${stream.string("fileName")}\".to_string())"
+            "TaskIoType::File(\"${rustLiteral(stream.string("fileName"))}\".to_string())"
         } else {
             "TaskIoType::Std"
         }

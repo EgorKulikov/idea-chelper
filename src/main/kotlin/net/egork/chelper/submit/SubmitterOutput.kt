@@ -78,7 +78,7 @@ class SubmitterOutput {
         when (string("event")) {
             "submitted" -> {
                 // a judge without a page per submission gives only an id
-                submissionUrl = string("url") ?: submissionUrl
+                submissionUrl = string("url")?.takeIf { Web.isWebAddress(it) } ?: submissionUrl
                 if (!outcome.isFinal && status == "Submitting") {
                     status = "Submitted"
                 }
@@ -153,7 +153,7 @@ class SubmitterOutput {
         log.append(text).append('\n')
         val url = URL.find(text)
         if (url != null) {
-            if (!sawEvents) {
+            if (!sawEvents && Web.isWebAddress(url.groupValues[1])) {
                 submissionUrl = url.groupValues[1]
             }
             return

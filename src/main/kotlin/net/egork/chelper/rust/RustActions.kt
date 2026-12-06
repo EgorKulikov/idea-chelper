@@ -19,6 +19,7 @@ import com.intellij.ui.components.JBCheckBox
 import com.intellij.ui.components.JBTextField
 import com.intellij.util.ui.FormBuilder
 import net.egork.chelper.submit.Submissions
+import net.egork.chelper.submit.Web
 import net.egork.chelper.util.Messenger
 import java.awt.Toolkit
 import java.awt.datatransfer.StringSelection
@@ -114,8 +115,8 @@ object RustActions {
 
     /** "https://contest.yandex.com/..." gives "yandex". */
     fun site(url: String): String {
-        val host = Regex("https?://(?:www\\.)?([^/]+)").find(url)?.groupValues?.get(1) ?: return ""
-        return host.split('.').lastOrNull { it !in TOP_LEVEL } ?: ""
+        val host = Web.host(url) ?: return ""
+        return host.removePrefix("www.").split('.').lastOrNull { it !in TOP_LEVEL } ?: ""
     }
 
     fun submit(workspace: RustWorkspace) {
@@ -124,10 +125,14 @@ object RustActions {
         val description = RustTasks.load(workspace, task)
         var url = description?.get("url")?.takeIf { !it.isJsonNull }?.asString ?: ""
         val name = description?.get("name")?.takeIf { !it.isJsonNull }?.asString ?: ""
-        if (url.isEmpty()) {
+        if (!Web.isWebAddress(url)) {
             url = Messages.showInputDialog(project, "The task has no URL yet. Problem page:", "Submit Solution", null)
                 ?.trim() ?: ""
             if (url.isEmpty()) {
+                return
+            }
+            if (!Web.isWebAddress(url)) {
+                Messenger.publishMessage("Not a web address: $url", NotificationType.ERROR)
                 return
             }
             if (description != null) {

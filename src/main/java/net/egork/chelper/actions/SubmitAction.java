@@ -46,20 +46,27 @@ public class SubmitAction extends CHelperAction {
             return;
         }
         TaskConfiguration configuration = (TaskConfiguration) selected.getConfiguration();
-        Task task = configuration.getConfiguration();
+        Task task = configuration.loadConfiguration();
         if (task == null) {
             return;
         }
-        if (task.url == null || task.url.isEmpty()) {
+        if (!TaskUtilities.isWebAddress(task.url)) {
             String url = Messages.showInputDialog(project, "The task has no URL yet. Problem page:", "Submit Solution",
                     null);
             if (url == null || url.trim().isEmpty()) {
                 return;
             }
+            if (!TaskUtilities.isWebAddress(url)) {
+                Messenger.publishMessage("Not a web address: " + url.trim(), NotificationType.ERROR);
+                return;
+            }
             task = task.setUrl(url.trim());
             configuration.setConfiguration(task);
         }
-        TaskUtilities.createSourceFile(task, project);
+        if (!TaskUtilities.createSourceFile(task, project)) {
+            Messenger.publishMessage("The submission file was not built, nothing was submitted", NotificationType.ERROR);
+            return;
+        }
         ProjectData data = Utilities.getData(project);
         VirtualFile source = null;
         for (String extension : TaskUtilities.SOURCE_EXTENSIONS) {

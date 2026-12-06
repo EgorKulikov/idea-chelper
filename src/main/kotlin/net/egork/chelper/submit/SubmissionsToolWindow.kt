@@ -158,6 +158,8 @@ private class SubmissionsPanel(private val project: Project) : JPanel(BorderLayo
         val header = JPanel(BorderLayout(JBUI.scale(8), 0))
         header.isOpaque = false
         val name = JBLabel(submission.task)
+        // names and statuses come from the browser and from the judge: text, never markup
+        name.putClientProperty("html.disable", true)
         name.font = name.font.deriveFont(Font.BOLD)
         header.add(name, BorderLayout.CENTER)
         val time = JBLabel(formatTime(submission.time), SwingConstants.RIGHT)
@@ -166,6 +168,7 @@ private class SubmissionsPanel(private val project: Project) : JPanel(BorderLayo
         card.add(header, BorderLayout.NORTH)
 
         val status = JBLabel(submission.status.ifBlank { "Submitting" })
+        status.putClientProperty("html.disable", true)
         if (!outcome.isFinal) {
             status.icon = AllIcons.Process.Step_1
         }
@@ -174,10 +177,10 @@ private class SubmissionsPanel(private val project: Project) : JPanel(BorderLayo
         val links = JPanel(FlowLayout(FlowLayout.LEFT, JBUI.scale(10), 0))
         links.isOpaque = false
         links.border = JBUI.Borders.emptyLeft(-10)
-        submission.submissionUrl?.let { url ->
+        submission.submissionUrl?.takeIf { Web.isWebAddress(it) }?.let { url ->
             links.add(ActionLink("Submission") { BrowserUtil.browse(url) })
         }
-        if (submission.problemUrl.isNotEmpty()) {
+        if (Web.isWebAddress(submission.problemUrl)) {
             links.add(ActionLink("Problem") { BrowserUtil.browse(submission.problemUrl) })
         }
         if (submission.log.isNotBlank()) {

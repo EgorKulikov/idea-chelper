@@ -5,6 +5,8 @@ import com.intellij.openapi.project.Project;
 import com.intellij.openapi.util.IconLoader;
 import com.intellij.psi.PsiDirectory;
 import net.egork.chelper.ProjectData;
+import com.intellij.notification.NotificationType;
+import net.egork.chelper.util.Messenger;
 import net.egork.chelper.task.Task;
 import net.egork.chelper.task.TaskFiles;
 import net.egork.chelper.util.FileUtilities;
@@ -110,6 +112,14 @@ public class CreateTaskDialog extends JDialog {
             if (isNewTask) {
                 // every task gets a directory, and so a package, of its own
                 String ownDirectory = result.location + "/" + TaskFiles.directoryName(result.name);
+                // A task that is there already (sent from the browser again, or the same name typed
+                // again) is opened as it is: its source, settings and tests are not touched.
+                Task existing = FileUtilities.readTask(ownDirectory + "/" + TaskFiles.TASK_FILE, project);
+                if (existing != null && existing.taskClass != null) {
+                    Messenger.publishMessage("Task " + existing.name + " exists already, opened it",
+                            NotificationType.INFORMATION);
+                    return existing;
+                }
                 FileUtilities.createDirectoryIfMissing(project, ownDirectory);
                 result = result.setLocation(ownDirectory);
             }

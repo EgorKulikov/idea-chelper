@@ -199,6 +199,12 @@ print(f"wrong answer: expected {2 * n}, got {ans}"); sys.exit(1)
     }
 }
 
+@Volatile
+var lastMessage = ""
+
+@Volatile
+var bridgeLeft = false
+
 class MissingProgramInteractor : Interactor {
     override fun interact(input: String, expected: String?, runner: SolutionRunner): Verdict =
         runner.external(listOf("./no_such_interactor", "input.txt"), "input.txt", input)
@@ -209,9 +215,18 @@ class BrokenToolInteractor : Interactor {
     override fun interact(input: String, expected: String?, runner: SolutionRunner): Verdict {
         File(runner.taskDirectory(), "broken.py").writeText("import sys\nprint('ERROR: bad input')\nsys.exit(1)\n")
         val verdict = runner.externalTool(listOf("python3", "broken.py", "{solution}"), "input.txt", input)
-        check(verdict.message.contains("bad input")) { verdict.message }
-        check(!File(runner.taskDirectory(), ".tester_bridge.py").exists())
+        lastMessage = verdict.message
+        bridgeLeft = File(runner.taskDirectory(), ".tester_bridge.py").exists()
         return verdict
+    }
+}
+
+/** Sums of two numbers; the expected answer of the test of iteration 3 is wrong on purpose. */
+class SumGenerator : net.egork.chelper.tester.TestGenerator {
+    override fun generate(iteration: Int): Test {
+        val a = iteration * 7 + 1
+        val b = iteration + 2
+        return Test("1\n$a $b\n", if (iteration == 3) "0\n" else "${a + b}\n")
     }
 }
 
@@ -235,6 +250,83 @@ class TesterTest : TestCase() {
         } finally {
             directory.deleteRecursively()
         }
+    }
+
+    /** Runs the tester with arguments and gives it back together with what it printed and its directory. */
+    private fun <T> withTask(tests: Array<Test>, generator: Class<*>?, vararg arguments: String,
+                             check: (ok: Boolean, output: String, directory: File) -> T): T {
+        val directory = Files.createTempDirectory("chelper-tester").toFile()
+        val file = File(directory, "task.json")
+        var task = Task(
+            "Sum", TestType.SINGLE, StreamConfiguration.STANDARD, StreamConfiguration.STANDARD, tests,
+            "src/" + directory.name, "", "Main", SumTask::class.java.name, TokenChecker::class.java.name, "",
+            arrayOf<String>(), null, "", true, Reader::class.java.name, Printer::class.java.name, false, false
+        )
+        if (generator != null) {
+            task = task.setGenerator(generator.name)
+        }
+        TaskFiles.save(file, task)
+        val printed = java.io.ByteArrayOutputStream()
+        val console = System.out
+        try {
+            System.setOut(java.io.PrintStream(printed, true))
+            val ok = NewTester.test(file.path, *arguments)
+            System.setOut(console)
+            return check(ok, printed.toString(), directory)
+        } finally {
+            System.setOut(console)
+            directory.deleteRecursively()
+        }
+    }
+
+    private fun messages(output: String) = output.lines().filter { it.startsWith("##teamcity[") }
+
+    fun testWhatTheIdeIsTold() {
+        val tests = arrayOf(Test("1\n1 2\n", "3\n"), Test("1\n5 5\n", "11\n"), Test("1\n2 2\n", "4\n", 2, false))
+        withTask(tests, null) { ok, output, directory ->
+            assertFalse(ok)
+            val lines = messages(output)
+            assertEquals(output, 6, lines.size)
+            assertEquals("##teamcity[testStarted name='Test #1' captureStandardOutput='true' locationHint='chelper://0']", lines[0])
+            assertTrue(lines[1], lines[1].startsWith("##teamcity[testFinished name='Test #1' duration='"))
+            assertEquals("##teamcity[testStarted name='Test #2' captureStandardOutput='true' locationHint='chelper://1']", lines[2])
+            assertTrue(lines[3], lines[3].startsWith("##teamcity[testFailed name='Test #2' message='Wrong Answer"))
+            assertTrue(lines[3], lines[3].contains("type='comparisonFailure' expected='11|n' actual='10|n'"))
+            assertTrue(lines[4], lines[4].startsWith("##teamcity[testFinished name='Test #2'"))
+            assertEquals("##teamcity[testIgnored name='Test #3' message='Test is switched off']", lines[5])
+            // what the solution printed is kept next to the tests that ran
+            assertEquals("3", File(directory, "tests/1.out").readText().trim())
+            assertEquals("10", File(directory, "tests/2.out").readText().trim())
+            assertFalse(File(directory, "tests/3.out").exists())
+        }
+    }
+
+    fun testOnlySelectedTestsRun() {
+        val tests = arrayOf(Test("1\n1 2\n", "0\n"), Test("1\n5 5\n", "10\n"), Test("1\n2 2\n", "0\n"))
+        // the arguments are indices: the second test alone passes although the others would fail
+        withTask(tests, null, "1") { ok, output, directory ->
+            assertTrue(output, ok)
+            assertEquals(listOf("Test #2", "Test #2"), messages(output).map { it.substringAfter("name='").substringBefore("'") })
+            assertTrue(File(directory, "tests/2.out").isFile)
+            assertFalse(File(directory, "tests/1.out").exists())
+        }
+    }
+
+    fun testStressAddsTheFailingTest() {
+        withTask(arrayOf(Test("1\n1 2\n", "3\n")), SumGenerator::class.java, NewTester.STRESS) { ok, output, directory ->
+            assertFalse(output, ok)
+            // iterations 0..2 pass, iteration 3 fails and becomes the second test of the task
+            assertEquals("1\n22 5\n", File(directory, "tests/2.in").readText())
+            assertEquals("0\n", File(directory, "tests/2.ans").readText())
+            assertFalse(File(directory, "tests/3.in").exists())
+            assertEquals(2, TaskFiles.load(File(directory, "task.json")).tests.size)
+            val lines = messages(output)
+            assertEquals("##teamcity[testStarted name='Stress test' captureStandardOutput='true']", lines.first())
+            assertTrue(output, lines.any { it.startsWith("##teamcity[testFailed name='Stress test' message='Wrong Answer") })
+            assertTrue(output, output.contains("Failed on iteration 3"))
+        }
+        // without a generator there is nothing to stress
+        withTask(arrayOf(Test("1\n1 2\n", "3\n")), null, NewTester.STRESS) { ok, _, _ -> assertFalse(ok) }
     }
 
     private val unix = File("/bin/sh").exists()
@@ -300,7 +392,11 @@ class TesterTest : TestCase() {
     fun testExternalInteractorProblems() {
         assertFalse(run(DoubleTask::class.java, TestType.SINGLE, MissingProgramInteractor::class.java, Test("1\n", null)))
         if (unix && hasPython()) {
+            lastMessage = ""
+            bridgeLeft = true
             assertFalse(run(DoubleTask::class.java, TestType.SINGLE, BrokenToolInteractor::class.java, Test("1\n", null)))
+            assertTrue(lastMessage, lastMessage.contains("bad input"))
+            assertFalse("the relay script is removed", bridgeLeft)
         }
     }
 

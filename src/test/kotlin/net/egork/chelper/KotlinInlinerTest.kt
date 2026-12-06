@@ -49,6 +49,17 @@ class KotlinInlinerTest : LightJavaCodeInsightFixtureTestCase() {
 
     fun testInlineSampleTasks() {
         val library = File(System.getProperty("chelper.test.library") ?: error("chelper.test.library is not set"))
+        assertTrue(
+            "The Kotlin library the sample tasks use was not found at ${library.absolutePath}. " +
+                "Pass -PchelperTestLibrary=<its src/main/kotlin>.", File(library, "net").isDirectory
+        )
+        // a few declarations of the kinds the library has none of
+        myFixture.addFileToProject(
+            "testlib/Shapes.kt",
+            "package testlib\n\ninterface Shape {\n    fun area(): Long\n    fun label(): String\n}\n\n" +
+                "enum class Color { RED, GREEN }\n\nobject Consts {\n    const val BASE = 10\n" +
+                "    fun twice(x: Long): Long = 2 * x\n    fun unusedInConsts(): Int = BASE\n}\n"
+        )
         for (file in File(library, "net").walkTopDown().filter { it.isFile && it.extension == "kt" }) {
             myFixture.addFileToProject(file.relativeTo(library).invariantSeparatorsPath, file.readText())
         }
@@ -64,6 +75,7 @@ class KotlinInlinerTest : LightJavaCodeInsightFixtureTestCase() {
         output.deleteRecursively()
         val tasks = File("src/test/testData/tasks").listFiles { f -> f.extension == "kt" }!!.sortedBy { it.name }
         assertTrue(tasks.isNotEmpty())
+        val sources = LinkedHashMap<String, String>()
         for (taskSource in tasks) {
             val name = taskSource.nameWithoutExtension
             val psiFile = myFixture.addFileToProject("tasks/$name.kt", taskSource.readText()) as KtFile
@@ -81,6 +93,7 @@ class KotlinInlinerTest : LightJavaCodeInsightFixtureTestCase() {
             val directory = File(output, name)
             directory.mkdirs()
             File(directory, "Main.kt").writeText(source)
+            sources[name] = source
             assertTrue(source, source.contains("fun main()"))
             assertTrue(source, source.contains("class $name"))
             assertTrue(source, source.contains("class InputReader"))
@@ -89,6 +102,24 @@ class KotlinInlinerTest : LightJavaCodeInsightFixtureTestCase() {
             assertFalse(source, source.contains("import net.egork"))
             assertFalse(source, source.contains("package "))
         }
+        // What matters in the end: every submission compiles on its own and solves its sample.
+        val failures = java.util.concurrent.ConcurrentLinkedQueue<String>()
+        val threads = sources.map { (name, source) ->
+            Thread {
+                try {
+                    val input = File("src/test/testData/tasks/$name.in").readText()
+                    val expected = File("src/test/testData/tasks/$name.ans").readText()
+                    val actual = Programs.kotlin(source, input)
+                    if (actual.trim().lines().map { it.trimEnd() } != expected.trim().lines().map { it.trimEnd() }) {
+                        failures.add("$name printed\n$actual\ninstead of\n$expected")
+                    }
+                } catch (e: Throwable) {
+                    failures.add("$name: $e")
+                }
+            }.also { it.start() }
+        }
+        threads.forEach { it.join() }
+        assertTrue(failures.joinToString("\n\n"), failures.isEmpty())
     }
 
     /**
@@ -104,10 +135,12 @@ class KotlinInlinerTest : LightJavaCodeInsightFixtureTestCase() {
         myFixture.addFileToProject(
             "lib/io/Out.kt",
             "package lib.io\n\nimport java.io.OutputStream\nimport java.io.PrintWriter\nimport java.io.Writer\n\n" +
-                    "class Out {\n    private val writer: PrintWriter\n" +
-                    "    constructor(stream: OutputStream) { writer = PrintWriter(stream) }\n" +
-                    "    constructor(writer: Writer) { this.writer = PrintWriter(writer) }\n" +
-                    "    fun printLine(x: Int) { writer.println(x) }\n    fun close() { writer.close() }\n    fun flush() { writer.flush() }\n}\n"
+                    "open class BaseOut(protected val writer: PrintWriter) {\n    fun close() { writer.close() }\n" +
+                    "    fun neverUsed() { }\n}\n\n" +
+                    "class Out : BaseOut {\n" +
+                    "    constructor(stream: OutputStream) : super(PrintWriter(stream))\n" +
+                    "    constructor(writer: Writer) : super(PrintWriter(writer))\n" +
+                    "    fun printLine(x: Int) { writer.println(x) }\n    fun flush() { writer.flush() }\n}\n"
         )
         val data = ProjectData(
             "lib.io.In", "lib.io.Out", arrayOf("java.", "javax.", "com.sun."), "output", "", "archive", "tasks",
@@ -148,6 +181,13 @@ class KotlinInlinerTest : LightJavaCodeInsightFixtureTestCase() {
         assertTrue(source, source.contains("fun main()"))
         assertTrue(source, source.contains("class TaskX"))
         assertTrue(source, source.contains("val testCount = inp.next().toInt()"))
+        // the task class from the default template has a run method, and the generated main calls it
+        assertTrue(source, source.contains("solver.run(inp, out)"))
+        assertTrue(source, source.contains("for (i in 1..testCount)"))
+        // close() is inherited: the generated main needs it although the solution never mentions it
+        assertTrue(source, source.contains("open class BaseOut") && source.contains("fun close()"))
+        assertFalse(source, source.contains("neverUsed"))
+        assertEquals("", Programs.kotlin(source, "1\n5\n").trim())
         assertTrue(source, source.contains("fun next()"))
         assertFalse(source, source.contains("fun unused()"))
         assertFalse(source, source.contains("import lib."))

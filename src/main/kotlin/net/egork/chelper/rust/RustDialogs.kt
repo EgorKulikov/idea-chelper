@@ -33,6 +33,15 @@ class RustEditTaskDialog(project: Project, private val settings: RustTaskSetting
     private val checker = ComboBox(settings.checkers.toTypedArray())
     private val interactor = ComboBox(settings.interactors.toTypedArray())
 
+    // for a task that takes its parts from files: a part that is there stays, one that is ticked is created
+    private val parts = LinkedHashMap<RustTaskSettings.Part, JBCheckBox>().also { boxes ->
+        for (part in listOf(RustTaskSettings.Part.CHECKER, RustTaskSettings.Part.INTERACTOR, RustTaskSettings.Part.EXTRA_TESTS)) {
+            val box = JBCheckBox("${part.title} of its own (src/${part.file})", part in settings.parts)
+            box.isEnabled = part !in settings.parts
+            boxes[part] = box
+        }
+    }
+
     init {
         title = "Edit Task"
         val type = RustTaskSettings.TEST_TYPES.indexOf(settings.testType)
@@ -54,6 +63,8 @@ class RustEditTaskDialog(project: Project, private val settings: RustTaskSetting
     private fun showKind() {
         checker.isVisible = !interactive.isSelected
         interactor.isVisible = interactive.isSelected
+        parts[RustTaskSettings.Part.CHECKER]?.isVisible = !interactive.isSelected
+        parts[RustTaskSettings.Part.INTERACTOR]?.isVisible = interactive.isSelected
     }
 
     override fun getPreferredFocusedComponent(): JComponent = name
@@ -64,16 +75,28 @@ class RustEditTaskDialog(project: Project, private val settings: RustTaskSetting
         else -> null
     }
 
-    override fun createCenterPanel(): JComponent = FormBuilder.createFormBuilder()
-        .addLabeledComponent("Name:", name)
-        .addLabeledComponent("Contest:", group)
-        .addLabeledComponent("Problem page:", url)
-        .addLabeledComponent("Time limit, ms:", timeLimit)
-        .addLabeledComponent("Test type:", testType)
-        .addComponent(interactive)
-        .addLabeledComponent("Checker:", checker)
-        .addLabeledComponent("Interactor:", interactor)
-        .panel
+    override fun createCenterPanel(): JComponent {
+        val form = FormBuilder.createFormBuilder()
+            .addLabeledComponent("Name:", name)
+            .addLabeledComponent("Contest:", group)
+            .addLabeledComponent("Problem page:", url)
+            .addLabeledComponent("Time limit, ms:", timeLimit)
+            .addLabeledComponent("Test type:", testType)
+            .addComponent(interactive)
+        if (settings.usesParts) {
+            for (box in parts.values) {
+                form.addComponent(box)
+            }
+        } else {
+            form.addLabeledComponent("Checker:", checker).addLabeledComponent("Interactor:", interactor)
+        }
+        return form.panel
+    }
+
+    /** Ticks a part to be created, as the user would. */
+    fun tick(part: RustTaskSettings.Part) {
+        parts[part]?.isSelected = true
+    }
 
     /** The settings as edited. */
     fun result(): RustTaskSettings.Settings {
@@ -87,6 +110,9 @@ class RustEditTaskDialog(project: Project, private val settings: RustTaskSetting
         settings.interactive = interactive.isSelected
         (checker.selectedItem as String?)?.let { settings.checker = it }
         (interactor.selectedItem as String?)?.let { settings.interactor = it }
+        if (settings.usesParts) {
+            settings.create = parts.filter { (part, box) -> box.isVisible && box.isSelected && part !in settings.parts }.keys
+        }
         return settings
     }
 }

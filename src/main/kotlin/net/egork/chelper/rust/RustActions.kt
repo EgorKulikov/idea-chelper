@@ -218,15 +218,22 @@ object RustActions {
         if (!dialog.showAndGet()) {
             return
         }
+        val settings = dialog.result()
         val problems = try {
-            RustTaskSettings.write(workspace, task, dialog.result())
+            RustTaskSettings.write(workspace, task, settings)
         } catch (e: Exception) {
             listOf("Could not save the task: ${e.message}")
         }
         for (problem in problems) {
             Messenger.publishMessage(Messenger.escape(problem), NotificationType.WARNING)
         }
-        workspace.virtualFile(workspace.taskDirectory(task))?.let { VfsUtil.markDirtyAndRefresh(true, true, true, it) }
+        workspace.virtualFile(workspace.taskDirectory(task))?.let { VfsUtil.markDirtyAndRefresh(false, true, true, it) }
+        // a part that was just created is there to be written
+        for (part in settings.create) {
+            workspace.virtualFile(RustTaskSettings.partFile(workspace, task, part))?.let {
+                FileEditorManager.getInstance(project).openFile(it, true)
+            }
+        }
     }
 
     /** Edit Tests: the tests of the task in a dialog; they are files and can be edited as such too. */
@@ -261,18 +268,20 @@ object RustActions {
             Messenger.publishMessage("Could not prepare tester.rs: ${Messenger.escape(e.message)}", NotificationType.ERROR)
             return
         }
-        val tester = workspace.virtualFile(RustTaskSettings.testerPath(workspace, task))
-        tester?.let { VfsUtil.markDirtyAndRefresh(false, false, false, it) }
+        val (file, line) = RustTaskSettings.stressSet(workspace, task)
+        workspace.virtualFile(workspace.taskDirectory(task))?.let { VfsUtil.markDirtyAndRefresh(false, true, true, it) }
+        val stressFile = workspace.virtualFile(file)
         when (state) {
             RustTaskSettings.Stress.NO_TESTER ->
-                Messenger.publishMessage("Task $task has no src/tester.rs", NotificationType.ERROR)
+                Messenger.publishMessage("Task $task has neither the parts of a task of today nor a src/tester.rs",
+                    NotificationType.ERROR)
             RustTaskSettings.Stress.NO_PLACE_FOR_THE_HOOK ->
                 Messenger.publishMessage("tester.rs of $task does not call tester.test_samples() the way the template " +
-                    "does. Add this at the start of run_tests yourself:<br>if tester::stress_requested() { return " +
+                    "did. Add this at the start of run_tests yourself:<br>if tester::stress_requested() { return " +
                     "tester.test_generated(\"Stress test\", false, StressTest); }", NotificationType.WARNING)
             RustTaskSettings.Stress.GENERATOR_NOT_WRITTEN -> {
-                if (tester != null) {
-                    OpenFileDescriptor(project, tester, RustTaskSettings.stressSetLine(workspace, task), 0).navigate(true)
+                if (stressFile != null) {
+                    OpenFileDescriptor(project, stressFile, line, 0).navigate(true)
                 }
                 Messenger.publishMessage("Write the stress set: input() prints a test, output() prints its answer and " +
                     "returns true (or returns false if only crashes and the checker matter). Then press Stress Test again.",

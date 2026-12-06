@@ -20,6 +20,57 @@ object RustTaskSettings {
     private val TIME_LIMIT = Regex("(let tl = )(\\d+)(;)")
     private val TESTER_LINE = Regex("^(\\s*)(// ?)?(Tester::(new_classic|new_interactive)\\(.*,\\s*(\\w+)\\))\\s*$")
 
+    /**
+     * The optional parts of a task: each is a file in src/ made from the template of the same name, and
+     * is used by the tester if it is there (the task's build.rs and main.rs see to that).
+     */
+    enum class Part(val file: String, val title: String) {
+        CHECKER("checker.rs", "Checker"),
+        INTERACTOR("interactor.rs", "Interactor"),
+        STRESS("stress.rs", "Stress set"),
+        EXTRA_TESTS("extra_tests.rs", "Extra tests")
+    }
+
+    fun partFile(workspace: RustWorkspace, task: String, part: Part): Path =
+        workspace.taskDirectory(task).resolve("src").resolve(part.file)
+
+    fun hasPart(workspace: RustWorkspace, task: String, part: Part): Boolean =
+        Files.isRegularFile(partFile(workspace, task, part))
+
+    /**
+     * Whether the task takes its parts from files, as tasks do now; a task with a tester.rs of its own
+     * wires everything there by hand.
+     */
+    fun usesParts(workspace: RustWorkspace, task: String): Boolean =
+        !Files.isRegularFile(testerFile(workspace, task)) &&
+            (RustWorkspace.readOrNull(workspace.mainFile(task)) ?: "").contains("tester::Task::new")
+
+    private fun partTemplate(workspace: RustWorkspace, task: String, part: Part): String? =
+        RustWorkspace.readOrNull(workspace.root.resolve("templates").resolve(part.file))?.replace("\$TASK", task)
+
+    /**
+     * Creates a part of the task from its template, if it is not there yet.
+     *
+     * @return the file
+     */
+    fun createPart(workspace: RustWorkspace, task: String, part: Part): Path {
+        val file = partFile(workspace, task, part)
+        if (!Files.isRegularFile(file)) {
+            val template = partTemplate(workspace, task, part)
+                ?: throw java.io.IOException("templates/${part.file} not found")
+            Files.writeString(file, template)
+        }
+        return file
+    }
+
+    /** Whether the part is still what its template gives: created, but not written yet. */
+    fun isUntouched(workspace: RustWorkspace, task: String, part: Part): Boolean {
+        val mine = RustWorkspace.readOrNull(partFile(workspace, task, part)) ?: return false
+        val template = partTemplate(workspace, task, part) ?: return false
+        fun normalized(text: String) = text.replace(Regex("\\s+"), " ").trim()
+        return normalized(mine) == normalized(template)
+    }
+
     class Settings {
         var name = ""
         var group = ""
@@ -37,6 +88,15 @@ object RustTaskSettings {
         /** The same for the interactor: std_interactor, interact, run_twice. */
         var interactor: String? = null
         var interactors: List<String> = emptyList()
+
+        /** Whether the task takes its parts from files; then the two choices above do not apply. */
+        var usesParts = false
+
+        /** The parts the task has. */
+        var parts: Set<Part> = emptySet()
+
+        /** The parts to create when the settings are written. */
+        var create: Set<Part> = emptySet()
     }
 
     /**
@@ -88,6 +148,8 @@ object RustTaskSettings {
         TASK_TYPE.find(main)?.let { settings.interactive = it.groupValues[2] == "Interactive" }
         val tester = RustWorkspace.readOrNull(testerFile(workspace, task)) ?: ""
         TIME_LIMIT.find(tester)?.let { settings.timeLimit = it.groupValues[2].toLong() }
+        settings.usesParts = usesParts(workspace, task)
+        settings.parts = Part.values().filter { hasPart(workspace, task, it) }.toSet()
         choices(tester, "new_classic").let { settings.checkers = it.first; settings.checker = it.second }
         choices(tester, "new_interactive").let { settings.interactors = it.first; settings.interactor = it.second }
         return settings
@@ -150,6 +212,13 @@ object RustTaskSettings {
             changed = choose(changed, "new_interactive", settings.interactor)
             if (changed != tester) {
                 Files.writeString(testerFile, changed)
+            }
+        }
+        for (part in settings.create) {
+            try {
+                createPart(workspace, task, part)
+            } catch (e: Exception) {
+                problems.add("Could not create ${part.file}: ${e.message}")
             }
         }
         return problems
@@ -270,11 +339,17 @@ object RustTaskSettings {
     enum class Stress { READY, GENERATOR_NOT_WRITTEN, NO_TESTER, NO_PLACE_FOR_THE_HOOK }
 
     /**
-     * Gets the tester of a task ready for the Stress Test button: its run_tests has to hand over to the
-     * stress set when the IDE asks (tasks created from an older template get that line added), and the
-     * stress set has to be more than the empty one of the template.
+     * Gets a task ready for the Stress Test button. A task that takes its parts from files gets its
+     * src/stress.rs from the template if it has none; it is ready once that file is more than the
+     * template. A task with a tester.rs of its own: its run_tests has to hand over to the stress set when
+     * the IDE asks (that line is added if it is missing), and the stress set there has to be more than the
+     * empty one of the template it came from.
      */
     fun prepareStress(workspace: RustWorkspace, task: String): Stress {
+        if (usesParts(workspace, task)) {
+            createPart(workspace, task, Part.STRESS)
+            return if (isUntouched(workspace, task, Part.STRESS)) Stress.GENERATOR_NOT_WRITTEN else Stress.READY
+        }
         val file = testerFile(workspace, task)
         var tester = RustWorkspace.readOrNull(file) ?: return Stress.NO_TESTER
         if (!tester.contains(HOOK)) {
@@ -288,17 +363,18 @@ object RustTaskSettings {
             Files.writeString(file, tester)
         }
         val mine = STRESS_SET.find(tester)?.value ?: return Stress.GENERATOR_NOT_WRITTEN
-        val template = RustWorkspace.readOrNull(workspace.root.resolve("templates").resolve("tester.rs"))
-        val original = template?.let { STRESS_SET.find(it)?.value }
         fun normalized(text: String) = text.replace(Regex("\\s+"), " ").trim()
-        return if (original != null && normalized(original) == normalized(mine)) Stress.GENERATOR_NOT_WRITTEN else Stress.READY
+        // what an empty stress set looks like: neither prints anything nor has an answer
+        val empty = !mine.contains("print") && Regex("fn output\\([^)]*\\) -> bool \\{\\s*false\\s*\\}").containsMatchIn(mine)
+        return if (empty || normalized(mine).isEmpty()) Stress.GENERATOR_NOT_WRITTEN else Stress.READY
     }
 
-    /** Line of tester.rs, counted from 0, where the stress set starts. */
-    fun stressSetLine(workspace: RustWorkspace, task: String): Int {
-        val tester = RustWorkspace.readOrNull(testerFile(workspace, task)) ?: return 0
-        val at = tester.indexOf("impl GeneratedTestSet for StressTest")
-        return if (at == -1) 0 else tester.substring(0, at).count { it == '\n' }
+    /** The file that holds the stress set of the task, and the line, counted from 0, where it starts. */
+    fun stressSet(workspace: RustWorkspace, task: String): Pair<Path, Int> {
+        val file = if (usesParts(workspace, task)) partFile(workspace, task, Part.STRESS) else testerFile(workspace, task)
+        val text = RustWorkspace.readOrNull(file) ?: return file to 0
+        val at = text.indexOf("impl GeneratedTestSet for StressTest")
+        return file to (if (at == -1) 0 else text.substring(0, at).count { it == '\n' })
     }
 
     fun testerPath(workspace: RustWorkspace, task: String): Path = testerFile(workspace, task)

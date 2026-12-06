@@ -69,8 +69,10 @@ class RustTaskTest : JavaCodeInsightFixtureTestCase() {
         assertTrue(File(task, "Cargo.toml").readText().contains("name = \"b_second\""))
         val main = File(task, "src/main.rs").readText()
         assertFalse("placeholders left in main.rs:\n$main", main.contains('$'))
-        val tester = File(task, "src/tester.rs").readText()
-        assertTrue(tester, tester.contains("./b_second") && tester.contains("3000") && !tester.contains('$'))
+        // no tester file: main.rs sets up the tester, and the parts of the task are files that may be added
+        assertFalse(File(task, "src/tester.rs").exists())
+        assertTrue(main, main.contains("let mut tester = tester::Task::new(\"b_second\", run, &TEST_TYPE, &TASK_TYPE);"))
+        assertEquals(listOf("main.rs"), File(task, "src").list()!!.toList())
         val description = RustTasks.load(workspace, "b_second")!!
         assertEquals("https://codeforces.com/contest/1/problem/B", description.get("url").asString)
         assertEquals("multiNumber", description.get("testType").asString)
@@ -124,12 +126,18 @@ class RustTaskTest : JavaCodeInsightFixtureTestCase() {
         assertEquals("the caret goes where the template says", "$CARET_MARK",
             main.lines()[created.line - 1].substring(0, created.column - 1).trim() + "$CARET_MARK")
 
+        RustTaskSettings.createPart(workspace, "b_second", RustTaskSettings.Part.CHECKER)
         RustTasks.archive(workspace, "b_second", RustTasks.Archive.SOLUTION_AND_TESTS)
         assertFalse(File(root, "tasks/b_second").exists())
         assertEquals("2\n1 2\n3 4\n", File(root, "algo_lib/tests/b_second/1.in").readText())
         val test = File(root, "algo_lib/tests/b_second.rs").readText()
-        assertTrue(test, test.startsWith("#![allow(unexpected_cfgs)]\n") && test.contains("mod tester {")
-            && test.endsWith("#[test]\nfn b_second() {\n    assert!(tester::run_tests());\n}\n"))
+        // main.rs, the parts the task has as modules, and a test that sets the tester up as main does
+        assertTrue(test, test.startsWith("#![allow(unexpected_cfgs)]\n" + main))
+        assertTrue(test, test.contains("\nmod checker {\npub(crate) fn check("))
+        assertFalse(test, test.contains("mod interactor {") || test.contains("mod tester {"))
+        assertTrue(test, test.endsWith("#[test]\nfn b_second() {\n    #[allow(unused_mut)]\n" +
+            "    let mut tester = tester::Task::new(\"b_second\", run, &TEST_TYPE, &TASK_TYPE);\n" +
+            "    tester.time_limit(3000);\n    tester.checker(checker::check);\n    assert!(tester.run());\n}\n"))
         System.getProperty("chelper.test.rustOutput")?.let {
             File(root, "algo_lib/tests/b_second.rs").copyTo(File(it, "archived_test.rs"), true)
         }
@@ -262,10 +270,89 @@ class RustTaskTest : JavaCodeInsightFixtureTestCase() {
         assertTrue(main, main.contains("file(\"out\\\").x(\\\".txt\")"))
     }
 
+    /** Gives a task the tester.rs that tasks used to have, as created from the template of then. */
+    private fun oldTester(task: String, timeLimit: Int) {
+        File(root, "tasks/$task/src/tester.rs").writeText(File("src/test/testData/rust/old/tester.rs").readText()
+            .replace("\$TASK", task).replace("\$TIME_LIMIT", timeLimit.toString()).replace("\$INTERACTIVE", "Classic"))
+    }
+
+    fun testTaskWithPartsAsFiles() {
+        val workspace = RustWorkspace.of(project)!!
+        RustTasks.create(workspace, RustTasks.parse(json("B. Second")))
+        val source = File(root, "tasks/b_second/src")
+        val settings = RustTaskSettings.read(workspace, "b_second")
+        assertTrue(settings.usesParts)
+        assertEquals(emptySet<RustTaskSettings.Part>(), settings.parts)
+        assertEquals(3000L, settings.timeLimit)
+
+        // Edit Task: a checker of its own is asked for, the time limit changed
+        val dialog = RustEditTaskDialog(project, settings)
+        val edited = try {
+            dialog.tick(RustTaskSettings.Part.CHECKER)
+            dialog.tick(RustTaskSettings.Part.EXTRA_TESTS)
+            // the interactor is not offered for a task that is not interactive
+            dialog.tick(RustTaskSettings.Part.INTERACTOR)
+            dialog.result()
+        } finally {
+            dialog.close(com.intellij.openapi.ui.DialogWrapper.CANCEL_EXIT_CODE)
+        }
+        assertEquals(setOf(RustTaskSettings.Part.CHECKER, RustTaskSettings.Part.EXTRA_TESTS), edited.create)
+        edited.timeLimit = 7000
+        assertEquals(emptyList<String>(), RustTaskSettings.write(workspace, "b_second", edited))
+        assertEquals(listOf("checker.rs", "extra_tests.rs", "main.rs"), source.list()!!.sorted())
+        assertTrue(File(source, "checker.rs").readText().startsWith("pub(crate) fn check("))
+        assertEquals(7000L, RustTasks.load(workspace, "b_second")!!.get("timeLimit").asLong)
+        val again = RustTaskSettings.read(workspace, "b_second")
+        assertEquals(setOf(RustTaskSettings.Part.CHECKER, RustTaskSettings.Part.EXTRA_TESTS), again.parts)
+        assertEquals(7000L, again.timeLimit)
+        // a part that is there is not created again: what was written in it stays
+        File(source, "checker.rs").writeText("// mine\n")
+        again.create = setOf(RustTaskSettings.Part.CHECKER)
+        RustTaskSettings.write(workspace, "b_second", again)
+        assertEquals("// mine\n", File(source, "checker.rs").readText())
+
+        // an interactive task is offered an interactor instead; the template is filled in for the task
+        again.interactive = true
+        RustTaskSettings.write(workspace, "b_second", again)
+        val interactive = RustEditTaskDialog(project, RustTaskSettings.read(workspace, "b_second"))
+        try {
+            interactive.tick(RustTaskSettings.Part.INTERACTOR)
+            assertEquals(setOf(RustTaskSettings.Part.INTERACTOR), interactive.result().create)
+        } finally {
+            interactive.close(com.intellij.openapi.ui.DialogWrapper.CANCEL_EXIT_CODE)
+        }
+        RustTaskSettings.createPart(workspace, "b_second", RustTaskSettings.Part.INTERACTOR)
+        assertTrue(File(source, "interactor.rs").readText().contains("// for b_second"))
+
+        // Stress Test: the first press creates the stress set, to be written; then the task is ready
+        assertFalse(File(source, "stress.rs").exists())
+        assertEquals(RustTaskSettings.Stress.GENERATOR_NOT_WRITTEN, RustTaskSettings.prepareStress(workspace, "b_second"))
+        assertTrue(File(source, "stress.rs").isFile)
+        assertEquals(File(source, "stress.rs").toPath(), RustTaskSettings.stressSet(workspace, "b_second").first)
+        assertEquals(2, RustTaskSettings.stressSet(workspace, "b_second").second)
+        assertEquals(RustTaskSettings.Stress.GENERATOR_NOT_WRITTEN, RustTaskSettings.prepareStress(workspace, "b_second"))
+        File(source, "stress.rs").writeText(File(source, "stress.rs").readText()
+            .replace("let mut r = Random::new();", "let mut r = Random::new();\n        out.print_line(r.gen_range(1..10));"))
+        assertEquals(RustTaskSettings.Stress.READY, RustTaskSettings.prepareStress(workspace, "b_second"))
+        assertFalse("main.rs is not touched by any of this", File(source, "main.rs").readText().contains("stress_requested"))
+    }
+
+    fun testOldTaskArchivedWithTests() {
+        val workspace = RustWorkspace.of(project)!!
+        RustTasks.create(workspace, RustTasks.parse(json("B. Second")))
+        oldTester("b_second", 3000)
+        RustTasks.archive(workspace, "b_second", RustTasks.Archive.SOLUTION_AND_TESTS)
+        val test = File(root, "algo_lib/tests/b_second.rs").readText()
+        assertTrue(test, test.startsWith("#![allow(unexpected_cfgs)]\n") && test.contains("mod tester {")
+            && test.endsWith("#[test]\nfn b_second() {\n    assert!(tester::run_tests());\n}\n"))
+    }
+
     fun testEditingATask() {
         val workspace = RustWorkspace.of(project)!!
         RustTasks.create(workspace, RustTasks.parse(json("B. Second")))
+        oldTester("b_second", 3000)
         val settings = RustTaskSettings.read(workspace, "b_second")
+        assertFalse(settings.usesParts)
         assertEquals("B. Second", settings.name)
         assertEquals(3000L, settings.timeLimit)
         assertEquals("MultiNumber", settings.testType)
@@ -365,6 +452,7 @@ class RustTaskTest : JavaCodeInsightFixtureTestCase() {
     fun testGettingReadyForStressTesting() {
         val workspace = RustWorkspace.of(project)!!
         RustTasks.create(workspace, RustTasks.parse(json("B. Second")))
+        oldTester("b_second", 3000)
         val file = File(root, "tasks/b_second/src/tester.rs")
         assertFalse(file.readText().contains("stress_requested"))
         // first press: the tester learns to hand over to the stress set, which is still to be written
@@ -372,7 +460,7 @@ class RustTaskTest : JavaCodeInsightFixtureTestCase() {
         val prepared = file.readText()
         assertTrue(prepared, prepared.contains("    if tester::stress_requested() {\n"))
         assertTrue(prepared, prepared.contains("        return tester.test_generated(\"Stress test\", false, StressTest);\n    }\n    let passed = tester.test_samples();"))
-        assertTrue(RustTaskSettings.stressSetLine(workspace, "b_second") > 0)
+        assertTrue(RustTaskSettings.stressSet(workspace, "b_second").second > 0)
         // pressing again changes nothing more
         assertEquals(RustTaskSettings.Stress.GENERATOR_NOT_WRITTEN, RustTaskSettings.prepareStress(workspace, "b_second"))
         assertEquals(prepared, file.readText())
@@ -384,8 +472,11 @@ class RustTaskTest : JavaCodeInsightFixtureTestCase() {
         file.writeText("pub(crate) fn run_tests() -> bool {\n    true\n}\n")
         assertEquals(RustTaskSettings.Stress.NO_PLACE_FOR_THE_HOOK, RustTaskSettings.prepareStress(workspace, "b_second"))
         assertEquals("pub(crate) fn run_tests() -> bool {\n    true\n}\n", file.readText())
+        // neither a tester.rs nor the main.rs of a task that takes its parts from files
         file.delete()
+        File(root, "tasks/b_second/src/main.rs").writeText("fn main() {}\n")
         assertEquals(RustTaskSettings.Stress.NO_TESTER, RustTaskSettings.prepareStress(workspace, "b_second"))
+        assertFalse(File(root, "tasks/b_second/src/stress.rs").exists())
     }
 
     fun testOrdinaryProjectIsNotAWorkspace() {

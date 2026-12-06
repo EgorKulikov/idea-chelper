@@ -362,32 +362,68 @@ object RustTasks {
                 }
             }
             if (mode == Archive.SOLUTION_AND_TESTS) {
-                val all = ArrayList(main)
-                all.add("mod tester {")
-                all.addAll(lines(directory.resolve("src").resolve("tester.rs")))
-                all.add("}")
                 val test = ArrayList<String>()
-                test.add("#![allow(unexpected_cfgs)]")
-                var inMain = false
-                for (original in all) {
-                    var line = original
-                    if (line.trim().startsWith("let mut paths = std::fs::read_dir(")) {
-                        line = "    let mut paths = std::fs::read_dir(\"./tests/$name/\")"
+                if (RustTaskSettings.usesParts(workspace, name)) {
+                    // The task as a test of the library: its main.rs, the parts it has as modules, and a
+                    // test that sets up the tester the way the task's own main does. In the library the
+                    // "local" feature is not there, so the main functions of the task do not get in the way.
+                    test.add("#![allow(unexpected_cfgs)]")
+                    test.addAll(main)
+                    val wiring = ArrayList<String>()
+                    for (part in RustTaskSettings.Part.values()) {
+                        val file = RustTaskSettings.partFile(workspace, name, part)
+                        if (!Files.isRegularFile(file)) {
+                            continue
+                        }
+                        val module = part.file.removeSuffix(".rs")
+                        test.add("")
+                        test.add("mod $module {")
+                        test.addAll(lines(file))
+                        test.add("}")
+                        wiring.add(when (part) {
+                            RustTaskSettings.Part.CHECKER -> "    tester.checker(checker::check);"
+                            RustTaskSettings.Part.INTERACTOR -> "    tester.interactor(interactor::interact);"
+                            RustTaskSettings.Part.STRESS -> "    tester.stress(stress::StressTest);"
+                            RustTaskSettings.Part.EXTRA_TESTS -> "    tester.extra_tests(\"Extra tests\", extra_tests::ExtraTests);"
+                        })
                     }
-                    if (line == "//START MAIN") {
-                        inMain = true
+                    val timeLimit = task?.string("timeLimit")?.toDoubleOrNull()?.toLong() ?: 2000L
+                    test.add("")
+                    test.add("#[test]")
+                    test.add("fn $name() {")
+                    test.add("    #[allow(unused_mut)]")
+                    test.add("    let mut tester = tester::Task::new(\"$name\", run, &TEST_TYPE, &TASK_TYPE);")
+                    test.add("    tester.time_limit($timeLimit);")
+                    test.addAll(wiring)
+                    test.add("    assert!(tester.run());")
+                    test.add("}")
+                } else {
+                    val all = ArrayList(main)
+                    all.add("mod tester {")
+                    all.addAll(lines(directory.resolve("src").resolve("tester.rs")))
+                    all.add("}")
+                    test.add("#![allow(unexpected_cfgs)]")
+                    var inMain = false
+                    for (original in all) {
+                        var line = original
+                        if (line.trim().startsWith("let mut paths = std::fs::read_dir(")) {
+                            line = "    let mut paths = std::fs::read_dir(\"./tests/$name/\")"
+                        }
+                        if (line == "//START MAIN") {
+                            inMain = true
+                        }
+                        if (!inMain) {
+                            test.add(line)
+                        }
+                        if (line == "//END MAIN") {
+                            inMain = false
+                        }
                     }
-                    if (!inMain) {
-                        test.add(line)
-                    }
-                    if (line == "//END MAIN") {
-                        inMain = false
-                    }
+                    test.add("#[test]")
+                    test.add("fn $name() {")
+                    test.add("    assert!(tester::run_tests());")
+                    test.add("}")
                 }
-                test.add("#[test]")
-                test.add("fn $name() {")
-                test.add("    assert!(tester::run_tests());")
-                test.add("}")
                 val tests = root.resolve("algo_lib").resolve("tests")
                 Files.createDirectories(tests)
                 writeLines(tests.resolve("$name.rs"), test)

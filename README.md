@@ -226,8 +226,8 @@ command line tool does, with the same files, so both can be used on the same wor
 it is: the `build.rs` of a task crate writes the submission to `main/src/main.rs` whenever the task is built.
 
 - **Tasks from the browser.** Competitive Companion's task is turned into the crate `tasks/<name>` from the
-  templates of the workspace (`Cargo.toml`, `build.rs`, `src/main.rs`, `src/tester.rs`, `task.json`,
-  `tests/N.in` and `N.ans`), the crate is added to the workspace members, and `main.rs` opens with the caret
+  templates of the workspace (`Cargo.toml`, `build.rs`, `src/main.rs`, `task.json`, `tests/N.in` and
+  `N.ans`), the crate is added to the workspace members, and `main.rs` opens with the caret
   where the template has `$CARET`. No dialog. The plugin listens on port 4243, the tool on 4244, so they do
   not collide.
 - **New Task** asks for a name, the test type, the number of sample tests and whether the task is
@@ -237,28 +237,35 @@ it is: the `build.rs` of a task crate writes the submission to `main/src/main.rs
   answers, *Rerun Failed Tests*, and *Run* on a single test in the tree or on a `tests/N.in` file. Generated
   test sets enabled in `tester.rs` (stress, max test) run after the samples; a quiet set such as the stress
   test is one node. The selected configuration follows the task whose file is open, and the other way round.
-  This needs a `tester` crate that reports to the IDE when `CHELPER_TEAMCITY` is set, honours
-  `CHELPER_TESTS`, `CHELPER_SKIP_TESTS` and `CHELPER_STRESS`, and has `tester::stress_requested()`, as the
-  one in [rust_algo](https://github.com/EgorKulikov/rust_algo) does.
+  This needs a `tester` crate that has `tester::Task`, reports to the IDE when `CHELPER_TEAMCITY` is set and
+  honours `CHELPER_TESTS`, `CHELPER_SKIP_TESTS` and `CHELPER_STRESS`, as the one in
+  [rust_algo](https://github.com/EgorKulikov/rust_algo) does.
 - **Edit Tests** shows the tests of the task (the `tests/<name>.in` and `.ans` files) in a dialog: change,
   add, remove, switch off. A test switched off is listed in `task.json` and skipped by runs from the IDE.
-- **Edit Task** changes the name, contest, problem page and time limit, the test type (the `TEST_TYPE`
-  constant in `main.rs`, the two "run twice" kinds included), whether the task is interactive (`TASK_TYPE`),
-  and which checker or interactor `tester.rs` uses, by switching between the alternatives the template lists
-  there (`default_checker` / `check`, `std_interactor` / `interact` / `run_twice`).
-- **Stress Test** runs the stress set of the task, the `StressTest` struct in `tester.rs`, until a generated
-  test fails, and keeps that test as `_1`, `_2`, .... The first press on a task whose stress set is still the
-  empty one of the template opens it to be written. A normal run does not stress. `run_tests` in `tester.rs`
-  has to hand over to the stress set when asked (`if tester::stress_requested() { return
-  tester.test_generated("Stress test", false, StressTest); }`); a task from an older template gets that line
-  added.
+- **Parts of a task.** A task has no tester file of its own. `main.rs` sets up the tester, and a checker,
+  an interactor, a stress set or extra generated tests are files that are used if they are there:
+  `src/checker.rs`, `src/interactor.rs`, `src/stress.rs`, `src/extra_tests.rs`, each made from the template
+  of the same name in `templates/`. The task's `build.rs` tells the compiler which of them exist. Without a
+  checker answers are compared token by token; without an interactor an interactive task is talked to from
+  the console, and a "run twice" task is run twice by the tester itself.
+- **Edit Task** changes the name, contest, problem page and time limit (kept in `task.json`), the test type
+  (the `TEST_TYPE` constant in `main.rs`, the two "run twice" kinds included) and whether the task is
+  interactive (`TASK_TYPE`), and creates the parts you tick: a checker or an interactor of its own, extra
+  tests. A part that is there is left as it is; to drop one, delete its file.
+- **Stress Test** runs the stress set of the task, `src/stress.rs`, until a generated test fails, and keeps
+  that test as `_1`, `_2`, .... The first press creates the file from the template and opens it to be written.
+  A normal run does not stress.
+- **Tasks with a `tester.rs`**, created before this, keep working: Edit Task then switches between the
+  alternatives listed in that file, and Stress Test uses the stress set in it (adding the line that hands
+  over to it if needed).
 - **Copy Source** builds the task and copies `main/src/main.rs`.
 - **Submit Solution** builds the task and runs `submitter <url> rust main/src/main.rs`, showing the
   submission in the *Submissions* tool window (see [Submitting](#submitting)); for sites the submitter does
   not know, the source is copied to the clipboard instead.
 - **Archive Task** archives a contest, see [Archiving](#archiving): a solution goes to
   `archive/<year>/<month>/<date> - <contest>/`, and "Archive with tests" also turns the task with its tests
-  into a test of the library under `algo_lib/tests`. **Delete Task** removes the current task.
+  into a test of the library under `algo_lib/tests` (`main.rs`, the parts the task has as modules, and a
+  test that sets the tester up the way the task's `main` does). **Delete Task** removes the current task.
 
 For a workspace inside WSL opened from Windows, cargo and the submitter are run inside that distribution, in
 a login shell, so they have to be on the `PATH` there.

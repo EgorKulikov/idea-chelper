@@ -23,10 +23,17 @@ class RustWorkspace private constructor(val project: Project, val rootPath: Stri
     val inputExtension: String
     val answerExtension: String
 
+    /**
+     * Directory, relative to the workspace, where a task archived "with tests" becomes a test: the
+     * library_tests setting of config.toml. Null if the workspace has no such thing.
+     */
+    val libraryTests: String?
+
     init {
         val config = readOrNull(root.resolve("config.toml")) ?: ""
         inputExtension = setting(config, "input_file_extension") ?: ".in"
         answerExtension = setting(config, "output_file_extension") ?: ".ans"
+        libraryTests = setting(config, "library_tests")?.trim('/')?.takeIf { it.isNotEmpty() && !it.contains("..") }
     }
 
     /** Held while the workspace manifest and the task directories are being changed. */

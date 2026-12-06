@@ -209,7 +209,7 @@ object RustActions {
         }
     }
 
-    /** Edit Task: the description of the task, how its tests are read, what checks its answers. */
+    /** Edit Task: the description of the task, and the parts it may get. */
     fun editTask(workspace: RustWorkspace) {
         val project = workspace.project
         val task = requireTask(workspace) ?: return
@@ -254,9 +254,9 @@ object RustActions {
     }
 
     /**
-     * Stress Test: runs the stress set of the task's tester (the StressTest struct in tester.rs) until a
-     * generated test fails; that test is kept as a test of the task. The first press on a task whose
-     * stress set is still the empty one of the template opens it to be written.
+     * Stress Test: runs the task in stress mode, in which its tester generates tests from the stress part of
+     * the task until one fails and keeps that one as a test. The first press creates the stress part from
+     * the workspace's template and opens it to be written.
      */
     fun stressTest(workspace: RustWorkspace) {
         val project = workspace.project
@@ -268,23 +268,16 @@ object RustActions {
             Messenger.publishMessage("Could not prepare tester.rs: ${Messenger.escape(e.message)}", NotificationType.ERROR)
             return
         }
-        val (file, line) = RustTaskSettings.stressSet(workspace, task)
         workspace.virtualFile(workspace.taskDirectory(task))?.let { VfsUtil.markDirtyAndRefresh(false, true, true, it) }
-        val stressFile = workspace.virtualFile(file)
         when (state) {
-            RustTaskSettings.Stress.NO_TESTER ->
-                Messenger.publishMessage("Task $task has neither the parts of a task of today nor a src/tester.rs",
-                    NotificationType.ERROR)
-            RustTaskSettings.Stress.NO_PLACE_FOR_THE_HOOK ->
-                Messenger.publishMessage("tester.rs of $task does not call tester.test_samples() the way the template " +
-                    "did. Add this at the start of run_tests yourself:<br>if tester::stress_requested() { return " +
-                    "tester.test_generated(\"Stress test\", false, StressTest); }", NotificationType.WARNING)
-            RustTaskSettings.Stress.GENERATOR_NOT_WRITTEN -> {
-                if (stressFile != null) {
-                    OpenFileDescriptor(project, stressFile, line, 0).navigate(true)
+            RustTaskSettings.Stress.NO_TEMPLATE ->
+                Messenger.publishMessage("The workspace has no template for the stress set of a task: " +
+                    "templates/parts/${RustTaskSettings.STRESS}.rs", NotificationType.WARNING)
+            RustTaskSettings.Stress.NOT_WRITTEN -> {
+                workspace.virtualFile(RustTaskSettings.partFile(workspace, task, RustTaskSettings.STRESS))?.let {
+                    FileEditorManager.getInstance(project).openFile(it, true)
                 }
-                Messenger.publishMessage("Write the stress set: input() prints a test, output() prints its answer and " +
-                    "returns true (or returns false if only crashes and the checker matter). Then press Stress Test again.",
+                Messenger.publishMessage("Write the stress set of the task, then press Stress Test again.",
                     NotificationType.INFORMATION)
             }
             RustTaskSettings.Stress.READY -> {
@@ -299,6 +292,10 @@ object RustActions {
     }
 
     private val ARCHIVE_ACTIONS = listOf("Skip", "Delete", "Archive", "Archive with tests")
+
+    /** "Archive with tests" is there only for a workspace that says how a task becomes a test. */
+    private fun archiveActions(workspace: RustWorkspace) =
+        if (RustTasks.canArchiveWithTests(workspace)) ARCHIVE_ACTIONS else ARCHIVE_ACTIONS.dropLast(1)
 
     /**
      * Archives a contest: a dialog lists its tasks, and each is skipped, deleted, archived, or archived
@@ -317,7 +314,7 @@ object RustActions {
                 }
                 val initial = contests.entries.firstOrNull { current != null && current in it.value }?.key
                 val chosen = ArchiveDialog.ask(project, contests.mapValues { entry -> entry.value.map { it to it } },
-                    initial, ARCHIVE_ACTIONS, 2) ?: return@invokeLater
+                    initial, archiveActions(workspace), 2) ?: return@invokeLater
                 remove(workspace, chosen.map { (task, action) ->
                     task to when (action) {
                         1 -> RustTasks.Archive.DELETE

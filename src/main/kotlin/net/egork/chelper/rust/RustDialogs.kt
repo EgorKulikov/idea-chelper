@@ -1,7 +1,6 @@
 package net.egork.chelper.rust
 
 import com.intellij.openapi.project.Project
-import com.intellij.openapi.ui.ComboBox
 import com.intellij.openapi.ui.DialogWrapper
 import com.intellij.openapi.ui.ValidationInfo
 import com.intellij.ui.CollectionListModel
@@ -22,21 +21,20 @@ import javax.swing.JPanel
 import javax.swing.JTextArea
 import javax.swing.ListSelectionModel
 
-/** Edit Task for a Rust task: its description, how tests are read, and what checks its answers. */
+/**
+ * Edit Task for a Rust task: its description, and the parts it may get. How tests are read and whether the
+ * task is interactive is settled when the task is created and lives in its source from then on.
+ */
 class RustEditTaskDialog(project: Project, private val settings: RustTaskSettings.Settings) : DialogWrapper(project) {
     private val name = JBTextField(settings.name, 30)
     private val group = JBTextField(settings.group, 30)
     private val url = JBTextField(settings.url, 30)
     private val timeLimit = JBTextField(settings.timeLimit.toString(), 8)
-    private val testType = ComboBox(RustTaskSettings.TEST_TYPE_NAMES.toTypedArray())
-    private val interactive = JBCheckBox("Interactive task", settings.interactive)
-    private val checker = ComboBox(settings.checkers.toTypedArray())
-    private val interactor = ComboBox(settings.interactors.toTypedArray())
 
-    // for a task that takes its parts from files: a part that is there stays, one that is ticked is created
-    private val parts = LinkedHashMap<RustTaskSettings.Part, JBCheckBox>().also { boxes ->
-        for (part in listOf(RustTaskSettings.Part.CHECKER, RustTaskSettings.Part.INTERACTOR, RustTaskSettings.Part.EXTRA_TESTS)) {
-            val box = JBCheckBox("${part.title} of its own (src/${part.file})", part in settings.parts)
+    // a part that is there stays, one that is ticked is created
+    private val parts = LinkedHashMap<String, JBCheckBox>().also { boxes ->
+        for (part in settings.available) {
+            val box = JBCheckBox("${RustTaskSettings.title(part)} (src/$part.rs)", part in settings.parts)
             box.isEnabled = part !in settings.parts
             boxes[part] = box
         }
@@ -44,27 +42,7 @@ class RustEditTaskDialog(project: Project, private val settings: RustTaskSetting
 
     init {
         title = "Edit Task"
-        val type = RustTaskSettings.TEST_TYPES.indexOf(settings.testType)
-        if (type == -1) {
-            testType.isEnabled = false
-            testType.toolTipText = "main.rs has no TEST_TYPE constant"
-        } else {
-            testType.selectedIndex = type
-        }
-        settings.checker?.let { checker.selectedItem = it }
-        settings.interactor?.let { interactor.selectedItem = it }
-        checker.isEnabled = settings.checkers.size > 1
-        interactor.isEnabled = settings.interactors.size > 1
-        interactive.addActionListener { showKind() }
-        showKind()
         init()
-    }
-
-    private fun showKind() {
-        checker.isVisible = !interactive.isSelected
-        interactor.isVisible = interactive.isSelected
-        parts[RustTaskSettings.Part.CHECKER]?.isVisible = !interactive.isSelected
-        parts[RustTaskSettings.Part.INTERACTOR]?.isVisible = interactive.isSelected
     }
 
     override fun getPreferredFocusedComponent(): JComponent = name
@@ -81,21 +59,18 @@ class RustEditTaskDialog(project: Project, private val settings: RustTaskSetting
             .addLabeledComponent("Contest:", group)
             .addLabeledComponent("Problem page:", url)
             .addLabeledComponent("Time limit, ms:", timeLimit)
-            .addLabeledComponent("Test type:", testType)
-            .addComponent(interactive)
-        if (settings.usesParts) {
+        if (parts.isNotEmpty()) {
+            form.addComponent(JBLabel("Parts of the task:"))
             for (box in parts.values) {
                 form.addComponent(box)
             }
-        } else {
-            form.addLabeledComponent("Checker:", checker).addLabeledComponent("Interactor:", interactor)
         }
         return form.panel
     }
 
     /** Ticks a part to be created, as the user would. */
-    fun tick(part: RustTaskSettings.Part) {
-        parts[part]?.isSelected = true
+    fun tick(part: String) {
+        parts[part]?.takeIf { it.isEnabled }?.isSelected = true
     }
 
     /** The settings as edited. */
@@ -104,15 +79,7 @@ class RustEditTaskDialog(project: Project, private val settings: RustTaskSetting
         settings.group = group.text.trim()
         settings.url = url.text.trim()
         settings.timeLimit = timeLimit.text.trim().toLongOrNull() ?: settings.timeLimit
-        if (testType.isEnabled) {
-            settings.testType = RustTaskSettings.TEST_TYPES[testType.selectedIndex]
-        }
-        settings.interactive = interactive.isSelected
-        (checker.selectedItem as String?)?.let { settings.checker = it }
-        (interactor.selectedItem as String?)?.let { settings.interactor = it }
-        if (settings.usesParts) {
-            settings.create = parts.filter { (part, box) -> box.isVisible && box.isSelected && part !in settings.parts }.keys
-        }
+        settings.create = parts.filter { (part, box) -> box.isSelected && part !in settings.parts }.keys
         return settings
     }
 }

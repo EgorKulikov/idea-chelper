@@ -227,7 +227,6 @@ object RustTasks {
         var main = required("main.rs")
         main = main.replace("\$SOLVE", solve)
         main = main.replace("//\$JSON\r\n", "").replace("//\$JSON\n", "").replace("\$JSON", "")
-        main = main.replace("\$IO_SETTINGS", ioSettings(interactive, input, output))
         var line = 1
         var column = 1
         val caret = main.indexOf("\$CARET")
@@ -249,7 +248,7 @@ object RustTasks {
         }
         main = main.replace("\$OUTPUT", required(if (output.string("type") == "file") "main/file_out.rs" else "main/stdout.rs"))
         // What comes from the browser goes in last and in one pass, so that a value that looks like a
-        // placeholder is never expanded itself.
+        // placeholder is never expanded itself. It goes between the quotes the templates put around it.
         val values = HashMap<String, String>()
         values["\$IN_FILE"] = rustLiteral(input.string("fileName"))
         values["\$OUT_FILE"] = rustLiteral(output.string("fileName"))
@@ -281,17 +280,6 @@ object RustTasks {
         return existing.string("name") == created.string("name") && existing.string("group") == created.string("group")
     }
 
-    private fun ioSettings(interactive: Boolean, input: JsonObject, output: JsonObject): String {
-        // the file names themselves are filled in later, see create
-        fun type(stream: JsonObject, placeholder: String) = if (stream.string("type") == "file") {
-            "TaskIoType::File(\"$placeholder\".to_string())"
-        } else {
-            "TaskIoType::Std"
-        }
-        return "TaskIoSettings {\n        is_interactive: $interactive,\n        input: ${type(input, "\$IN_FILE")},\n" +
-            "        output: ${type(output, "\$OUT_FILE")},\n    }"
-    }
-
     /** "Codeforces - Round 1 (Codeforces)" style groups are reduced to the contest name. */
     fun contestName(group: String): String {
         val at = group.indexOf('-')
@@ -304,6 +292,55 @@ object RustTasks {
     }
 
     enum class Archive { DELETE, SOLUTION, SOLUTION_AND_TESTS }
+
+    private fun libraryTestTemplate(workspace: RustWorkspace): String? =
+        if (workspace.libraryTests == null) null
+        else RustWorkspace.readOrNull(workspace.root.resolve("templates").resolve("library_test.rs"))
+
+    /** Whether the workspace is set up for tasks to be archived as tests. */
+    fun canArchiveWithTests(workspace: RustWorkspace): Boolean = libraryTestTemplate(workspace) != null
+
+    /**
+     * A task as one source file that stands on its own outside its crate, for the library_test template:
+     * its main.rs with the parts it has put in place as modules, and with the conditions that only its
+     * own build knows settled. Those are `#[cfg(feature = "...")]`, which marks what is for running the
+     * task locally and holds there, and `#[cfg(<part>)]`, which holds if the task has that part.
+     */
+    fun standaloneSource(workspace: RustWorkspace, name: String): String {
+        var source = lines(workspace.mainFile(name)).joinToString("\n")
+        fun settle(condition: String, holds: Boolean) {
+            val attribute = Regex.escape("#[cfg($condition)]")
+            source = if (holds) {
+                // the attribute goes: alone on its line with the line, otherwise just itself
+                source.replace(Regex("(?m)^[ \\t]*$attribute[ \\t]*\\r?\\n"), "").replace(Regex("$attribute[ \\t]*"), "")
+            } else {
+                source.replace(Regex(attribute), "#[cfg(any())]")
+            }
+        }
+        for (feature in Regex("#\\[cfg\\(not\\((feature\\s*=\\s*\"[^\"]*\")\\)\\)\\]").findAll(source).map { it.groupValues[1] }.toSet()) {
+            settle("not($feature)", false)
+        }
+        for (feature in Regex("#\\[cfg\\((feature\\s*=\\s*\"[^\"]*\")\\)\\]").findAll(source).map { it.groupValues[1] }.toSet()) {
+            settle(feature, true)
+        }
+        for (part in RustTaskSettings.parts(workspace)) {
+            val file = RustTaskSettings.partFile(workspace, name, part)
+            val has = Files.isRegularFile(file)
+            settle(part, has)
+            if (has) {
+                val module = "mod $part {\n" + lines(file).joinToString("\n") + "\n}"
+                source = source.replace(Regex("(?m)^([ \\t]*)mod ${Regex.escape(part)};")) { module }
+            }
+        }
+        return source
+    }
+
+    /** The test a task becomes when archived with tests: the workspace's template, filled in. */
+    fun libraryTest(workspace: RustWorkspace, name: String, template: String, timeLimit: Long): String {
+        // the source of the task goes in last: whatever it contains is not a placeholder
+        return template.replace("\$TASK", name).replace("\$TIME_LIMIT", timeLimit.toString())
+            .replace("\$MAIN", standaloneSource(workspace, name))
+    }
 
     /** The tasks of the workspace by contest, contests and tasks in alphabetical order. */
     fun contests(workspace: RustWorkspace): Map<String, List<String>> {
@@ -328,8 +365,8 @@ object RustTasks {
 
     /**
      * Removes the crate of a task. Unless it is just deleted, the solution is kept in
-     * `archive/<year>/<month>/<date> - <contest>/`; with tests, they become a test of the library under
-     * `algo_lib/tests`.
+     * `archive/<year>/<month>/<date> - <contest>/`; with tests, the task also becomes a test in the
+     * directory the workspace names for that, made from the workspace's library_test template.
      */
     @Throws(IOException::class)
     fun archive(workspace: RustWorkspace, name: String, mode: Archive) = synchronized(workspace.tasksLock) {
@@ -362,71 +399,13 @@ object RustTasks {
                 }
             }
             if (mode == Archive.SOLUTION_AND_TESTS) {
-                val test = ArrayList<String>()
-                if (RustTaskSettings.usesParts(workspace, name)) {
-                    // The task as a test of the library: its main.rs, the parts it has as modules, and a
-                    // test that sets up the tester the way the task's own main does. In the library the
-                    // "local" feature is not there, so the main functions of the task do not get in the way.
-                    test.add("#![allow(unexpected_cfgs)]")
-                    test.addAll(main)
-                    val wiring = ArrayList<String>()
-                    for (part in RustTaskSettings.Part.values()) {
-                        val file = RustTaskSettings.partFile(workspace, name, part)
-                        if (!Files.isRegularFile(file)) {
-                            continue
-                        }
-                        val module = part.file.removeSuffix(".rs")
-                        test.add("")
-                        test.add("mod $module {")
-                        test.addAll(lines(file))
-                        test.add("}")
-                        wiring.add(when (part) {
-                            RustTaskSettings.Part.CHECKER -> "    tester.checker(checker::check);"
-                            RustTaskSettings.Part.INTERACTOR -> "    tester.interactor(interactor::interact);"
-                            RustTaskSettings.Part.STRESS -> "    tester.stress(stress::StressTest);"
-                            RustTaskSettings.Part.EXTRA_TESTS -> "    tester.extra_tests(\"Extra tests\", extra_tests::ExtraTests);"
-                        })
-                    }
-                    val timeLimit = task?.string("timeLimit")?.toDoubleOrNull()?.toLong() ?: 2000L
-                    test.add("")
-                    test.add("#[test]")
-                    test.add("fn $name() {")
-                    test.add("    #[allow(unused_mut)]")
-                    test.add("    let mut tester = tester::Task::new(\"$name\", run, &TEST_TYPE, &TASK_TYPE);")
-                    test.add("    tester.time_limit($timeLimit);")
-                    test.addAll(wiring)
-                    test.add("    assert!(tester.run());")
-                    test.add("}")
-                } else {
-                    val all = ArrayList(main)
-                    all.add("mod tester {")
-                    all.addAll(lines(directory.resolve("src").resolve("tester.rs")))
-                    all.add("}")
-                    test.add("#![allow(unexpected_cfgs)]")
-                    var inMain = false
-                    for (original in all) {
-                        var line = original
-                        if (line.trim().startsWith("let mut paths = std::fs::read_dir(")) {
-                            line = "    let mut paths = std::fs::read_dir(\"./tests/$name/\")"
-                        }
-                        if (line == "//START MAIN") {
-                            inMain = true
-                        }
-                        if (!inMain) {
-                            test.add(line)
-                        }
-                        if (line == "//END MAIN") {
-                            inMain = false
-                        }
-                    }
-                    test.add("#[test]")
-                    test.add("fn $name() {")
-                    test.add("    assert!(tester::run_tests());")
-                    test.add("}")
-                }
-                val tests = root.resolve("algo_lib").resolve("tests")
+                val template = libraryTestTemplate(workspace)
+                    ?: throw IOException("The workspace does not say how a task becomes a test: it needs " +
+                        "templates/library_test.rs and library_tests in config.toml")
+                val timeLimit = task?.string("timeLimit")?.toDoubleOrNull()?.toLong() ?: 2000L
+                val tests = root.resolve(workspace.libraryTests!!)
                 Files.createDirectories(tests)
-                writeLines(tests.resolve("$name.rs"), test)
+                Files.writeString(tests.resolve("$name.rs"), libraryTest(workspace, name, template, timeLimit))
                 Files.move(directory.resolve("tests"), tests.resolve(name))
             }
         }

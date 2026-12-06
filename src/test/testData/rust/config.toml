@@ -1,3 +1,4 @@
 open_task_command = ["true"]
 input_file_extension = ".in"
 output_file_extension = ".ans"
+library_tests = "algo_lib/tests"

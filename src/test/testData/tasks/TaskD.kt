@@ -22,7 +22,7 @@ class TaskD {
         val tree = addSumTree(a)
         tree.update(0, n, 1)
         val table = minSparseTable(a)
-        out.printLine(dsu.setCount(), tree.query(0, n), table.query(1, n))
+        out.printLine(dsu.setCount, tree.query(0, n), table.query(1, n))
         val automaton = AhoCorasick()
         automaton.add("ab")
         automaton.add("b")

@@ -29,11 +29,12 @@ import java.util.Map;
  * @author Egor Kulikov (kulikov@devexperts.com)
  */
 public class ArchiveAction extends CHelperAction {
-    private static final List<String> ACTIONS = java.util.Arrays.asList("Skip", "Delete", "Archive");
+    private static final List<String> ACTIONS = java.util.Arrays.asList("Skip", "Delete", "Archive", "Archive with tests");
 
     /**
-     * Archives a contest: a dialog lists its tasks, and each is skipped, deleted or archived. The contest
-     * of the selected task is the one shown first.
+     * Archives a contest: a dialog lists its tasks, and each is skipped, deleted, archived, or archived
+     * and also turned, with its tests, into a test in the test directory of the project. The contest of
+     * the selected task is the one shown first.
      */
     public void actionPerformed(AnActionEvent e) {
         if (!Utilities.isEligible(e.getDataContext())) {
@@ -83,7 +84,8 @@ public class ArchiveAction extends CHelperAction {
         for (kotlin.Pair<RunnerAndConfigurationSettings, Integer> choice : chosen) {
             RunnerAndConfigurationSettings settings = choice.getFirst();
             Task task = ((TaskConfiguration) settings.getConfiguration()).getConfiguration();
-            boolean ok = choice.getSecond() == 1 ? DeleteTaskAction.delete(project, settings) : archive(project, settings);
+            boolean ok = choice.getSecond() == 1 ? DeleteTaskAction.delete(project, settings)
+                    : archive(project, settings, choice.getSecond() == 3);
             if (ok) {
                 done++;
                 last = task;
@@ -113,13 +115,23 @@ public class ArchiveAction extends CHelperAction {
      * @return whether it worked
      */
     public static boolean archive(final Project project, final RunnerAndConfigurationSettings settings) {
+        return archive(project, settings, false);
+    }
+
+    /**
+     * @param withTests also keep the task as a test of the library, see
+     *                  CodeGenerationUtilities.createUnitTestFromDirectory
+     */
+    public static boolean archive(final Project project, final RunnerAndConfigurationSettings settings,
+                                  boolean withTests) {
         final RunManager manager = RunManager.getInstance(project);
         final RunConfiguration configuration = settings.getConfiguration();
         if (!(configuration instanceof TaskConfiguration)) {
             return false;
         }
         final boolean[] done = new boolean[1];
-        final Task task = ((TaskConfiguration) configuration).getConfiguration();
+        // what is archived, and what becomes a test, is the task as its files have it now
+        final Task task = ((TaskConfiguration) configuration).loadConfiguration();
         String archiveDir = Utilities.getData(project).archiveDirectory;
         String dateAndContest = getDateAndContest(task);
         final VirtualFile directory = FileUtilities.createDirectoryIfMissing(project, archiveDir + "/" + dateAndContest);
@@ -128,8 +140,15 @@ public class ArchiveAction extends CHelperAction {
                     NotificationType.ERROR);
             return false;
         }
-        if (!TaskUtilities.isKotlinTask(project, task) && !TaskUtilities.hasOwnDirectory(task)) {
-            CodeGenerationUtilities.createUnitTest(task, project);
+        if (withTests) {
+            com.intellij.openapi.fileEditor.FileDocumentManager.getInstance().saveAllDocuments();
+            if (TaskUtilities.hasOwnDirectory(task)) {
+                if (!CodeGenerationUtilities.createUnitTestFromDirectory(task, project)) {
+                    return false;
+                }
+            } else if (!TaskUtilities.isKotlinTask(project, task)) {
+                CodeGenerationUtilities.createUnitTest(task, project);
+            }
         }
         // the tester and the task files are written behind the IDE's back: look at the directory again,
         // or what is copied is only what the IDE happened to know about

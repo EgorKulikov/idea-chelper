@@ -136,9 +136,36 @@ class TaskLayoutTest : JavaCodeInsightFixtureTestCase() {
         assertTrue(archived[0].parentFile.parentFile.name, archived[0].parentFile.parentFile.name.endsWith("Kotlin Heroes"))
         assertEquals("edited by hand\n", File(archived[0].parentFile, "tests/1.in").readText())
         assertFalse(manager.allSettings.contains(first))
-        // deleting: nothing is kept
-        assertTrue(net.egork.chelper.actions.DeleteTaskAction.delete(project, other))
-        assertFalse(File(root, "src/tasks/b_diverse_strings").exists())
+        // Archiving with tests: besides going to the archive, the task becomes a test of the library in
+        // the test directory, in a package of its own, with all its tests and a test class that runs them.
+        runWriteAction {
+            PsiTestUtil.addSourceRoot(module, VfsUtil.createDirectoryIfMissing(project.guessProjectDir()!!, "test"), true)
+        }
+        val secondDirectory = File(root, "src/tasks/b_diverse_strings")
+        File(secondDirectory, "tests/2.in").writeText("2\n")
+        File(secondDirectory, "tests/2.ans").writeText("2\n")
+        File(secondDirectory, "tests/1.out").writeText("an output of some run\n")
+        File(secondDirectory, "Helper.java").writeText(
+            "package tasks.b_diverse_strings;\n\npublic class Helper {\n    static int one() { return 1; }\n}\n")
+        project.guessProjectDir()!!.refresh(false, true)
+        assertTrue(net.egork.chelper.actions.ArchiveAction.archive(project, other, true))
+        assertFalse(secondDirectory.exists())
+        assertEquals(2, File(root, "archive").walkTopDown().filter { it.name == "task.json" }.count())
+        val testDirectory = File(root, "test").walkTopDown().single { it.name == "b_diverse_strings" }
+        val testPackage = testDirectory.relativeTo(File(root, "test")).invariantSeparatorsPath.replace('/', '.')
+        assertTrue(testPackage, testPackage.matches(Regex("on\\d+_\\d+\\.on[\\w]+_Codeforces___Kotlin_Heroes\\.b_diverse_strings")))
+        assertEquals(listOf("1.ans", "1.in", "2.ans", "2.in"), File(testDirectory, "tests").list()!!.sorted())
+        val solution = File(testDirectory, "BDiverseStrings.java").readText()
+        assertTrue(solution, solution.startsWith("package $testPackage;"))
+        assertTrue(File(testDirectory, "Helper.java").readText().startsWith("package $testPackage;"))
+        val asTest = TaskFiles.load(File(testDirectory, "task.json"))
+        assertEquals("$testPackage.BDiverseStrings", asTest.taskClass)
+        assertEquals("the checker is not the task's own and stays", TokenChecker::class.java.canonicalName, asTest.checkerClass)
+        assertEquals(2, asTest.tests.size)
+        val testClass = File(testDirectory, "BDiverseStringsTest.java").readText()
+        assertTrue(testClass, testClass.startsWith("package $testPackage;"))
+        assertTrue(testClass, testClass.contains("public class BDiverseStringsTest {"))
+        assertTrue(testClass, testClass.contains("NewTester.test(\"test/${testPackage.replace('.', '/')}/task.json\")"))
         assertTrue(manager.allSettings.none { it.configuration is TaskConfiguration })
     }
 

@@ -158,10 +158,26 @@ created interactive.
 ### Archiving
 
 *Archive Task* (Alt+F6) is for a whole contest. Its dialog shows the tasks of one contest, the one the current
-task belongs to unless you pick another, with what to do with each: skip, delete or archive ("All tasks" sets
-them all at once). An archived task moves, with its folder, to the archive directory of the project under
-`<year.month>/<date> - <contest>/`. *Delete Task* removes the current task alone, and *Restore Task* brings an
-archived one back.
+task belongs to unless you pick another, with what to do with each ("All tasks" sets them all at once):
+
+- **Skip** leaves the task alone, **Delete** removes it.
+- **Archive** moves the task, with its folder, to the archive directory of the project under
+  `<year.month>/<date> - <contest>/`.
+- **Archive with tests** does the same and also keeps the task as a test of the library. Its sources, in a
+  package of their own, its `task.json`, all its tests and a test class `<Task>Test` that runs the tester on
+  them go to the test directory of the project (`testDirectory` in `chelper.properties`, which has to be a
+  test source root) under `on<year_month>/on<date>_<contest>/<task>/`. Go through `tests/` there and delete
+  the files of the tests that add nothing. With Gradle, declare the test data as an input of the test task,
+  or it will not notice such changes:
+
+  ```kotlin
+  tasks.test {
+      useJUnitPlatform()
+      inputs.files(fileTree("src/test/kotlin"))
+  }
+  ```
+
+*Delete Task* removes the current task alone, and *Restore Task* brings an archived one back.
 
 ### Getting tasks from the browser
 

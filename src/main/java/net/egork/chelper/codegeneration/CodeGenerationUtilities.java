@@ -8,6 +8,9 @@ import com.intellij.psi.JavaPsiFacade;
 import com.intellij.psi.PsiDirectory;
 import com.intellij.psi.PsiElement;
 import com.intellij.psi.search.GlobalSearchScope;
+import com.intellij.notification.NotificationType;
+import net.egork.chelper.util.Messenger;
+import net.egork.chelper.ProjectData;
 import net.egork.chelper.task.Task;
 import net.egork.chelper.task.TestType;
 import net.egork.chelper.task.Test;
@@ -349,10 +352,127 @@ public class CodeGenerationUtilities {
 
 
 
-    public static void createUnitTest(Task task, final Project project) {
-        if (!Utilities.getData(project).enableUnitTests) {
-            return;
+    /**
+     * Turns a task that has a directory of its own into a test of the library: its sources, in a package
+     * of their own, its settings and all its tests go to the test directory of the project, together
+     * with a test class that runs the tester on them. The tests can then be thinned out by deleting
+     * their files.
+     *
+     * @return whether the test was created
+     */
+    public static boolean createUnitTestFromDirectory(Task task, final Project project) {
+        ProjectData data = Utilities.getData(project);
+        java.io.File source = FileUtilities.ioFile(project, task.location);
+        String oldPackage = FileUtilities.getPackage(FileUtilities.getPsiDirectory(project, task.location));
+        if (source == null || !source.isDirectory() || oldPackage == null) {
+            Messenger.publishMessage("The directory of task " + task.name + " was not found", NotificationType.ERROR);
+            return false;
         }
+        String originalPath = data.testDirectory + "/on" + canonize(firstPart(task.date), false) + "/on"
+                + canonize(task.date, false) + "_" + canonize(task.contestName, false) + "/" + source.getName();
+        String path = originalPath;
+        int index = 0;
+        while (FileUtilities.getFile(project, path) != null) {
+            path = originalPath + (index++);
+        }
+        if (FileUtilities.createDirectoryIfMissing(project, path) == null) {
+            Messenger.publishMessage("Cannot create " + path, NotificationType.ERROR);
+            return false;
+        }
+        String newPackage = FileUtilities.getPackage(FileUtilities.getPsiDirectory(project, path));
+        java.io.File target = FileUtilities.ioFile(project, path);
+        if (newPackage == null || newPackage.isEmpty() || target == null) {
+            Messenger.publishMessage("The test directory (" + data.testDirectory + ") should be a source root of the "
+                    + "project, or inside one", NotificationType.ERROR);
+            return false;
+        }
+        try {
+            boolean kotlin = false;
+            java.io.File[] files = source.listFiles();
+            if (files != null) {
+                for (java.io.File file : files) {
+                    String name = file.getName();
+                    if (!file.isFile() || !(name.endsWith(".kt") || name.endsWith(".java"))) {
+                        continue;
+                    }
+                    kotlin |= name.endsWith(".kt");
+                    String text = net.egork.chelper.task.TaskFiles.read(file);
+                    net.egork.chelper.task.TaskFiles.write(new java.io.File(target, name),
+                            movePackage(text, oldPackage, newPackage, name.endsWith(".java")));
+                }
+            }
+            Test[] tests = new Test[task.tests.length];
+            for (int i = 0; i < tests.length; i++) {
+                tests[i] = task.tests[i].setActive(true);
+            }
+            String[] testClasses = new String[task.testClasses.length];
+            for (int i = 0; i < testClasses.length; i++) {
+                testClasses[i] = moveClass(task.testClasses[i], oldPackage, newPackage);
+            }
+            Task moved = task.setTests(tests).setLocation(path)
+                    .setTaskClass(moveClass(task.taskClass, oldPackage, newPackage))
+                    .setCheckerClass(moveClass(task.checkerClass, oldPackage, newPackage))
+                    .setInteractor(moveClass(task.interactor, oldPackage, newPackage))
+                    .setGenerator(moveClass(task.generator, oldPackage, newPackage))
+                    .setTestClasses(testClasses);
+            net.egork.chelper.task.TaskFiles.save(new java.io.File(target, net.egork.chelper.task.TaskFiles.TASK_FILE), moved);
+            String taskFile = path + "/" + net.egork.chelper.task.TaskFiles.TASK_FILE;
+            String testName = getSimpleName(task.taskClass) + "Test";
+            if (kotlin) {
+                net.egork.chelper.task.TaskFiles.write(new java.io.File(target, testName + ".kt"),
+                        "package " + newPackage + "\n\n" +
+                        "import net.egork.chelper.tester.NewTester\n" +
+                        "import kotlin.test.Test\n" +
+                        "import kotlin.test.assertTrue\n\n" +
+                        "class " + testName + " {\n" +
+                        "    @Test\n" +
+                        "    fun test() {\n" +
+                        "        assertTrue(NewTester.test(\"" + taskFile + "\"))\n" +
+                        "    }\n" +
+                        "}\n");
+            } else {
+                net.egork.chelper.task.TaskFiles.write(new java.io.File(target, testName + ".java"),
+                        "package " + newPackage + ";\n\n" +
+                        generateTester(taskFile).replace("public class Main {", "public class " + testName + " {"));
+            }
+        } catch (java.io.IOException e) {
+            Messenger.publishMessage("Could not create the test for " + task.name + ": " + e.getMessage(),
+                    NotificationType.ERROR);
+            return false;
+        }
+        FileUtilities.refresh(target);
+        return true;
+    }
+
+    /** A class of the task's own package moves with the task; any other stays where it is. */
+    private static String moveClass(String fqn, String oldPackage, String newPackage) {
+        if (fqn != null && !oldPackage.isEmpty() && fqn.startsWith(oldPackage + ".")
+                && fqn.indexOf('.', oldPackage.length() + 1) == -1) {
+            return newPackage + fqn.substring(oldPackage.length());
+        }
+        return fqn;
+    }
+
+    /** The source with its package declaration, and any mention of its old package, changed. */
+    private static String movePackage(String source, String oldPackage, String newPackage, boolean isJava) {
+        String declaration = "package " + newPackage + (isJava ? ";" : "");
+        java.util.regex.Matcher matcher = java.util.regex.Pattern.compile("(?m)^[ \\t]*package[ \\t]+[\\w.]+[ \\t]*;?")
+                .matcher(source);
+        if (matcher.find()) {
+            source = source.substring(0, matcher.start()) + declaration + source.substring(matcher.end());
+        } else {
+            source = declaration + "\n\n" + source;
+        }
+        if (!oldPackage.isEmpty()) {
+            source = source.replace(oldPackage + ".", newPackage + ".");
+        }
+        return source;
+    }
+
+    /**
+     * The same for a task from before tasks had directories of their own (Java only).
+     */
+    public static void createUnitTest(Task task, final Project project) {
         Test[] tests = task.tests;
         for (int i = 0, testsLength = tests.length; i < testsLength; i++)
             tests[i] = tests[i].setActive(true);

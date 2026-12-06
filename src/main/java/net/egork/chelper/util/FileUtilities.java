@@ -295,7 +295,7 @@ public class FileUtilities {
     public static String createCheckerClass(Project project, String path, String name, Task task) {
         String mainClass = CodeGenerationUtilities.createCheckerStub(path, name, project, task);
         VirtualFile directory = FileUtilities.createDirectoryIfMissing(project, path);
-        writeTextFile(directory, name + ".java", mainClass);
+        writeTextFile(directory, name + Utilities.getData(project).sourceExtension(), mainClass);
         PsiDirectory psiDirectory = getPsiDirectory(project, path);
         String aPackage = getPackage(psiDirectory);
         String fqn = aPackage + "." + name;
@@ -306,7 +306,7 @@ public class FileUtilities {
     public static String createInteractorClass(Project project, String path, String name, Task task) {
         String mainClass = CodeGenerationUtilities.createInteractorStub(path, name, project, task);
         VirtualFile directory = FileUtilities.createDirectoryIfMissing(project, path);
-        writeTextFile(directory, name + ".java", mainClass);
+        writeTextFile(directory, name + Utilities.getData(project).sourceExtension(), mainClass);
         PsiDirectory psiDirectory = getPsiDirectory(project, path);
         String aPackage = getPackage(psiDirectory);
         String fqn = aPackage + "." + name;
@@ -317,7 +317,7 @@ public class FileUtilities {
     public static String createTestClass(Project project, String path, String name, Task task) {
         String mainClass = CodeGenerationUtilities.createTestStub(path, name, project, task);
         VirtualFile directory = FileUtilities.createDirectoryIfMissing(project, path);
-        writeTextFile(directory, name + ".java", mainClass);
+        writeTextFile(directory, name + Utilities.getData(project).sourceExtension(), mainClass);
         PsiDirectory psiDirectory = getPsiDirectory(project, path);
         String aPackage = getPackage(psiDirectory);
         String fqn = aPackage + "." + name;

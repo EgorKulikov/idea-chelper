@@ -94,6 +94,20 @@ public class CodeGenerationUtilities {
         return template;
     }
 
+    private static boolean isKotlin(Project project) {
+        return Utilities.getData(project) != null && Utilities.getData(project).isKotlin();
+    }
+
+    private static String kotlinTemplate(Project project, String fileName, String defaultText) {
+        VirtualFile file = FileUtilities.getFile(project, fileName);
+        String text = file == null ? null : FileUtilities.readTextFile(file);
+        if (text != null) {
+            return text;
+        }
+        FileUtilities.writeTextFile(ProjectUtil.guessProjectDir(project), fileName, defaultText);
+        return defaultText;
+    }
+
     public static String createKotlinTaskClassTemplateIfNeeded(Project project, String templateName) {
         VirtualFile file = FileUtilities.getFile(project, templateName);
         String result = file == null ? null : FileUtilities.readTextFile(file);
@@ -118,6 +132,18 @@ public class CodeGenerationUtilities {
     }
 
     public static String createCheckerClassTemplateIfNeeded(Project project) {
+        if (isKotlin(project)) {
+            return kotlinTemplate(project, "CheckerClassKotlin.template", "package %package%\n" +
+                    "\n" +
+                    "import net.egork.chelper.checkers.Checker\n" +
+                    "import net.egork.chelper.tester.Verdict\n" +
+                    "\n" +
+                    "class %CheckerClass%(parameters: String) : Checker {\n" +
+                    "    override fun check(input: String, expectedOutput: String?, actualOutput: String): Verdict {\n" +
+                    "        return Verdict.UNDECIDED\n" +
+                    "    }\n" +
+                    "}\n");
+        }
         VirtualFile file = FileUtilities.getFile(project, "CheckerClass.template");
         if (file != null) {
             return FileUtilities.readTextFile(file);
@@ -140,6 +166,20 @@ public class CodeGenerationUtilities {
     }
 
     public static String createInteractorClassTemplateIfNeeded(Project project) {
+        if (isKotlin(project)) {
+            return kotlinTemplate(project, "InteractorClassKotlin.template", "package %package%\n" +
+                    "\n" +
+                    "import net.egork.chelper.tester.State\n" +
+                    "import net.egork.chelper.tester.Verdict\n" +
+                    "import java.io.InputStream\n" +
+                    "import java.io.OutputStream\n" +
+                    "\n" +
+                    "class %InteractorClass% {\n" +
+                    "    fun interact(input: InputStream, solutionOutput: InputStream, solutionInput: OutputStream, state: State<Boolean>): Verdict {\n" +
+                    "        return Verdict.UNDECIDED\n" +
+                    "    }\n" +
+                    "}\n");
+        }
         VirtualFile file = FileUtilities.getFile(project, "InteractorClass.template");
         if (file != null) {
             return FileUtilities.readTextFile(file);
@@ -161,6 +201,19 @@ public class CodeGenerationUtilities {
     }
 
     public static String createTestCaseClassTemplateIfNeeded(Project project) {
+        if (isKotlin(project)) {
+            return kotlinTemplate(project, "TestCaseClassKotlin.template", "package %package%\n" +
+                    "\n" +
+                    "import net.egork.chelper.task.Test\n" +
+                    "import net.egork.chelper.tester.TestCase\n" +
+                    "\n" +
+                    "class %TestCaseClass% {\n" +
+                    "    @TestCase\n" +
+                    "    fun createTests(): Collection<Test> {\n" +
+                    "        return emptyList()\n" +
+                    "    }\n" +
+                    "}\n");
+        }
         VirtualFile file = FileUtilities.getFile(project, "TestCaseClass.template");
         if (file != null) {
             return FileUtilities.readTextFile(file);

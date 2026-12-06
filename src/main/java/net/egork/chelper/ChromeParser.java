@@ -1,10 +1,8 @@
 package net.egork.chelper;
 
 import com.intellij.notification.NotificationType;
-import com.intellij.openapi.Disposable;
 import com.intellij.openapi.application.ApplicationManager;
 import com.intellij.openapi.project.Project;
-import com.intellij.openapi.util.Disposer;
 import com.intellij.openapi.wm.WindowManager;
 import net.egork.chelper.actions.NewTaskDefaultAction;
 import net.egork.chelper.parser.JSONParser;
@@ -15,65 +13,30 @@ import net.egork.chelper.util.Utilities;
 
 import javax.swing.*;
 import java.awt.*;
-import java.io.BufferedReader;
-import java.io.IOException;
-import java.io.InputStreamReader;
-import java.net.InetAddress;
-import java.net.ServerSocket;
-import java.net.Socket;
-import java.nio.charset.StandardCharsets;
 import java.util.Collection;
 
 /**
- * Listens on a local port for tasks sent by a browser extension (Competitive Companion speaks this
- * protocol: an HTTP POST whose body is a parser name on the first line followed by the payload).
+ * Turns what the browser sent (see TaskListener) into Java and Kotlin tasks.
  *
  * @author egorku@yandex-team.ru
  */
 public class ChromeParser {
-    private static final int PORT = 4243;
     private static final JSONParser PARSER = new JSONParser();
 
     private ChromeParser() {
     }
 
-    public static void start(final Project project, Disposable parent) {
-        final ServerSocket serverSocket;
-        try {
-            serverSocket = new ServerSocket(PORT, 50, InetAddress.getLoopbackAddress());
-        } catch (IOException e) {
-            Messenger.publishMessage("Could not open port " + PORT + " for the task parser, probably another " +
-                    "CHelper project is open. Tasks sent from the browser go to that project.", NotificationType.WARNING);
-            return;
-        }
-        Disposer.register(parent, () -> {
-            try {
-                serverSocket.close();
-            } catch (IOException ignored) {
-            }
-        });
-        Thread thread = new Thread(() -> {
-            while (!serverSocket.isClosed()) {
-                try (Socket socket = serverSocket.accept()) {
-                    BufferedReader reader = new BufferedReader(
-                            new InputStreamReader(socket.getInputStream(), StandardCharsets.UTF_8));
-                    String line;
-                    while ((line = reader.readLine()) != null && !line.isEmpty()) ;
-                    final String type = reader.readLine();
-                    StringBuilder builder = new StringBuilder();
-                    String s;
-                    while ((s = reader.readLine()) != null)
-                        builder.append(s).append('\n');
-                    final String page = builder.toString();
-                    ApplicationManager.getApplication().invokeLater(
-                            () -> ExecuteUtils.allowSlowOperations(() -> receive(project, type, page)),
-                            project.getDisposed());
-                } catch (Throwable ignored) {
-                }
-            }
-        }, "CHelper task parser");
-        thread.setDaemon(true);
-        thread.start();
+    /**
+     * Takes what the task listener got from the browser: a first line saying what follows ("json" is
+     * what Competitive Companion sends), then the task. Called on the listener's thread.
+     */
+    public static void receive(final Project project, String body) {
+        int lineEnd = body.indexOf('\n');
+        final String type = (lineEnd == -1 ? body : body.substring(0, lineEnd)).trim();
+        final String page = lineEnd == -1 ? "" : body.substring(lineEnd + 1);
+        ApplicationManager.getApplication().invokeLater(
+                () -> ExecuteUtils.allowSlowOperations(() -> receive(project, type, page)),
+                project.getDisposed());
     }
 
     private static void receive(Project project, String type, String page) {

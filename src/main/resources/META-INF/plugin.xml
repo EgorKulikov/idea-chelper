@@ -51,6 +51,9 @@
             <keyboard-shortcut keymap="$default" first-keystroke="alt F9"/>
         </action>
 
+        <action id="chelperListener" class="net.egork.chelper.ToggleListenerAction" text="Tasks from Browser"
+                description="Switches taking tasks sent by the browser on and off"/>
+
         <group id="CHelper.Group" text="CHelper" popup="false">
             <separator/>
             <reference ref="newTask"/>
@@ -58,6 +61,7 @@
             <reference ref="submitTask"/>
             <reference ref="archiveTask"/>
             <reference ref="deleteTask"/>
+            <reference ref="chelperListener"/>
             <!-- classic UI toolbar and new UI toolbar -->
             <add-to-group group-id="MainToolBar" anchor="last"/>
             <add-to-group group-id="MainToolbarRight" anchor="first"/>

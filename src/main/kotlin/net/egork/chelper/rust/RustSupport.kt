@@ -12,60 +12,29 @@ import com.intellij.openapi.fileEditor.FileEditorManagerEvent
 import com.intellij.openapi.fileEditor.FileEditorManagerListener
 import com.intellij.openapi.fileEditor.OpenFileDescriptor
 import com.intellij.openapi.project.Project
-import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.vfs.VfsUtil
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.openapi.wm.WindowManager
 import net.egork.chelper.CHelperProjectService
+import net.egork.chelper.TaskListener
 import net.egork.chelper.util.Messenger
 import java.awt.Frame
-import java.net.InetAddress
-import java.net.ServerSocket
-import java.nio.charset.StandardCharsets
 
 /** What CHelper runs for a project that is a rust-competitive-helper workspace. */
 object RustSupport {
-    private const val PORT = 4243
-
     fun activate(project: Project) {
         val service = project.getService(CHelperProjectService::class.java)
         if (!service.markActivated()) {
             return
         }
         Switcher(project).install(service)
-        listen(project, service)
-    }
-
-    /** Competitive Companion posts the task as json to the CHelper port. */
-    private fun listen(project: Project, parent: Disposable) {
-        val server = try {
-            ServerSocket(PORT, 50, InetAddress.getLoopbackAddress())
-        } catch (e: Exception) {
-            Messenger.publishMessage("Could not open port $PORT for tasks from the browser, probably another " +
-                "CHelper project is open. Tasks sent from the browser go to that project.", NotificationType.WARNING)
-            return
-        }
-        Disposer.register(parent) {
-            try {
-                server.close()
-            } catch (ignored: Exception) {
+        TaskListener.of(project).install { body ->
+            // Competitive Companion puts a line saying "json" before the task
+            val start = body.indexOf('{')
+            if (start != -1) {
+                receive(project, body.substring(start))
             }
         }
-        val thread = Thread({
-            while (!server.isClosed) {
-                try {
-                    val request = server.accept().use { String(it.getInputStream().readAllBytes(), StandardCharsets.UTF_8) }
-                    val headersEnd = request.indexOf("\r\n\r\n").coerceAtLeast(0)
-                    val start = request.indexOf('{', headersEnd)
-                    if (start != -1) {
-                        receive(project, request.substring(start))
-                    }
-                } catch (ignored: Throwable) {
-                }
-            }
-        }, "CHelper task parser")
-        thread.isDaemon = true
-        thread.start()
     }
 
     private fun receive(project: Project, json: String) {

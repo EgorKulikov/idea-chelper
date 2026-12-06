@@ -74,7 +74,7 @@ public class Utilities {
         if (service.markActivated()) {
             Disposer.register(service, () -> eligibleProjects.remove(project));
             AutoSwitcher.install(project, service);
-            ChromeParser.start(project, service);
+            net.egork.chelper.TaskListener.of(project).install(body -> ChromeParser.receive(project, body));
         }
         ensureLibrary(project);
         CodeGenerationUtilities.moveTemplatesToTheirDirectory(project);

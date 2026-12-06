@@ -162,6 +162,11 @@ sends tasks there out of the box (CHelper is one of its built-in targets): click
 page and the task is created and its source opened, without questions. Use *Edit Task* to change settings
 such as the test type afterwards. The problem URL is stored with the task.
 
+The globe button on the CHelper toolbar switches the listener: a green dot on it means tasks from the browser
+are taken, a grey globe means they are not. The listener is on when a project opens, unless the port is taken
+already, which is what happens with a second CHelper project: switch it off in one project to switch it on in
+the other.
+
 ### Submitting
 
 *Submit Solution* (Alt+F9) builds the submission file and runs

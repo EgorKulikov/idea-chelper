@@ -5,6 +5,7 @@ import net.egork.chelper.task.StreamConfiguration;
 import net.egork.chelper.task.Task;
 import net.egork.chelper.task.Test;
 import net.egork.chelper.task.TestType;
+import net.egork.chelper.tester.StdinInteractor;
 import net.egork.chelper.util.TaskUtilities;
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -81,7 +82,8 @@ public class JSONParser implements Parser {
                     null, "-Xmx" + memoryLimit + "M", mainClass, taskClass,
                     TokenChecker.class.getCanonicalName(), "",
                     new String[0], null, contestName, true,
-                    null, null, false, false);
+                    null, null, false, false, null, obj.optBoolean("interactive", false),
+                    obj.optBoolean("interactive", false) ? StdinInteractor.class.getCanonicalName() : null);
 
             String url = obj.optString("url", null);
             if (url != null && !url.isEmpty()) {

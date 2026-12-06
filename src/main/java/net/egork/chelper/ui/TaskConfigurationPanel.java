@@ -103,6 +103,11 @@ public class TaskConfigurationPanel extends JPanel {
         testInputOutputParameters.add(new JLabel("Test type:"));
         testType = new ComboBox<>(TestType.values());
         testType.setSelectedItem(task.testType);
+        if (!isNewTask) {
+            // the test type shapes the run method when the task is created and is not looked at afterwards
+            testType.setEnabled(false);
+            testType.setToolTipText("Used when the task is created. To change how test cases are read, edit run() in the task");
+        }
         testInputOutputParameters.add(testType);
         testInputOutputParameters.add(new JLabel("Input:"));
         inputType = new ComboBox<>(StreamConfiguration.StreamType.values());
@@ -145,7 +150,7 @@ public class TaskConfigurationPanel extends JPanel {
                 return location.getText();
             }
         };
-        interactor = new SelectOrCreateClass(task.interactor != null ? task.interactor : "net.egork.chelper.tester.Interactor", project, locationProvider, new FileCreator() {
+        interactor = new SelectOrCreateClass(task.interactor != null && !"net.egork.chelper.tester.Interactor".equals(task.interactor) ? task.interactor : "net.egork.chelper.tester.StdinInteractor", project, locationProvider, new FileCreator() {
             @Override
             public String createFile(Project project, String path, String name) {
                 return FileUtilities.createInteractorClass(project, path, name, task);

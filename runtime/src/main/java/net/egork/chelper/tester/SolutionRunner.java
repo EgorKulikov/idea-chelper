@@ -1,0 +1,657 @@
+package net.egork.chelper.tester;
+
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.io.PrintStream;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.net.SocketTimeoutException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Locale;
+import java.util.StringTokenizer;
+
+/**
+ * Runs the solution for an {@link Interactor}. Each {@link #run()} starts the solution in its own thread
+ * and returns the two ends the interactor talks through; the dialogue is echoed to the console, lines
+ * going to the solution marked with "&lt; " and lines coming from it with "&gt; ".
+ *
+ * <p>Besides the plain {@link #run()} there are complete interactions: {@link #stdin()},
+ * {@link #runTwice}, {@link #external} for a setters' interactor program and {@link #externalTool} for a
+ * setters' testing tool that starts the solution itself.
+ */
+public final class SolutionRunner {
+    /** How the tester starts the solution on a pair of streams. */
+    public interface Solution {
+        void run(InputStream input, OutputStream output) throws Throwable;
+    }
+
+    /** The checker of the task. */
+    public interface OutputChecker {
+        Verdict check(String input, String expected, String output) throws Exception;
+    }
+
+    /** A running solution, seen from the interactor. */
+    public static final class Interaction {
+        /** What the solution prints; ends when the solution finishes. */
+        public final InputStream fromSolution;
+        /** What the solution reads; close it to give the solution the end of input. */
+        public final OutputStream toSolution;
+
+        Interaction(InputStream fromSolution, OutputStream toSolution) {
+            this.fromSolution = fromSolution;
+            this.toSolution = toSolution;
+        }
+    }
+
+    private static final String BRIDGE_FILE = ".tester_bridge.py";
+    private static final String BRIDGE = "import os, socket, sys, threading\n" +
+            "s = socket.create_connection((\"127.0.0.1\", int(sys.argv[1])))\n" +
+            "def up():\n" +
+            "    try:\n" +
+            "        while True:\n" +
+            "            d = os.read(0, 65536)\n" +
+            "            if not d:\n" +
+            "                break\n" +
+            "            s.sendall(d)\n" +
+            "    except Exception:\n" +
+            "        pass\n" +
+            "    try:\n" +
+            "        s.shutdown(socket.SHUT_WR)\n" +
+            "    except Exception:\n" +
+            "        pass\n" +
+            "threading.Thread(target=up, daemon=True).start()\n" +
+            "while True:\n" +
+            "    d = s.recv(65536)\n" +
+            "    if not d:\n" +
+            "        break\n" +
+            "    os.write(1, d)\n";
+
+    private final Solution solution;
+    private final OutputChecker checker;
+    private final File taskDirectory;
+    private final PrintStream log;
+    private final int[] echoLeft;
+
+    private Thread thread;
+    private Pipe toSolution;
+    private volatile Throwable failure;
+    private volatile boolean interactorDone;
+    private volatile String output;
+
+    /**
+     * @param echoLimit how many characters of the dialogue to show; 0 shows nothing
+     */
+    public SolutionRunner(Solution solution, OutputChecker checker, File taskDirectory, PrintStream log,
+                          int echoLimit) {
+        this.solution = solution;
+        this.checker = checker;
+        this.taskDirectory = taskDirectory;
+        this.log = log;
+        this.echoLeft = new int[]{echoLimit};
+    }
+
+    /** Where the files of the task are; external interactors are looked for and run here. */
+    public File taskDirectory() {
+        return taskDirectory;
+    }
+
+    /**
+     * Starts the solution. If it is running already, that run is given the end of input and waited for
+     * first.
+     */
+    public synchronized Interaction run() {
+        join();
+        final Pipe to = new Pipe("< ");
+        final Pipe from = new Pipe("> ");
+        toSolution = to;
+        thread = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    solution.run(to.input, from.output);
+                } catch (Throwable e) {
+                    // an exception after the interactor gave its verdict is the solution being cut off
+                    if (!interactorDone && failure == null) {
+                        failure = e;
+                    }
+                } finally {
+                    from.close();
+                    to.abandon();
+                }
+            }
+        }, "Solution");
+        thread.setDaemon(true);
+        thread.start();
+        return new Interaction(from.input, to.output);
+    }
+
+    /** Gives the running solution the end of input and waits until it finishes. */
+    public synchronized void join() {
+        if (thread == null) {
+            return;
+        }
+        toSolution.close();
+        boolean interrupted = false;
+        while (thread.isAlive()) {
+            try {
+                thread.join();
+            } catch (InterruptedException e) {
+                interrupted = true;
+                break;
+            }
+        }
+        if (interrupted) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    public synchronized boolean isFinished() {
+        return thread == null || !thread.isAlive();
+    }
+
+    /** The checker of the task applied to an output. */
+    public Verdict check(String input, String expected, String output) throws Exception {
+        this.output = output;
+        return checker.check(input, expected, output);
+    }
+
+    /**
+     * You are the interactor: lines typed in the console go to the solution, "@@@" restarts it. Ends when
+     * the solution finishes or the console input does.
+     */
+    public Verdict stdin() throws IOException, InterruptedException {
+        Interaction interaction = run();
+        ByteArrayOutputStream line = new ByteArrayOutputStream();
+        while (!isFinished()) {
+            if (System.in.available() == 0) {
+                Thread.sleep(10);
+                continue;
+            }
+            int c = System.in.read();
+            if (c == -1) {
+                break;
+            }
+            if (c != '\n') {
+                line.write(c);
+                continue;
+            }
+            String text = line.toString("UTF-8").replace("\r", "");
+            line.reset();
+            if ("@@@".equals(text.trim())) {
+                interaction = run();
+                continue;
+            }
+            interaction.toSolution.write((text + "\n").getBytes(StandardCharsets.UTF_8));
+            interaction.toSolution.flush();
+        }
+        return Verdict.UNDECIDED;
+    }
+
+    /**
+     * A "run twice" task: the solution is run on "first" followed by the test, then on "second" followed
+     * by what the first run printed, and the output of the second run goes to the checker of the task.
+     * A first line "first" in the test, as statements show it, is not repeated.
+     *
+     * @param multiNumber the test starts with the number of test cases, which the second run needs too
+     */
+    public Verdict runTwice(String input, String expected, boolean multiNumber) throws Exception {
+        String test = input;
+        int lineEnd = test.indexOf('\n');
+        if (lineEnd != -1 && "first".equals(test.substring(0, lineEnd).trim())) {
+            test = test.substring(lineEnd + 1);
+        }
+        String first = exchange("first\n" + test);
+        if (failure != null) {
+            return new Verdict(Verdict.VerdictType.RTE, "first run");
+        }
+        String header = "second\n";
+        if (multiNumber) {
+            StringTokenizer tokens = new StringTokenizer(test);
+            if (!tokens.hasMoreTokens()) {
+                return new Verdict(Verdict.VerdictType.WA, "the test does not start with the number of test cases");
+            }
+            header += tokens.nextToken() + "\n";
+        }
+        String second = exchange(header + first);
+        if (failure != null) {
+            return new Verdict(Verdict.VerdictType.RTE, "second run");
+        }
+        return check(test, expected, second);
+    }
+
+    /** Runs the solution on the given input and returns everything it prints. */
+    public String exchange(String input) throws IOException {
+        Interaction interaction = run();
+        interaction.toSolution.write(input.getBytes(StandardCharsets.UTF_8));
+        interaction.toSolution.close();
+        return new String(readAll(interaction.fromSolution), StandardCharsets.UTF_8);
+    }
+
+    /**
+     * Runs the solution against an interactor program of the problem setters. The test is written to
+     * {@code inputFile}; the program is started in the task directory (a command such as "./interactor"
+     * is looked for there, a bare name on the PATH) with its standard input and output connected to the
+     * solution. Its exit status is the verdict, as testlib does it: 0 is accepted, anything else is a
+     * wrong answer with its standard error as the message.
+     */
+    public Verdict external(List<String> command, String inputFile, String input) throws IOException,
+            InterruptedException {
+        if (command.isEmpty()) {
+            return new Verdict(Verdict.VerdictType.RTE, "external interactor: empty command line");
+        }
+        writeTest(inputFile, input);
+        final Process process;
+        try {
+            process = new ProcessBuilder(resolve(command)).directory(taskDirectory).start();
+        } catch (IOException e) {
+            return new Verdict(Verdict.VerdictType.RTE, "external interactor: cannot start " + command.get(0)
+                    + ": " + e.getMessage());
+        }
+        Interaction interaction = run();
+        Collector errors = new Collector(process.getErrorStream());
+        Thread toInteractor = pump(interaction.fromSolution, process.getOutputStream());
+        copy(process.getInputStream(), interaction.toSolution);
+        interaction.toSolution.close();
+        toInteractor.join();
+        int status = process.waitFor();
+        return verdict("interactor", status, "", errors.text());
+    }
+
+    /**
+     * Runs the solution under a testing tool of the Code Jam / Kattis kind, a script that starts the
+     * solution itself ("python3 testing_tool.py -f input.txt program"). Put "{solution}" where the tool
+     * expects the program (it is appended when absent). The test is written to {@code inputFile}, which
+     * is also the standard input of the tool. In place of the program the tool gets a small python script
+     * that relays everything to the real solution, so python has to be installed. The verdict is the
+     * exit status of the tool; a python traceback also counts as a failure.
+     */
+    public Verdict externalTool(List<String> command, String inputFile, String input) throws IOException,
+            InterruptedException {
+        if (command.isEmpty()) {
+            return new Verdict(Verdict.VerdictType.RTE, "testing tool: empty command line");
+        }
+        File test = writeTest(inputFile, input);
+        File bridge = new File(taskDirectory, BRIDGE_FILE);
+        Files.write(bridge.toPath(), BRIDGE.getBytes(StandardCharsets.UTF_8));
+        try (ServerSocket server = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            boolean windows = System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("win");
+            List<String> relay = Arrays.asList(windows ? "python" : "python3", BRIDGE_FILE,
+                    Integer.toString(server.getLocalPort()));
+            List<String> arguments = new ArrayList<String>();
+            boolean placed = false;
+            for (String argument : resolve(command)) {
+                if ("{solution}".equals(argument)) {
+                    arguments.addAll(relay);
+                    placed = true;
+                } else {
+                    arguments.add(argument);
+                }
+            }
+            if (!placed) {
+                arguments.addAll(relay);
+            }
+            final Process process;
+            try {
+                process = new ProcessBuilder(arguments).directory(taskDirectory)
+                        .redirectInput(ProcessBuilder.Redirect.from(test)).start();
+            } catch (IOException e) {
+                return new Verdict(Verdict.VerdictType.RTE, "testing tool: cannot start " + command.get(0) + ": "
+                        + e.getMessage());
+            }
+            Collector toolOutput = new Collector(process.getInputStream());
+            Collector toolErrors = new Collector(process.getErrorStream());
+            // wait for the relay to call back, unless the tool dies first
+            server.setSoTimeout(20);
+            Socket socket = null;
+            while (socket == null) {
+                try {
+                    socket = server.accept();
+                } catch (SocketTimeoutException e) {
+                    if (!process.isAlive()) {
+                        Verdict early = verdict("testing tool (before running the solution)", process.exitValue(),
+                                toolOutput.text(), toolErrors.text());
+                        return early.type != Verdict.VerdictType.OK ? early : new Verdict(Verdict.VerdictType.WA,
+                                "testing tool exited without running the solution");
+                    }
+                }
+            }
+            Interaction interaction = run();
+            final Socket connection = socket;
+            final InputStream fromSolution = interaction.fromSolution;
+            Thread toTool = new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        copy(fromSolution, connection.getOutputStream());
+                    } catch (IOException ignored) {
+                    }
+                    try {
+                        // the relay exits on the end of input, which lets a tool waiting for it finish
+                        connection.shutdownOutput();
+                    } catch (IOException ignored) {
+                    }
+                }
+            }, "Solution to testing tool");
+            toTool.setDaemon(true);
+            toTool.start();
+            try {
+                copy(socket.getInputStream(), interaction.toSolution);
+            } catch (IOException ignored) {
+            }
+            interaction.toSolution.close();
+            toTool.join();
+            socket.close();
+            int status = process.waitFor();
+            return verdict("testing tool", status, toolOutput.text(), toolErrors.text());
+        } finally {
+            bridge.delete();
+        }
+    }
+
+    // ---- for the tester ----
+
+    /** Ends the test: the solution gets the end of input and a little time to finish. */
+    void shutdown() {
+        interactorDone = true;
+        Thread running;
+        synchronized (this) {
+            running = thread;
+            if (toSolution != null) {
+                toSolution.close();
+            }
+        }
+        if (running != null) {
+            try {
+                running.join(2000);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            if (running.isAlive()) {
+                running.interrupt();
+            }
+        }
+    }
+
+    /** What the solution threw while the interactor was still at work, if anything. */
+    Throwable failure() {
+        return failure;
+    }
+
+    /** The output that went to the checker, when the interaction ends with one. */
+    String output() {
+        return output;
+    }
+
+    // ---- plumbing ----
+
+    private File writeTest(String inputFile, String input) throws IOException {
+        File file = new File(taskDirectory, inputFile);
+        Files.write(file.toPath(), input.getBytes(StandardCharsets.UTF_8));
+        return file;
+    }
+
+    /** "./interactor" and "bin/interactor" live in the task directory; a bare name is left to the PATH. */
+    private List<String> resolve(List<String> command) {
+        List<String> result = new ArrayList<String>(command);
+        String program = result.get(0);
+        if ((program.contains("/") || program.contains("\\")) && !new File(program).isAbsolute()) {
+            result.set(0, new File(taskDirectory, program).getPath());
+        }
+        return result;
+    }
+
+    private Verdict verdict(String what, int status, String stdout, String stderr) {
+        stderr = stderr.trim();
+        stdout = stdout.trim();
+        // some tools catch their own assertion failures, print the traceback and still exit with 0
+        boolean crashed = stderr.contains("Traceback (most recent call last)");
+        if (status == 0 && !crashed) {
+            if (!stderr.isEmpty()) {
+                log.println(what + ": " + stderr);
+            }
+            if (!stdout.isEmpty()) {
+                log.println(what + ": " + stdout.substring(stdout.lastIndexOf('\n') + 1));
+            }
+            return Verdict.OK;
+        }
+        StringBuilder message = new StringBuilder(crashed ? what + " failed (python traceback), exit status " + status
+                : what + " exited with status " + status);
+        for (String text : new String[]{stderr, stdout}) {
+            if (!text.isEmpty()) {
+                // the tail is where tools print the verdict
+                String[] lines = text.split("\n");
+                message.append(":");
+                for (int i = Math.max(0, lines.length - 12); i < lines.length; i++) {
+                    message.append("\n").append(lines[i]);
+                }
+            }
+        }
+        return new Verdict(Verdict.VerdictType.WA, message.toString());
+    }
+
+    private static byte[] readAll(InputStream stream) throws IOException {
+        ByteArrayOutputStream result = new ByteArrayOutputStream();
+        byte[] buffer = new byte[8192];
+        int read;
+        while ((read = stream.read(buffer)) != -1) {
+            result.write(buffer, 0, read);
+        }
+        return result.toByteArray();
+    }
+
+    /** Copies as the data arrives, flushing every time, until the source ends or the target is gone. */
+    private static void copy(InputStream from, OutputStream to) throws IOException {
+        byte[] buffer = new byte[8192];
+        int read;
+        while ((read = from.read(buffer)) != -1) {
+            try {
+                to.write(buffer, 0, read);
+                to.flush();
+            } catch (IOException e) {
+                break;
+            }
+        }
+    }
+
+    /** Copies in the background and closes the target at the end. */
+    private static Thread pump(final InputStream from, final OutputStream to) {
+        Thread thread = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    copy(from, to);
+                } catch (IOException ignored) {
+                }
+                try {
+                    to.close();
+                } catch (IOException ignored) {
+                }
+            }
+        }, "Solution to interactor");
+        thread.setDaemon(true);
+        thread.start();
+        return thread;
+    }
+
+    private static final class Collector {
+        private final ByteArrayOutputStream data = new ByteArrayOutputStream();
+        private final Thread thread;
+
+        Collector(final InputStream source) {
+            thread = new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        byte[] buffer = new byte[8192];
+                        int read;
+                        while ((read = source.read(buffer)) != -1) {
+                            synchronized (data) {
+                                data.write(buffer, 0, read);
+                            }
+                        }
+                    } catch (IOException ignored) {
+                    }
+                }
+            }, "Collector");
+            thread.setDaemon(true);
+            thread.start();
+        }
+
+        String text() throws InterruptedException {
+            thread.join();
+            synchronized (data) {
+                return new String(data.toByteArray(), StandardCharsets.UTF_8);
+            }
+        }
+    }
+
+    /**
+     * An unbounded in-memory pipe. Whole lines passing through are echoed to the console with a prefix.
+     */
+    private final class Pipe {
+        private final String prefix;
+        private final ArrayDeque<byte[]> chunks = new ArrayDeque<byte[]>();
+        private final ByteArrayOutputStream echo = new ByteArrayOutputStream();
+        private int offset;
+        private boolean closed;
+        private boolean abandoned;
+
+        Pipe(String prefix) {
+            this.prefix = prefix;
+        }
+
+        /** No more data will come: readers get the end of the stream after what is there. */
+        synchronized void close() {
+            if (!closed) {
+                closed = true;
+                flushEcho(true);
+                notifyAll();
+            }
+        }
+
+        /** Nobody reads any more: what is written from now on is dropped. */
+        synchronized void abandon() {
+            abandoned = true;
+            chunks.clear();
+            close();
+        }
+
+        private void flushEcho(boolean all) {
+            byte[] bytes = echo.toByteArray();
+            int end = bytes.length;
+            if (!all) {
+                while (end > 0 && bytes[end - 1] != '\n') {
+                    end--;
+                }
+            }
+            if (end == 0) {
+                return;
+            }
+            echo.reset();
+            echo.write(bytes, end, bytes.length - end);
+            String text = new String(bytes, 0, end, StandardCharsets.UTF_8);
+            if (text.endsWith("\n")) {
+                text = text.substring(0, text.length() - 1);
+            }
+            synchronized (echoLeft) {
+                for (String line : text.split("\n", -1)) {
+                    if (echoLeft[0] <= 0) {
+                        return;
+                    }
+                    echoLeft[0] -= line.length() + 1;
+                    log.println(prefix + line.replace("\r", ""));
+                    if (echoLeft[0] <= 0) {
+                        log.println("...");
+                    }
+                }
+                log.flush();
+            }
+        }
+
+        final InputStream input = new InputStream() {
+            @Override
+            public int read() throws IOException {
+                byte[] one = new byte[1];
+                return read(one, 0, 1) == -1 ? -1 : one[0] & 0xff;
+            }
+
+            @Override
+            public int read(byte[] buffer, int from, int length) throws IOException {
+                if (length == 0) {
+                    return 0;
+                }
+                synchronized (Pipe.this) {
+                    while (chunks.isEmpty()) {
+                        if (closed) {
+                            return -1;
+                        }
+                        try {
+                            Pipe.this.wait();
+                        } catch (InterruptedException e) {
+                            throw new IOException("Interrupted while waiting for input");
+                        }
+                    }
+                    byte[] chunk = chunks.peek();
+                    int count = Math.min(length, chunk.length - offset);
+                    System.arraycopy(chunk, offset, buffer, from, count);
+                    offset += count;
+                    if (offset == chunk.length) {
+                        chunks.poll();
+                        offset = 0;
+                    }
+                    return count;
+                }
+            }
+
+            @Override
+            public int available() {
+                synchronized (Pipe.this) {
+                    int total = -offset;
+                    for (byte[] chunk : chunks) {
+                        total += chunk.length;
+                    }
+                    return Math.max(total, 0);
+                }
+            }
+        };
+
+        final OutputStream output = new OutputStream() {
+            @Override
+            public void write(int b) {
+                write(new byte[]{(byte) b}, 0, 1);
+            }
+
+            @Override
+            public void write(byte[] buffer, int from, int length) {
+                if (length == 0) {
+                    return;
+                }
+                synchronized (Pipe.this) {
+                    if (closed) {
+                        return;
+                    }
+                    echo.write(buffer, from, length);
+                    flushEcho(false);
+                    if (!abandoned) {
+                        chunks.add(Arrays.copyOfRange(buffer, from, from + length));
+                        Pipe.this.notifyAll();
+                    }
+                }
+            }
+
+            @Override
+            public void close() {
+                Pipe.this.close();
+            }
+        };
+    }
+}

@@ -1,0 +1,34 @@
+package %package%;
+
+import %InputClassFQN%;
+import %OutputClassFQN%;
+import net.egork.chelper.tester.Interactor;
+import net.egork.chelper.tester.SolutionRunner;
+import net.egork.chelper.tester.Verdict;
+
+import java.io.ByteArrayInputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
+
+public class %InteractorClass% implements Interactor {
+    @Override
+    public Verdict interact(String input, String expected, SolutionRunner runner) throws Exception {
+        // Ready-made interactions, to return instead of writing one below.
+        // You type what the solution reads; "@@@" starts the solution anew:
+        // return runner.stdin();
+        // "Run twice" task; pass true when the input starts with the number of test cases:
+        // return runner.runTwice(input, expected, false);
+        // Setters' interactor talking over its stdin/stdout (testlib style; reads the test from the given file):
+        // return runner.external(Arrays.asList("python3", "interactor.py", "input.txt"), "input.txt", input);
+        // Setters' testing tool that starts the solution itself (Kattis/Code Jam testing_tool.py):
+        // return runner.externalTool(Arrays.asList("python3", "testing_tool.py", "-f", "input.txt", "{solution}"), "input.txt", input);
+
+        // in is the test, sol reads what the solution prints, out is what the solution reads: flush it
+        // after every message. runner.run() can be called again to start the solution anew.
+        %InputClass% in = new %InputClass%(new ByteArrayInputStream(input.getBytes(StandardCharsets.UTF_8)));
+        SolutionRunner.Interaction solution = runner.run();
+        %InputClass% sol = new %InputClass%(solution.fromSolution);
+        %OutputClass% out = new %OutputClass%(solution.toSolution);
+        return Verdict.UNDECIDED;
+    }
+}

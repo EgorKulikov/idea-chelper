@@ -9,6 +9,7 @@ import com.intellij.psi.PsiDirectory;
 import com.intellij.psi.PsiElement;
 import com.intellij.psi.search.GlobalSearchScope;
 import net.egork.chelper.task.Task;
+import net.egork.chelper.task.TestType;
 import net.egork.chelper.task.Test;
 import net.egork.chelper.util.FileUtilities;
 import net.egork.chelper.util.TaskUtilities;
@@ -62,8 +63,32 @@ public class CodeGenerationUtilities {
         } else {
             template = createTaskClassTemplateIfNeeded(project, task.template);
         }
-        return new Template(template).apply("package", packageName, "InputClass", inputClassShort, "InputClassFQN",
+        boolean kotlin = Utilities.getData(project).isKotlin();
+        // Run and TestType first: what Run expands to has no placeholders
+        return new Template(template).apply("Run", runBody(task.testType, kotlin), "TestType", task.testType.name(),
+                "package", packageName, "InputClass", inputClassShort, "InputClassFQN",
                 inputClass, "OutputClass", outputClassShort, "OutputClassFQN", outputClass, "TaskClass", name);
+    }
+
+    /**
+     * What %Run% in a task template becomes: the body of the run method for the test type the task is
+     * created with, indented for a method of a top level class. It only needs next() from the input class.
+     */
+    static String runBody(TestType testType, boolean kotlin) {
+        String in = kotlin ? "inp" : "in";
+        String end = kotlin ? "" : ";";
+        switch (testType) {
+            case MULTI_NUMBER:
+                return kotlin
+                        ? "val testCount = inp.next().toInt()\n        for (i in 1..testCount) {\n            solve(i, inp, out)\n        }"
+                        : "int testCount = Integer.parseInt(in.next());\n        for (int i = 1; i <= testCount; i++) {\n            solve(i, in, out);\n        }";
+            case MULTI_EOF:
+                return kotlin
+                        ? "var testNumber = 1\n        try {\n            while (true) {\n                solve(testNumber++, inp, out)\n            }\n        } catch (e: java.util.NoSuchElementException) {\n        } catch (e: UnknownError) {\n        }"
+                        : "int testNumber = 1;\n        try {\n            while (true) {\n                solve(testNumber++, in, out);\n            }\n        } catch (java.util.NoSuchElementException | UnknownError e) {\n        }";
+            default:
+                return "solve(1, " + in + ", out)" + end;
+        }
     }
 
     public static String createTaskClassTemplateIfNeeded(Project project, String templateName) {
@@ -88,6 +113,10 @@ public class CodeGenerationUtilities {
                 "\n" +
                 "public class %TaskClass% {\n" +
                 "    public void solve(int testNumber, %InputClass% in, %OutputClass% out) {\n" +
+                "    }\n" +
+                "\n" +
+                "    public void run(%InputClass% in, %OutputClass% out) {\n" +
+                "        %Run%\n" +
                 "    }\n" +
                 "}\n";
         FileUtilities.writeTextFile(ProjectUtil.guessProjectDir(project), "TaskClass.template", template);
@@ -180,6 +209,10 @@ public class CodeGenerationUtilities {
                 "class %TaskClass% {\n" +
                 "    fun solve(testNumber: Int, inp: %InputClass%, out: %OutputClass%) {\n" +
                 "    }\n" +
+                "\n" +
+                "    fun run(inp: %InputClass%, out: %OutputClass%) {\n" +
+                "        %Run%\n" +
+                "    }\n" +
                 "}\n";
         FileUtilities.writeTextFile(ProjectUtil.guessProjectDir(project), KOTLIN_TEMPLATE, template);
         return template;
@@ -212,35 +245,13 @@ public class CodeGenerationUtilities {
 
     public static String createInteractorClassTemplateIfNeeded(Project project) {
         if (isKotlin(project)) {
-            return kotlinTemplate(project, "InteractorClassKotlin.template", "package %package%\n" +
-                    "\n" +
-                    "import net.egork.chelper.tester.State\n" +
-                    "import net.egork.chelper.tester.Verdict\n" +
-                    "import java.io.InputStream\n" +
-                    "import java.io.OutputStream\n" +
-                    "\n" +
-                    "class %InteractorClass% {\n" +
-                    "    fun interact(input: InputStream, solutionOutput: InputStream, solutionInput: OutputStream, state: State<Boolean>): Verdict {\n" +
-                    "        return Verdict.UNDECIDED\n" +
-                    "    }\n" +
-                    "}\n");
+            return kotlinTemplate(project, "InteractorClassKotlin.template", defaultTemplate("InteractorClassKotlin.template"));
         }
         VirtualFile file = FileUtilities.getFile(project, "InteractorClass.template");
         if (file != null) {
             return FileUtilities.readTextFile(file);
         }
-        String template = "package %package%;\n" +
-                "\n" +
-                "import net.egork.chelper.tester.Verdict;\n" +
-                "import net.egork.chelper.tester.State;\n" +
-                "import java.io.InputStream;\n" +
-                "import java.io.OutputStream;\n" +
-                "\n" +
-                "public class %InteractorClass% {\n" +
-                "    public Verdict interact(InputStream input, InputStream solutionOutput, OutputStream solutionInput, State<Boolean> state) {\n" +
-                "        return Verdict.UNDECIDED;\n" +
-                "    }\n" +
-                "}\n";
+        String template = defaultTemplate("InteractorClass.template");
         FileUtilities.writeTextFile(ProjectUtil.guessProjectDir(project), "InteractorClass.template", template);
         return template;
     }

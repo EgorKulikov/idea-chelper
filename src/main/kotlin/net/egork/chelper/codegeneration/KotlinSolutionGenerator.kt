@@ -73,11 +73,20 @@ class KotlinSolutionGenerator private constructor(
     private val problems = LinkedHashSet<String>()
     private val overridden = HashMap<KtNamedFunction, List<PsiElement?>>()
 
+    /**
+     * A task class with a run method reads its test cases itself; the test type of the task is only
+     * for classes without one.
+     */
+    private val hasRun: Boolean = taskFile.declarations.filterIsInstance<KtClassOrObject>()
+        .filter { it.name == simpleName(task.taskClass) }
+        .any { aClass -> aClass.declarations.any { it is KtNamedFunction && it.name == "run" && it.valueParameters.size == 2 } }
+
     private fun generate(): Result {
         for (declaration in taskFile.declarations) {
             scan(declaration)
         }
-        val inputInlined = addClass(task.inputClass, if (task.testType == TestType.MULTI_NUMBER) setOf("next") else emptySet())
+        val inputInlined = addClass(task.inputClass,
+            if (!hasRun && task.testType == TestType.MULTI_NUMBER) setOf("next") else emptySet())
         val outputInlined = addClass(task.outputClass, setOf("close"))
         do {
             while (queue.isNotEmpty()) {
@@ -455,7 +464,9 @@ class KotlinSolutionGenerator private constructor(
         builder.append("    val inp = ").append(inputClass).append("(inputStream)\n")
         builder.append("    val out = ").append(outputClass).append("(outputStream)\n")
         builder.append("    val solver = ").append(simpleName(task.taskClass)).append("()\n")
-        when (task.testType) {
+        when (if (hasRun) null else task.testType) {
+            null -> builder.append("    solver.run(inp, out)\n")
+
             TestType.MULTI_NUMBER -> {
                 builder.append("    val testCount = inp.next().toInt()\n")
                 builder.append("    for (i in 1..testCount) {\n")

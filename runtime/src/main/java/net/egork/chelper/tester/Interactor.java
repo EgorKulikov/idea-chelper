@@ -1,27 +1,19 @@
 package net.egork.chelper.tester;
 
-import java.io.InputStream;
-import java.io.OutputStream;
-
 /**
+ * The other side of an interactive task. It is given the test and a {@link SolutionRunner}, starts the
+ * solution with it (once, or several times for "run twice" tasks), talks to it and gives the verdict.
+ *
+ * <p>Ready-made interactors: {@link StdinInteractor} (you are the interactor, typing in the console),
+ * {@link RunTwiceInteractor} and {@link RunTwiceMultiInteractor}.
+ *
  * @author egor@egork.net
  */
-public class Interactor {
-    public Verdict interact(InputStream input, InputStream solutionOutput, OutputStream solutionInput,
-            State<Boolean> state) {
-        try {
-            while (state.getState()) {
-                while (System.in.available() > 0) {
-                    solutionInput.write(System.in.read());
-                }
-                while (solutionOutput.available() > 0) {
-                    solutionOutput.read();
-                }
-            }
-        } catch (Throwable e) {
-            e.printStackTrace();
-            return new Verdict(Verdict.VerdictType.RTE, e.getClass().getName());
-        }
-        return Verdict.UNDECIDED;
-    }
+public interface Interactor {
+    /**
+     * @param input    the test
+     * @param expected the expected output stored with the test, or null
+     * @param runner   starts the solution and connects to it
+     */
+    Verdict interact(String input, String expected, SolutionRunner runner) throws Exception;
 }

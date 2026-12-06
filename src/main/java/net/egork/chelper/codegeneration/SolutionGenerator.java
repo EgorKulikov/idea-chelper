@@ -509,7 +509,12 @@ public class SolutionGenerator {
                 append("(outputStream);\n");
         String className = CodeGenerationUtilities.getSimpleName(task.taskClass);
         builder.append("\t\t").append(className).append(" solver = new ").append(className).append("();\n");
-        switch (task.testType) {
+        // a task with a run method reads its test cases itself; the test type is for tasks without one
+        boolean hasRun = runMethod(task, project) != null;
+        if (hasRun) {
+            builder.append("\t\tsolver.run(in, out);\n");
+            builder.append("\t\tout.close();\n");
+        } else switch (task.testType) {
             case SINGLE:
                 builder.append("\t\tsolver.solve(1, in, out);\n");
                 builder.append("\t\tout.close();\n");
@@ -536,7 +541,7 @@ public class SolutionGenerator {
         List<PsiElement> entryPoints = new ArrayList<PsiElement>(Arrays.asList(MainFileTemplate.getInputConstructor(project),
                 MainFileTemplate.getOutputConstructor(project)));
         entryPoints.add(MainFileTemplate.getMethod(project, Utilities.getData(project).outputClass, "close", "void"));
-        if (task.testType == TestType.MULTI_NUMBER) {
+        if (!hasRun && task.testType == TestType.MULTI_NUMBER) {
             entryPoints.add(MainFileTemplate.getMethod(project, Utilities.getData(project).inputClass, "next", "java.lang.String"));
         }
         Set<String> toImport = new HashSet<String>();
@@ -559,6 +564,10 @@ public class SolutionGenerator {
         return new MainFileTemplate(builder.toString(), entryPoints, toImport);
     }
 
+    private static PsiMethod runMethod(Task task, Project project) {
+        return MainFileTemplate.getMethod(project, task.taskClass, "run", "void", task.inputClass, task.outputClass);
+    }
+
     public static void createSourceFile(final Task task, final Project project) {
         ApplicationManager.getApplication().runWriteAction(new Runnable() {
             public void run() {
@@ -577,7 +586,8 @@ public class SolutionGenerator {
                     }
                 }
                 SolutionGenerator generator = new SolutionGenerator(new HashSet<String>(Arrays.asList(Utilities.getData(project).excludedPackages)),
-                        createMainClassTemplate(task, project), true, MainFileTemplate.getMethod(project, task.taskClass, "solve", "void", "int", task.inputClass, task.outputClass));
+                        createMainClassTemplate(task, project), true, runMethod(task, project) != null ? runMethod(task, project)
+                        : MainFileTemplate.getMethod(project, task.taskClass, "solve", "void", "int", task.inputClass, task.outputClass));
                 String source = generator.createInlinedSource();
                 final VirtualFile file = FileUtilities.writeTextFile(directory, task.mainClass + ".java", source);
                 FileUtilities.synchronizeFile(file);

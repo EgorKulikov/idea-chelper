@@ -188,7 +188,8 @@ public class NewTester {
             lastOutput = null;
             long start = System.currentTimeMillis();
             if (task.interactive) {
-                runInteractiveTask(verdicts, task, readerClass, writerClass, taskClass, interactorClass, test, truncate);
+                runInteractiveTask(verdicts, task, readerClass, writerClass, taskClass, interactorClass,
+                        checkerClass, new File(taskFileName), test, truncate);
             } else {
                 runClassicTask(verdicts, task, readerClass, writerClass, taskClass, checkerClass, testType, truncate, test);
             }
@@ -231,75 +232,65 @@ public class NewTester {
         return ok;
     }
 
-    private static void runInteractiveTask(List<Verdict> verdicts, Task task, Class readerClass, Class writerClass,
-                                           Class taskClass, Class interactorClass, Test test, boolean truncate) throws IOException,
-            NoSuchMethodException, IllegalAccessException, InvocationTargetException, InstantiationException {
-        PipedInputStream interactorToSolutionInputStream = new PipedInputStream();
-        PipedOutputStream interactorToSolutionOutputStream = new PipedOutputStream(interactorToSolutionInputStream) {
-            @Override
-            public void write(int b) throws IOException {
-                if (!interactorClass.equals(Interactor.class)) {
-                    System.err.write(b);
-                }
-                super.write(b);
-            }
-
-            @Override
-            public void write(byte[] b, int off, int len) throws IOException {
-                if (!interactorClass.equals(Interactor.class)) {
-                    System.err.write(b, off, len);
-                }
-                super.write(b, off, len);
-            }
-        };
-        PipedInputStream solutionToInteractorInputStream = new PipedInputStream();
-        PipedOutputStream solutionToInteractorOutputStream = new PipedOutputStream(solutionToInteractorInputStream) {
-            @Override
-            public void write(int b) throws IOException {
-                System.out.write(b);
-                super.write(b);
-            }
-
-            @Override
-            public void write(byte[] b, int off, int len) throws IOException {
-                System.out.write(b, off, len);
-                super.write(b, off, len);
-            }
-        };
-        Object in = readerClass.getConstructor(InputStream.class).newInstance(interactorToSolutionInputStream);
-        Object out = writerClass.getConstructor(OutputStream.class).newInstance(solutionToInteractorOutputStream);
-        Object interactor = interactorClass.newInstance();
-        Object solution = taskClass.newInstance();
-        InputStream input = new StringInputStream(test.input);
+    private static void runInteractiveTask(List<Verdict> verdicts, final Task task, final Class readerClass,
+                                           final Class writerClass, final Class taskClass, Class interactorClass,
+                                           final Class checkerClass, File taskFile, Test test, boolean truncate) {
         System.out.println(label("Input:"));
         print(test.input, truncate);
         System.out.println(label("Expected output:"));
         print(test.output, truncate);
         System.out.println(label("Interaction:"));
-        State<Boolean> state = new State<>(true);
-        long time = System.currentTimeMillis();
-        new Thread(new Runnable() {
+        SolutionRunner.Solution solution = new SolutionRunner.Solution() {
             @Override
-            public void run() {
+            public void run(InputStream input, OutputStream output) throws Throwable {
+                Object in = readerClass.getConstructor(InputStream.class).newInstance(input);
+                Object out = writerClass.getConstructor(OutputStream.class).newInstance(output);
                 try {
-                    taskClass.getMethod("solve", int.class, readerClass, writerClass).invoke(solution, 1, in, out);
-                } catch (Throwable e) {
-                    lastException = e;
+                    NewTester.run(in, out, taskClass, readerClass, writerClass, task.testType);
+                } catch (InvocationTargetException e) {
+                    throw e.getCause();
+                } finally {
+                    flush(out);
                 }
-                state.setState(false);
             }
-        }, "SolutionThread").start();
-        Verdict verdict = (Verdict) interactorClass.getMethod("interact", InputStream.class, InputStream.class, OutputStream.class,
-                State.class).invoke(interactor, input, solutionToInteractorInputStream,
-                interactorToSolutionOutputStream, state);
-        if (lastException != null) {
-            System.out.println(bad("Exception thrown:"));
-            lastException.printStackTrace(System.out);
-            verdict = new Verdict(Verdict.VerdictType.RTE, lastException.getMessage());
-            lastException = null;
+        };
+        SolutionRunner.OutputChecker checker = new SolutionRunner.OutputChecker() {
+            @Override
+            public Verdict check(String input, String expected, String output) throws Exception {
+                return NewTester.check(checkerClass, input, expected, output, task.checkerParameters);
+            }
+        };
+        File directory = taskFile.getAbsoluteFile().getParentFile();
+        SolutionRunner runner = new SolutionRunner(solution, checker, directory, System.out,
+                truncate ? 2000 : Integer.MAX_VALUE);
+        long time = System.currentTimeMillis();
+        Verdict verdict;
+        try {
+            // tasks from before interactors became an interface name the old default class
+            Interactor interactor = interactorClass == null || interactorClass == Interactor.class
+                    ? new StdinInteractor() : (Interactor) interactorClass.getConstructor().newInstance();
+            verdict = interactor.interact(test.input, test.output, runner);
+            if (verdict == null) {
+                verdict = Verdict.UNDECIDED;
+            }
+        } catch (Throwable e) {
+            // usually the consequence of the solution having crashed, which is then what gets reported
+            if (runner.failure() == null) {
+                System.out.println(bad("The interactor failed:"));
+                e.printStackTrace(System.out);
+            }
+            verdict = new Verdict(Verdict.VerdictType.RTE, "interactor: " + e.getClass().getSimpleName());
         }
-        verdicts.add(verdict);
+        runner.shutdown();
         time = System.currentTimeMillis() - time;
+        Throwable failure = runner.failure();
+        if (failure != null) {
+            System.out.println(bad("Exception thrown:"));
+            failure.printStackTrace(System.out);
+            verdict = new Verdict(Verdict.VerdictType.RTE, failure.getClass().getSimpleName());
+        }
+        lastOutput = runner.output();
+        verdicts.add(verdict);
         maximalTime = Math.max(time, maximalTime);
         System.out.print(label("Verdict: "));
         System.out.print(colored(verdict));
@@ -389,7 +380,8 @@ public class NewTester {
             System.setOut(captured);
             try {
                 if (task.interactive) {
-                    runInteractiveTask(verdicts, task, readerClass, writerClass, taskClass, interactorClass, test, false);
+                    runInteractiveTask(verdicts, task, readerClass, writerClass, taskClass, interactorClass,
+                            checkerClass, taskFile, test, false);
                 } else {
                     runClassicTask(verdicts, task, readerClass, writerClass, taskClass, checkerClass, task.testType,
                             false, test);
@@ -454,6 +446,13 @@ public class NewTester {
                             TestType testType)
             throws NoSuchMethodException, InvocationTargetException, IllegalAccessException, InstantiationException {
         Object solver = taskClass.getConstructor().newInstance();
+        // a task with a run method decides itself how the input is split into test cases; the test type
+        // of the task matters only for tasks from before that
+        try {
+            taskClass.getMethod("run", readerClass, writerClass).invoke(solver, in, out);
+            return;
+        } catch (NoSuchMethodException ignored) {
+        }
         Method solve = taskClass.getMethod("solve", int.class, readerClass, writerClass);
         if (testType == TestType.SINGLE) {
             solve.invoke(solver, 1, in, out);

@@ -68,11 +68,25 @@ versions before this layout (one json file per task, tests inside) keep working 
 class TaskA {
     fun solve(testNumber: Int, inp: InputReader, out: OutputWriter) {
     }
+
+    fun run(inp: InputReader, out: OutputWriter) {
+        val testCount = inp.next().toInt()
+        for (i in 1..testCount) {
+            solve(i, inp, out)
+        }
+    }
 }
 ```
 
+The tester and the generated `main` call `run`, which reads the test cases and calls `solve`. The test type
+of a task (single test, number of tests first, until the end of input) only decides what `run` looks like
+when the task is created; to change it afterwards, edit `run`. A task class without `run` is treated as
+before: `solve` is called according to the test type stored with the task.
+
 New task files come from `TaskClass.template` (Java) or `TaskClassKotlin.template` (Kotlin) in the project
-root; edit them to taste.
+root; edit them to taste. Besides the class and package names, a template can use `%Run%`, the body of `run`
+for the test type of the new task, and `%TestType%`, its name (`SINGLE`, `MULTI_NUMBER`, `MULTI_EOF`), for
+templates that keep the type in a constant and dispatch on it themselves.
 
 The input class needs a constructor taking an `InputStream` and, for the "number of tests in the first line"
 test type, a `next(): String` method. The output class needs constructors taking an `OutputStream` and a
@@ -106,6 +120,36 @@ Tests come from three places:
   A generated test may have no expected output, in which case only crashes and the checker's verdict count;
   to compare with a slow solution, compute the expected output in the generator. Stop the run with the
   stop button if nothing fails.
+
+### Interactive and "run twice" tasks
+
+Mark the task as interactive in *Edit Task* and choose its interactor, a class implementing `Interactor`:
+
+```kotlin
+class TaskAInteractor : Interactor {
+    override fun interact(input: String, expected: String?, runner: SolutionRunner): Verdict {
+        val solution = runner.run()                       // starts the solution; can be called again
+        val sol = InputReader(solution.fromSolution)      // what the solution prints
+        val out = OutputWriter(solution.toSolution)       // what the solution reads; flush after each message
+        ...
+        return Verdict.OK
+    }
+}
+```
+
+The dialogue is shown in the test output, `<` marking lines sent to the solution and `>` lines it printed.
+The dialog creates the class from `InteractorClass.template` / `InteractorClassKotlin.template`. Ready-made
+interactions, as classes to choose or as one-line calls on the runner:
+
+| Class | Call | What it does |
+|---|---|---|
+| `StdinInteractor` (the default) | `runner.stdin()` | you type what the solution reads; `@@@` starts the solution anew |
+| `RunTwiceInteractor`, `RunTwiceMultiInteractor` | `runner.runTwice(input, expected, multiNumber)` | runs the solution on `first` + the test, then on `second` + what the first run printed (after the number of test cases for the "multi" kind), and gives the second output to the checker of the task |
+| | `runner.external(command, inputFile, input)` | a setters' interactor program talking over its standard input and output (testlib style); its exit status is the verdict |
+| | `runner.externalTool(command, inputFile, input)` | a setters' testing tool that starts the solution itself (Kattis, Code Jam); needs python |
+
+Programs are run in the directory of the task. A task Competitive Companion reports as interactive is
+created interactive.
 
 ### Getting tasks from the browser
 

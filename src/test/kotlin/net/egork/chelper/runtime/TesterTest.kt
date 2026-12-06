@@ -199,6 +199,22 @@ print(f"wrong answer: expected {2 * n}, got {ans}"); sys.exit(1)
     }
 }
 
+class MissingProgramInteractor : Interactor {
+    override fun interact(input: String, expected: String?, runner: SolutionRunner): Verdict =
+        runner.external(listOf("./no_such_interactor", "input.txt"), "input.txt", input)
+}
+
+/** A testing tool that rejects the test before it ever starts the solution. */
+class BrokenToolInteractor : Interactor {
+    override fun interact(input: String, expected: String?, runner: SolutionRunner): Verdict {
+        File(runner.taskDirectory(), "broken.py").writeText("import sys\nprint('ERROR: bad input')\nsys.exit(1)\n")
+        val verdict = runner.externalTool(listOf("python3", "broken.py", "{solution}"), "input.txt", input)
+        check(verdict.message.contains("bad input")) { verdict.message }
+        check(!File(runner.taskDirectory(), ".tester_bridge.py").exists())
+        return verdict
+    }
+}
+
 /**
  * The tester that runs inside the user's JVM: tasks with a run method, interactive tasks, "run twice"
  * tasks and external interactors.
@@ -279,6 +295,13 @@ class TesterTest : TestCase() {
         DoubleTask.broken = true
         assertFalse(run(DoubleTask::class.java, TestType.SINGLE, ShellInteractor::class.java, Test("21\n", null)))
         DoubleTask.broken = false
+    }
+
+    fun testExternalInteractorProblems() {
+        assertFalse(run(DoubleTask::class.java, TestType.SINGLE, MissingProgramInteractor::class.java, Test("1\n", null)))
+        if (unix && hasPython()) {
+            assertFalse(run(DoubleTask::class.java, TestType.SINGLE, BrokenToolInteractor::class.java, Test("1\n", null)))
+        }
     }
 
     fun testExternalTestingTool() {

@@ -29,6 +29,12 @@ class RustWorkspace private constructor(val project: Project, val rootPath: Stri
         answerExtension = setting(config, "output_file_extension") ?: ".ans"
     }
 
+    /** Held while the workspace manifest and the task directories are being changed. */
+    val tasksLock = Any()
+
+    /** Held while a task is built and the submission its build script wrote is read. */
+    val buildLock = Any()
+
     fun taskDirectory(task: String): Path = root.resolve("tasks").resolve(task)
 
     fun mainFile(task: String): Path = taskDirectory(task).resolve("src").resolve("main.rs")
@@ -61,7 +67,14 @@ class RustWorkspace private constructor(val project: Project, val rootPath: Stri
         return if (test.isEmpty() || test.startsWith(".")) null else task to test
     }
 
+    /** Looks at the disk if it has to: not for the UI thread, and not under a read action. */
     fun virtualFile(path: Path): VirtualFile? = LocalFileSystem.getInstance().refreshAndFindFileByNioFile(path)
+
+    /** The file as the IDE knows it already; never waits for the disk to be re-read. */
+    fun knownFile(path: Path): VirtualFile? = LocalFileSystem.getInstance().findFileByNioFile(path)
+
+    /** [hasTask] by what the IDE knows already, for the UI thread. */
+    fun isKnownTask(task: String): Boolean = task.isNotEmpty() && knownFile(mainFile(task)) != null
 
     /**
      * A command to run in the workspace root. When the workspace lives inside WSL and the IDE runs on

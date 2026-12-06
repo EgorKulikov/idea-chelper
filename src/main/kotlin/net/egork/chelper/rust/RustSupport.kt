@@ -85,7 +85,10 @@ object RustSupport {
         }, project.disposed)
     }
 
-    /** Creates the crate (off the UI thread is fine), then opens its source and selects its configuration. */
+    /**
+     * Creates the crate, then opens its source and selects its configuration. Works with files: call it
+     * off the UI thread.
+     */
     fun createAndOpen(workspace: RustWorkspace, task: JsonObject) {
         val project = workspace.project
         val created = try {
@@ -94,15 +97,16 @@ object RustSupport {
             Messenger.publishMessage("Could not create the task: ${e.message}", NotificationType.ERROR)
             return
         }
+        // the disk is looked at here, off the UI thread; the UI thread only opens what was found
+        workspace.virtualFile(workspace.root.resolve("Cargo.toml"))?.let { VfsUtil.markDirtyAndRefresh(true, false, false, it) }
+        workspace.virtualFile(workspace.taskDirectory(created.task))?.let { VfsUtil.markDirtyAndRefresh(true, true, true, it) }
+        val file = workspace.virtualFile(workspace.mainFile(created.task))
+        if (file == null) {
+            Messenger.publishMessage("Task ${created.task} was created but its source was not found",
+                NotificationType.ERROR)
+            return
+        }
         ApplicationManager.getApplication().invokeLater({
-            workspace.virtualFile(workspace.root.resolve("Cargo.toml"))?.let { VfsUtil.markDirtyAndRefresh(false, false, false, it) }
-            workspace.virtualFile(workspace.taskDirectory(created.task))?.let { VfsUtil.markDirtyAndRefresh(false, true, true, it) }
-            val file = workspace.virtualFile(workspace.mainFile(created.task))
-            if (file == null) {
-                Messenger.publishMessage("Task ${created.task} was created but its source was not found",
-                    NotificationType.ERROR)
-                return@invokeLater
-            }
             configuration(project, created.task, true)
             if (created.existed) {
                 FileEditorManager.getInstance(project).openFile(file, true)
@@ -164,7 +168,7 @@ object RustSupport {
             val workspace = RustWorkspace.of(project) ?: return
             val task = file?.let { workspace.taskOf(it) } ?: return
             ApplicationManager.getApplication().invokeLater({
-                if (!busy && workspace.hasTask(task)) {
+                if (!busy && workspace.isKnownTask(task)) {
                     busy = true
                     try {
                         configuration(project, task, true)
@@ -190,7 +194,7 @@ object RustSupport {
                 if (current != null && workspace.taskOf(current) == configuration.taskName) {
                     return@invokeLater
                 }
-                val file = workspace.virtualFile(workspace.mainFile(configuration.taskName)) ?: return@invokeLater
+                val file = workspace.knownFile(workspace.mainFile(configuration.taskName)) ?: return@invokeLater
                 busy = true
                 try {
                     FileEditorManager.getInstance(project).openFile(file, true)

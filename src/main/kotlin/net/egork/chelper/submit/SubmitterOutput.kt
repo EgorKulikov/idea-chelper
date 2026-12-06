@@ -48,6 +48,10 @@ class SubmitterOutput {
     /** @return true if what is shown about the submission changed */
     fun standardError(text: String): Boolean {
         errorPending.append(text)
+        if (errorPending.length > LINE_LIMIT && errorPending.indexOf("\n") == -1) {
+            // not a line anybody will read; keep the buffer from growing with it
+            errorPending.setLength(0)
+        }
         var changed = false
         while (true) {
             val end = errorPending.indexOf("\n")
@@ -60,7 +64,7 @@ class SubmitterOutput {
                 changed = event(current.substring(PREFIX.length)) || changed
             } else if (current.isNotBlank()) {
                 lastErrorLine = strip(current)
-                log.append(lastErrorLine).append('\n')
+                addToLog(lastErrorLine!!)
                 changed = true
             }
         }
@@ -107,7 +111,10 @@ class SubmitterOutput {
             val sequence = escape
             if (sequence != null) {
                 sequence.append(c)
-                if (sequence.length == 2 && c != '[') {
+                if (sequence.length > 64) {
+                    // not an escape sequence anybody sends
+                    escape = null
+                } else if (sequence.length == 2 && c != '[') {
                     escape = null
                 } else if (sequence.length > 2 && c in '@'..'~') {
                     escape = null
@@ -132,7 +139,9 @@ class SubmitterOutput {
                     if (line.isBlank()) {
                         lineColor = color
                     }
-                    line.append(c)
+                    if (line.length < LINE_LIMIT) {
+                        line.append(c)
+                    }
                 }
             }
         }
@@ -150,7 +159,7 @@ class SubmitterOutput {
         if (text.isBlank()) {
             return
         }
-        log.append(text).append('\n')
+        addToLog(text)
         val url = URL.find(text)
         if (url != null) {
             if (!sawEvents && Web.isWebAddress(url.groupValues[1])) {
@@ -175,6 +184,14 @@ class SubmitterOutput {
             if (guess != null) {
                 guessedVerdict = text.trim() to guess
             }
+        }
+    }
+
+    /** The log keeps its tail: the verdict and its breakdown are at the end. */
+    private fun addToLog(text: String) {
+        log.append(text).append('\n')
+        if (log.length > 2 * LOG_LIMIT) {
+            log.delete(0, log.length - LOG_LIMIT)
         }
     }
 
@@ -214,6 +231,8 @@ class SubmitterOutput {
 
     companion object {
         const val PREFIX = "##submitter "
+        private const val LOG_LIMIT = 8000
+        private const val LINE_LIMIT = 4000
         private const val GREEN = 1
         private const val RED = 2
         private const val DARK_YELLOW = 3

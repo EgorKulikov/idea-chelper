@@ -172,6 +172,19 @@ class DoubleTask {
     }
 }
 
+/** Answers wrongly and then keeps itself busy instead of finishing. */
+class StubbornTask {
+    fun solve(testNumber: Int, inp: Reader, out: Printer) {
+        out.line(inp.int() * 2 + 1)
+        out.flush()
+        while (true) {
+            Thread.sleep(20)
+        }
+    }
+
+    fun run(inp: Reader, out: Printer) = solve(1, inp, out)
+}
+
 class ShellInteractor : Interactor {
     override fun interact(input: String, expected: String?, runner: SolutionRunner): Verdict = runner.external(
         listOf("sh", "-c", "read n < \"\$1\"; echo \"\$n\"; read ans; if [ \"\$ans\" = \"\$((n * 2))\" ]; then " +
@@ -398,6 +411,16 @@ class TesterTest : TestCase() {
             assertTrue(lastMessage, lastMessage.contains("bad input"))
             assertFalse("the relay script is removed", bridgeLeft)
         }
+    }
+
+    fun testExternalInteractorDoesNotWaitForAStuckSolution() {
+        if (!unix) {
+            return
+        }
+        // the interactor has rejected the answer and exited; the solution never finishes on its own
+        val started = System.currentTimeMillis()
+        assertFalse(run(StubbornTask::class.java, TestType.SINGLE, ShellInteractor::class.java, Test("21\n", null)))
+        assertTrue("took ${System.currentTimeMillis() - started} ms", System.currentTimeMillis() - started < 15000)
     }
 
     fun testExternalTestingTool() {

@@ -165,7 +165,11 @@ object RustTasks {
      * If the task is there already, nothing changes.
      */
     @Throws(IOException::class)
-    fun create(workspace: RustWorkspace, source: JsonObject): Created {
+    fun create(workspace: RustWorkspace, source: JsonObject): Created = synchronized(workspace.tasksLock) {
+        createLocked(workspace, source)
+    }
+
+    private fun createLocked(workspace: RustWorkspace, source: JsonObject): Created {
         val task = normalize(source)
         val name = taskName(task.string("name"))
         val root = workspace.root
@@ -295,7 +299,11 @@ object RustTasks {
      * `algo_lib/tests`.
      */
     @Throws(IOException::class)
-    fun archive(workspace: RustWorkspace, name: String, mode: Archive) {
+    fun archive(workspace: RustWorkspace, name: String, mode: Archive) = synchronized(workspace.tasksLock) {
+        archiveLocked(workspace, name, mode)
+    }
+
+    private fun archiveLocked(workspace: RustWorkspace, name: String, mode: Archive) {
         val root = workspace.root
         val directory = workspace.taskDirectory(name)
         if (mode != Archive.DELETE) {

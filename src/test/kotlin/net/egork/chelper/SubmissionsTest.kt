@@ -82,6 +82,49 @@ class SubmissionsTest : BasePlatformTestCase() {
         assertEquals("Something else", unclear.status)
     }
 
+    fun testOutputInArbitraryPieces() {
+        // however the output is cut into pieces, escape sequences included, the result is the same
+        val stdout = "Submission url: https://judge/s/2\n$esc[38;5;11mTesting$esc[0m" +
+            "\b\b\b\b\b\b\b       \b\b\b\b\b\b\b$esc[38;5;9mWrong Answer on test 3$esc[0m\n$esc[38;5;10m  Group 1: ok$esc[0m\n"
+        for (cut in 1 until stdout.length) {
+            val output = SubmitterOutput()
+            output.standardOutput(stdout.substring(0, cut))
+            output.standardOutput(stdout.substring(cut))
+            output.finished(0)
+            assertEquals("cut at $cut", Outcome.REJECTED, output.outcome)
+            assertEquals("cut at $cut", "Wrong Answer on test 3", output.status)
+            assertEquals("cut at $cut", "https://judge/s/2", output.submissionUrl)
+        }
+        val byCharacter = SubmitterOutput()
+        stdout.forEach { byCharacter.standardOutput(it.toString()) }
+        byCharacter.finished(0)
+        assertEquals(Outcome.REJECTED, byCharacter.outcome)
+        assertEquals("Submission url: https://judge/s/2\nWrong Answer on test 3\n  Group 1: ok\n", byCharacter.log.toString())
+    }
+
+    fun testAddressesMustBeWebAddresses() {
+        val output = SubmitterOutput()
+        output.standardError("##submitter {\"event\":\"submitted\",\"url\":\"file:///etc/passwd\"}\n")
+        assertNull(output.submissionUrl)
+        output.standardOutput("Submission url: javascript:alert(1)\n")
+        assertNull(output.submissionUrl)
+        assertTrue(net.egork.chelper.submit.Web.isWebAddress("https://codeforces.com/contest/1/problem/A"))
+        assertFalse(net.egork.chelper.submit.Web.isWebAddress("file:///x#http://codeforces.com"))
+        assertFalse(net.egork.chelper.submit.Web.isWebAddress("-flag"))
+        assertFalse(net.egork.chelper.submit.Web.isWebAddress(null))
+    }
+
+    fun testLongOutputIsBounded() {
+        val output = SubmitterOutput()
+        repeat(5000) { output.standardOutput("line number $it of a very chatty submitter\n") }
+        output.standardOutput("x".repeat(100000))
+        output.standardError("y".repeat(100000))
+        output.standardOutput("\nAccepted\n")
+        output.finished(0)
+        assertTrue("log of ${output.log.length} characters", output.log.length <= 30000)
+        assertTrue(output.log.endsWith("Accepted\n"))
+    }
+
     fun testFailure() {
         val output = SubmitterOutput()
         output.standardOutput("Logging in\n")
@@ -125,6 +168,38 @@ class SubmissionsTest : BasePlatformTestCase() {
         assertEquals(submissions.submissions.map { it.task to it.outcome }, loaded.submissions.map { it.task to it.outcome })
         assertFalse(loaded.sound)
 
+        // a submission that was being judged when the IDE closed is not followed any more
+        val interrupted = Submissions.Saved()
+        interrupted.submissions.add(net.egork.chelper.submit.Submission().also {
+            it.task = "D. Fourth"
+            it.outcome = Outcome.PENDING.name
+            it.status = "Running on test 5"
+        })
+        val copy = submissions.state
+        submissions.loadState(interrupted)
+        assertEquals(Outcome.UNKNOWN, submissions.submissions.single().outcome())
+        assertEquals("Not followed to the end: Running on test 5", submissions.submissions.single().status)
+        // what is handed out for saving is a copy
+        assertNotSame(submissions.submissions.single(), submissions.state.submissions.single())
+        submissions.loadState(copy)
+
+        if (File("/bin/sh").exists()) {
+            // stopping a submission takes it away without a verdict; the history has a limit
+            submissions.submit("E. Slow", "", GeneralCommandLine("sh", "-c", "sleep 30; echo Accepted"))
+            val slow = submissions.submissions[0]
+            assertEquals(Outcome.PENDING, slow.outcome())
+            submissions.remove(slow)
+            assertFalse(submissions.submissions.contains(slow))
+            Thread.sleep(300)
+            assertEquals("a stopped submission stays as it was", Outcome.PENDING, slow.outcome())
+            repeat(205) { submissions.submit("F$it", "", GeneralCommandLine("sh", "-c", "exit 0")) }
+            assertEquals(200, submissions.submissions.size)
+            assertEquals("F204", submissions.submissions[0].task)
+            val end = System.currentTimeMillis() + 30000
+            while (submissions.submissions.any { !it.outcome().isFinal } && System.currentTimeMillis() < end) {
+                Thread.sleep(20)
+            }
+        }
         submissions.clearFinished()
         assertTrue(submissions.submissions.isEmpty())
     }

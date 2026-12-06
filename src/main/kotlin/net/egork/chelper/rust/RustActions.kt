@@ -14,6 +14,7 @@ import com.intellij.openapi.ui.ComboBox
 import com.intellij.openapi.ui.DialogWrapper
 import com.intellij.openapi.ui.Messages
 import com.intellij.openapi.ui.ValidationInfo
+import com.intellij.openapi.util.text.StringUtil
 import com.intellij.openapi.vfs.VfsUtil
 import com.intellij.ui.components.JBCheckBox
 import com.intellij.ui.components.JBTextField
@@ -39,11 +40,11 @@ object RustActions {
     fun currentTask(workspace: RustWorkspace): String? {
         val project = workspace.project
         val selected = RunManager.getInstance(project).selectedConfiguration?.configuration
-        if (selected is RustTaskConfiguration && workspace.hasTask(selected.taskName)) {
+        if (selected is RustTaskConfiguration && workspace.isKnownTask(selected.taskName)) {
             return selected.taskName
         }
         val file = FileEditorManager.getInstance(project).selectedFiles.firstOrNull() ?: return null
-        return workspace.taskOf(file)?.takeIf { workspace.hasTask(it) }
+        return workspace.taskOf(file)?.takeIf { workspace.isKnownTask(it) }
     }
 
     private fun requireTask(workspace: RustWorkspace): String? {
@@ -66,51 +67,83 @@ object RustActions {
     }
 
     /**
-     * Builds the task, which makes its build script write the submission to main/src/main.rs, and then
-     * continues on the UI thread.
+     * Builds the task, which makes its build script write the submission to main/src/main.rs, and hands
+     * that submission on. Every task writes to the same file, so building and reading it happen under one
+     * lock, and what is handed on is the text itself: a later build cannot change what gets submitted.
+     * The continuation runs on a background thread.
      */
-    private fun build(workspace: RustWorkspace, task: String, then: () -> Unit) {
+    private fun build(workspace: RustWorkspace, task: String, then: (source: String) -> Unit) {
         val project = workspace.project
         FileDocumentManager.getInstance().saveAllDocuments()
         ProgressManager.getInstance().run(object : Task.Backgroundable(project, "Building $task", true) {
             override fun run(indicator: ProgressIndicator) {
-                val output = try {
-                    CapturingProcessHandler(workspace.commandLine(listOf("cargo", "build", "--package", task)))
-                        .runProcessWithProgressIndicator(indicator)
-                } catch (e: Exception) {
-                    Messenger.publishMessage("Could not run cargo: ${e.message}", NotificationType.ERROR)
+                val source = synchronized(workspace.buildLock) {
+                    val output = try {
+                        CapturingProcessHandler(workspace.commandLine(listOf("cargo", "build", "--package", task)))
+                            .runProcessWithProgressIndicator(indicator)
+                    } catch (e: Exception) {
+                        Messenger.publishMessage("Could not run cargo: ${e.message}", NotificationType.ERROR)
+                        return
+                    }
+                    if (output.isCancelled) {
+                        return
+                    }
+                    if (output.exitCode != 0) {
+                        val tail = StringUtil.escapeXmlEntities(output.stderr.trim().lines().takeLast(15).joinToString("\n"))
+                        Messenger.publishMessage("Building $task failed:<br>" + tail.replace("\n", "<br>"),
+                            NotificationType.ERROR)
+                        return
+                    }
+                    RustWorkspace.readOrNull(workspace.submissionFile)
+                }
+                workspace.virtualFile(workspace.root.resolve("main"))?.let { VfsUtil.markDirtyAndRefresh(true, true, true, it) }
+                if (source == null) {
+                    Messenger.publishMessage("main/src/main.rs was not generated", NotificationType.ERROR)
                     return
                 }
-                if (output.isCancelled) {
-                    return
-                }
-                if (output.exitCode != 0) {
-                    val tail = output.stderr.trim().lines().takeLast(15).joinToString("<br>")
-                    Messenger.publishMessage("Building $task failed:<br>$tail", NotificationType.ERROR)
-                    return
-                }
-                workspace.virtualFile(workspace.root.resolve("main"))?.let { VfsUtil.markDirtyAndRefresh(false, true, true, it) }
-                ApplicationManager.getApplication().invokeLater(then, project.disposed)
+                then(source)
             }
         })
     }
 
-    private fun copyToClipboard(workspace: RustWorkspace): Boolean {
-        val content = RustWorkspace.readOrNull(workspace.submissionFile) ?: return false
-        val selection = StringSelection(content)
-        Toolkit.getDefaultToolkit().systemClipboard.setContents(selection, selection)
-        return true
-    }
-
     fun copySource(workspace: RustWorkspace) {
         val task = requireTask(workspace) ?: return
-        build(workspace, task) {
-            if (copyToClipboard(workspace)) {
+        build(workspace, task) { source ->
+            ApplicationManager.getApplication().invokeLater {
+                val selection = StringSelection(source)
+                Toolkit.getDefaultToolkit().systemClipboard.setContents(selection, selection)
                 Messenger.publishMessage("Submission of $task copied to the clipboard", NotificationType.INFORMATION)
-            } else {
-                Messenger.publishMessage("main/src/main.rs was not generated", NotificationType.ERROR)
             }
         }
+    }
+
+    /**
+     * Puts the submission into a file of its own, target/chelper/<time>/main.rs, and returns its path
+     * relative to the workspace. Files of earlier days are removed.
+     */
+    private fun submissionCopy(workspace: RustWorkspace, source: String): String {
+        val holder = workspace.root.resolve("target").resolve("chelper")
+        Files.createDirectories(holder)
+        val now = System.currentTimeMillis()
+        Files.newDirectoryStream(holder).use { old ->
+            for (directory in old) {
+                val time = directory.fileName.toString().toLongOrNull() ?: continue
+                if (now - time > 24 * 60 * 60 * 1000L) {
+                    try {
+                        Files.deleteIfExists(directory.resolve("main.rs"))
+                        Files.deleteIfExists(directory)
+                    } catch (ignored: Exception) {
+                    }
+                }
+            }
+        }
+        var time = now
+        while (Files.exists(holder.resolve(time.toString()))) {
+            time++
+        }
+        val directory = Files.createDirectory(holder.resolve(time.toString()))
+        Files.writeString(directory.resolve("main.rs"), source)
+        return "target/chelper/$time/main.rs"
     }
 
     /** "https://contest.yandex.com/..." gives "yandex". */
@@ -140,15 +173,24 @@ object RustActions {
                 RustTasks.save(workspace, task, description)
             }
         }
-        build(workspace, task) {
+        build(workspace, task) { source ->
             if (site(url) !in SUBMITTER_SITES) {
-                copyToClipboard(workspace)
-                Messenger.publishMessage("The submitter tool does not support this site; the submission of $task " +
-                    "was copied to the clipboard", NotificationType.WARNING)
+                ApplicationManager.getApplication().invokeLater {
+                    val selection = StringSelection(source)
+                    Toolkit.getDefaultToolkit().systemClipboard.setContents(selection, selection)
+                    Messenger.publishMessage("The submitter tool does not support this site; the submission of " +
+                        "$task was copied to the clipboard", NotificationType.WARNING)
+                }
+                return@build
+            }
+            val file = try {
+                submissionCopy(workspace, source)
+            } catch (e: Exception) {
+                Messenger.publishMessage("Could not write the submission file: ${e.message}", NotificationType.ERROR)
                 return@build
             }
             Submissions.of(project).submit(name.ifEmpty { task }, url, workspace.commandLine(
-                listOf("submitter", url, "rust", "main/src/main.rs"), mapOf("SUBMITTER_EVENTS" to "1")))
+                listOf("submitter", url, "rust", file), mapOf("SUBMITTER_EVENTS" to "1")))
         }
     }
 
@@ -180,13 +222,22 @@ object RustActions {
                 editors.closeFile(file)
             }
         }
-        try {
-            RustTasks.archive(workspace, task, mode)
-        } catch (e: Exception) {
-            Messenger.publishMessage("Could not archive $task: ${e.message}", NotificationType.ERROR)
+        // moving and deleting files is not for the UI thread; the run configurations go only if it worked
+        ApplicationManager.getApplication().executeOnPooledThread {
+            val done = try {
+                RustTasks.archive(workspace, task, mode)
+                true
+            } catch (e: Exception) {
+                Messenger.publishMessage("Could not archive $task: ${e.message}", NotificationType.ERROR)
+                false
+            }
+            workspace.virtualFile(workspace.root)?.let { VfsUtil.markDirtyAndRefresh(true, true, true, it) }
+            if (done) {
+                ApplicationManager.getApplication().invokeLater({
+                    RustSupport.removeConfigurations(project, task)
+                }, project.disposed)
+            }
         }
-        RustSupport.removeConfigurations(project, task)
-        workspace.virtualFile(workspace.root)?.let { VfsUtil.markDirtyAndRefresh(true, true, true, it) }
     }
 
     private class NewTaskDialog(project: Project) : DialogWrapper(project) {

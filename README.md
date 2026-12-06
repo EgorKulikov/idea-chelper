@@ -61,7 +61,9 @@ src/main/kotlin/tasks/
       1.out                       what the solution printed on the last run
 ```
 
-The directory is named after the task. Tests can be edited as files or with *Edit Tests*. Tasks created by
+The directory is named after the task. Tests can be edited as files or with *Edit Tests*; the files are what
+counts, and a test file deleted by hand makes the later ones move up. A task sent from the browser again, or
+created again under the same name, opens the existing one and changes nothing. Tasks created by
 versions before this layout (one json file per task, tests inside) keep working as they are.
 
 ```kotlin
@@ -212,15 +214,23 @@ To debug a solution use the IDE's own run configuration for the crate's `main.rs
 
 ## Tests
 
-`./gradlew test` starts a headless IDE. `RustTaskTest` creates and archives Rust tasks in a small workspace
-under `src/test/testData/rust`; pass `-PchelperTestRustWorkspace=/path/to/workspace` to take the templates
-from a real one. `KotlinInlinerTest` inlines the sample tasks from
-`src/test/testData/tasks` against a real Kotlin library and writes the results to `build/inlined`; the library
-is taken from `../kotlin/src/main/kotlin` or from the `chelperTestLibrary` Gradle property:
+`./gradlew test` starts a headless IDE.
 
-```
-./gradlew test -PchelperTestLibrary=/path/to/library/src/main/kotlin
-```
+- `KotlinInlinerTest` inlines the sample tasks from `src/test/testData/tasks` against a real Kotlin library,
+  then compiles every generated `Main.kt` with the IDE's Kotlin compiler, runs it on the task's `.in` file and
+  compares with its `.ans`. The results are also written to `build/inlined`. The library is taken from
+  `../kotlin/src/main/kotlin` or from the `chelperTestLibrary` Gradle property:
+
+  ```
+  ./gradlew test -PchelperTestLibrary=/path/to/library/src/main/kotlin
+  ```
+- `PluginTest` does the same for a Java task, feeds what the tester really prints into the test runner
+  window, and parses a Competitive Companion payload.
+- `runtime/TesterTest` runs the tester itself: `run`, interactors, stress testing, selected tests, what it
+  reports to the IDE.
+- `RustTaskTest` creates and archives Rust tasks in a small workspace under `src/test/testData/rust`; pass
+  `-PchelperTestRustWorkspace=/path/to/workspace` to take the templates from a real one.
+- `TaskLayoutTest` and `SubmissionsTest` cover the files of a task and the submissions window.
 
 ## Layout
 

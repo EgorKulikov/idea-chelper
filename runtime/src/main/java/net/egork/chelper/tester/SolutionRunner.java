@@ -52,6 +52,8 @@ public final class SolutionRunner {
         }
     }
 
+    /** How long the copying threads get to finish once the external program has exited, ms. */
+    private static final long PUMP_TIMEOUT = 2000;
     private static final String BRIDGE_FILE = ".tester_bridge.py";
     private static final String BRIDGE = "import os, socket, sys, threading\n" +
             "s = socket.create_connection((\"127.0.0.1\", int(sys.argv[1])))\n" +
@@ -256,14 +258,23 @@ public final class SolutionRunner {
             return new Verdict(Verdict.VerdictType.RTE, "external interactor: cannot start " + command.get(0)
                     + ": " + e.getMessage());
         }
-        Interaction interaction = run();
-        Collector errors = new Collector(process.getErrorStream());
-        Thread toInteractor = pump(interaction.fromSolution, process.getOutputStream());
-        copy(process.getInputStream(), interaction.toSolution);
-        interaction.toSolution.close();
-        toInteractor.join();
-        int status = process.waitFor();
-        return verdict("interactor", status, "", errors.text());
+        try {
+            Interaction interaction = run();
+            Collector errors = new Collector(process.getErrorStream());
+            Thread toInteractor = pump(interaction.fromSolution, process.getOutputStream());
+            // when the interactor stops talking the solution gets the end of input
+            Thread toSolution = pump(process.getInputStream(), interaction.toSolution);
+            // The interactor decides: its exit is the verdict, whatever the solution is still doing.
+            int status = process.waitFor();
+            toSolution.join(PUMP_TIMEOUT);
+            interaction.toSolution.close();
+            toInteractor.join(PUMP_TIMEOUT);
+            return verdict("interactor", status, "", errors.text());
+        } finally {
+            if (process.isAlive()) {
+                process.destroyForcibly();
+            }
+        }
     }
 
     /**
@@ -313,6 +324,10 @@ public final class SolutionRunner {
             server.setSoTimeout(20);
             Socket socket = null;
             while (socket == null) {
+                if (Thread.interrupted()) {
+                    process.destroyForcibly();
+                    throw new InterruptedException();
+                }
                 try {
                     socket = server.accept();
                 } catch (SocketTimeoutException e) {
@@ -324,34 +339,25 @@ public final class SolutionRunner {
                     }
                 }
             }
-            Interaction interaction = run();
-            final Socket connection = socket;
-            final InputStream fromSolution = interaction.fromSolution;
-            Thread toTool = new Thread(new Runnable() {
-                @Override
-                public void run() {
-                    try {
-                        copy(fromSolution, connection.getOutputStream());
-                    } catch (IOException ignored) {
-                    }
-                    try {
-                        // the relay exits on the end of input, which lets a tool waiting for it finish
-                        connection.shutdownOutput();
-                    } catch (IOException ignored) {
-                    }
-                }
-            }, "Solution to testing tool");
-            toTool.setDaemon(true);
-            toTool.start();
             try {
-                copy(socket.getInputStream(), interaction.toSolution);
-            } catch (IOException ignored) {
+                Interaction interaction = run();
+                Thread toTool = pump(interaction.fromSolution, new SocketOutput(socket));
+                Thread toSolution = pump(socket.getInputStream(), interaction.toSolution);
+                // The tool decides: it exits once its "solution", the relay, is done or it has seen enough.
+                int status = process.waitFor();
+                toSolution.join(PUMP_TIMEOUT);
+                interaction.toSolution.close();
+                toTool.join(PUMP_TIMEOUT);
+                return verdict("testing tool", status, toolOutput.text(), toolErrors.text());
+            } finally {
+                try {
+                    socket.close();
+                } catch (IOException ignored) {
+                }
+                if (process.isAlive()) {
+                    process.destroyForcibly();
+                }
             }
-            interaction.toSolution.close();
-            toTool.join();
-            socket.close();
-            int status = process.waitFor();
-            return verdict("testing tool", status, toolOutput.text(), toolErrors.text());
         } finally {
             bridge.delete();
         }
@@ -480,6 +486,38 @@ public final class SolutionRunner {
         thread.setDaemon(true);
         thread.start();
         return thread;
+    }
+
+    /** The sending half of a socket: closing it ends the output but leaves the socket open for reading. */
+    private static final class SocketOutput extends OutputStream {
+        private final Socket socket;
+        private final OutputStream stream;
+
+        SocketOutput(Socket socket) throws IOException {
+            this.socket = socket;
+            this.stream = socket.getOutputStream();
+        }
+
+        @Override
+        public void write(int b) throws IOException {
+            stream.write(b);
+        }
+
+        @Override
+        public void write(byte[] buffer, int from, int length) throws IOException {
+            stream.write(buffer, from, length);
+        }
+
+        @Override
+        public void flush() throws IOException {
+            stream.flush();
+        }
+
+        @Override
+        public void close() throws IOException {
+            // the relay exits on the end of input, which lets a tool waiting for it finish
+            socket.shutdownOutput();
+        }
     }
 
     private static final class Collector {

@@ -5,6 +5,7 @@ import com.intellij.execution.process.OSProcessHandler
 import com.intellij.execution.process.ProcessEvent
 import com.intellij.execution.process.ProcessListener
 import com.intellij.execution.process.ProcessOutputTypes
+import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.components.PersistentStateComponent
 import com.intellij.openapi.components.Service
@@ -16,6 +17,7 @@ import com.intellij.openapi.util.Key
 import com.intellij.openapi.wm.ToolWindowManager
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.sound.sampled.AudioFormat
 import javax.sound.sampled.AudioSystem
 import javax.sound.sampled.LineEvent
@@ -46,30 +48,52 @@ class Submission {
  */
 @Service(Service.Level.PROJECT)
 @State(name = "CHelperSubmissions", storages = [Storage(StoragePathMacros.WORKSPACE_FILE)])
-class Submissions(private val project: Project) : PersistentStateComponent<Submissions.Saved> {
+class Submissions(private val project: Project) : PersistentStateComponent<Submissions.Saved>, Disposable {
     class Saved {
         var sound: Boolean = true
         var submissions: MutableList<Submission> = ArrayList()
     }
 
+    /** A submitter that is still running. */
+    private class Running(val handler: OSProcessHandler) {
+        val output = SubmitterOutput()
+
+        /** Claimed by whoever announces the verdict, so that it is announced once. */
+        val announced = AtomicBoolean()
+    }
+
+    /** Guards the history and the fields of the submissions in it. */
+    private val lock = Any()
     private var saved = Saved()
     private val listeners = CopyOnWriteArrayList<() -> Unit>()
-    private val running = ConcurrentHashMap<Submission, OSProcessHandler>()
+    private val running = ConcurrentHashMap<Submission, Running>()
+
+    @Volatile
+    private var disposed = false
 
     var sound: Boolean
-        get() = saved.sound
-        set(value) {
-            saved.sound = value
-        }
+        get() = synchronized(lock) { saved.sound }
+        set(value) = synchronized(lock) { saved.sound = value }
 
     /** Newest first. */
     val submissions: List<Submission>
-        get() = synchronized(saved) { ArrayList(saved.submissions) }
+        get() = synchronized(lock) { ArrayList(saved.submissions) }
 
-    override fun getState(): Saved = synchronized(saved) {
+    /** A copy: what is saved must not change under the hands of whoever writes it out. */
+    override fun getState(): Saved = synchronized(lock) {
         val copy = Saved()
         copy.sound = saved.sound
-        copy.submissions = ArrayList(saved.submissions)
+        for (submission in saved.submissions) {
+            val entry = Submission()
+            entry.task = submission.task
+            entry.problemUrl = submission.problemUrl
+            entry.time = submission.time
+            entry.outcome = submission.outcome
+            entry.status = submission.status
+            entry.submissionUrl = submission.submissionUrl
+            entry.log = submission.log
+            copy.submissions.add(entry)
+        }
         copy
     }
 
@@ -81,7 +105,19 @@ class Submissions(private val project: Project) : PersistentStateComponent<Submi
                 submission.status = "Not followed to the end: " + submission.status
             }
         }
-        saved = state
+        synchronized(lock) {
+            saved = state
+        }
+    }
+
+    /** The project is closing: the submitters still running go with it. */
+    override fun dispose() {
+        disposed = true
+        for (entry in running.values) {
+            entry.handler.destroyProcess()
+        }
+        running.clear()
+        listeners.clear()
     }
 
     fun addListener(listener: () -> Unit) {
@@ -99,15 +135,16 @@ class Submissions(private val project: Project) : PersistentStateComponent<Submi
     }
 
     fun clearFinished() {
-        synchronized(saved) {
+        synchronized(lock) {
             saved.submissions.removeIf { it.outcome().isFinal }
         }
         changed()
     }
 
+    /** Takes the submission out of the history; if it is still being followed, that stops, silently. */
     fun remove(submission: Submission) {
-        running.remove(submission)?.destroyProcess()
-        synchronized(saved) {
+        running.remove(submission)?.handler?.destroyProcess()
+        synchronized(lock) {
             saved.submissions.remove(submission)
         }
         changed()
@@ -123,58 +160,46 @@ class Submissions(private val project: Project) : PersistentStateComponent<Submi
         submission.problemUrl = problemUrl
         submission.time = System.currentTimeMillis()
         submission.status = "Submitting"
-        synchronized(saved) {
+        val dropped = ArrayList<Submission>()
+        synchronized(lock) {
             saved.submissions.add(0, submission)
             while (saved.submissions.size > LIMIT) {
-                saved.submissions.removeAt(saved.submissions.size - 1)
+                dropped.add(saved.submissions.removeAt(saved.submissions.size - 1))
             }
         }
-        val output = SubmitterOutput()
-        fun publish() {
-            submission.status = output.status
-            submission.submissionUrl = output.submissionUrl
-            submission.log = output.log.toString().takeLast(LOG_LIMIT)
-            submission.outcome = output.outcome.name
-            changed()
+        for (old in dropped) {
+            running.remove(old)?.handler?.destroyProcess()
         }
         try {
-            val handler = OSProcessHandler(commandLine)
-            running[submission] = handler
-            handler.addProcessListener(object : ProcessListener {
+            val entry = Running(OSProcessHandler(commandLine))
+            running[submission] = entry
+            entry.handler.addProcessListener(object : ProcessListener {
                 override fun onTextAvailable(event: ProcessEvent, outputType: Key<*>) {
-                    val changed = synchronized(output) {
+                    follow(submission, entry) { output ->
                         when (outputType) {
                             ProcessOutputTypes.STDERR -> output.standardError(event.text)
                             ProcessOutputTypes.STDOUT -> output.standardOutput(event.text)
                             else -> false
                         }
                     }
-                    if (changed) {
-                        val judged = synchronized(output) { output.outcome.isFinal }
-                        val wasJudged = submission.outcome().isFinal
-                        publish()
-                        if (judged && !wasJudged) {
-                            judged(submission)
-                        }
-                    }
                 }
 
                 override fun processTerminated(event: ProcessEvent) {
-                    val wasJudged = submission.outcome().isFinal
-                    synchronized(output) { output.finished(event.exitCode) }
-                    running.remove(submission)
-                    publish()
-                    if (!wasJudged) {
-                        judged(submission)
+                    follow(submission, entry) { output ->
+                        output.finished(event.exitCode)
+                        true
                     }
+                    running.remove(submission, entry)
                 }
             })
-            handler.startNotify()
+            entry.handler.startNotify()
         } catch (e: Exception) {
-            output.failed("Could not start submitter: ${e.message}. Install it from " +
-                "https://github.com/EgorKulikov/submitter")
-            publish()
-            judged(submission)
+            synchronized(lock) {
+                submission.outcome = Outcome.FAILED.name
+                submission.status = "Could not start submitter: ${e.message}. Install it from " +
+                    "https://github.com/EgorKulikov/submitter"
+            }
+            judged(Outcome.FAILED)
         }
         changed()
         ApplicationManager.getApplication().invokeLater({
@@ -182,16 +207,43 @@ class Submissions(private val project: Project) : PersistentStateComponent<Submi
         }, project.disposed)
     }
 
-    private fun judged(submission: Submission) {
+    /**
+     * Applies a piece of news from the submitter. Standard output and standard error arrive on different
+     * threads: reading the news, copying it to the submission and deciding who announces the verdict
+     * happen under one lock; listeners and the sound come after it.
+     */
+    private fun follow(submission: Submission, entry: Running, news: (SubmitterOutput) -> Boolean) {
+        var announce: Outcome? = null
+        synchronized(lock) {
+            // stopped by the user, or the project is gone: nothing to show and nothing to announce
+            if (disposed || running[submission] !== entry) {
+                return
+            }
+            val output = entry.output
+            if (!news(output)) {
+                return
+            }
+            submission.status = output.status
+            submission.submissionUrl = output.submissionUrl
+            submission.log = output.log.toString()
+            submission.outcome = output.outcome.name
+            if (output.outcome.isFinal && entry.announced.compareAndSet(false, true)) {
+                announce = output.outcome
+            }
+        }
+        changed()
+        announce?.let { judged(it) }
+    }
+
+    private fun judged(outcome: Outcome) {
         if (sound) {
-            play(submission.outcome())
+            play(outcome)
         }
     }
 
     companion object {
         const val TOOL_WINDOW = "Submissions"
         private const val LIMIT = 200
-        private const val LOG_LIMIT = 8000
 
         fun of(project: Project): Submissions = project.getService(Submissions::class.java)
 

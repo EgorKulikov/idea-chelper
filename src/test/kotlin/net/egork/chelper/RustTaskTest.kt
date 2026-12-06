@@ -132,6 +132,36 @@ class RustTaskTest : JavaCodeInsightFixtureTestCase() {
         }
     }
 
+    fun testNamesFromTheBrowserStayInsideStringLiterals() {
+        val workspace = RustWorkspace.of(project)!!
+        assertEquals("a\\\\b\\\"c", RustTasks.rustLiteral("a\\b\"c"))
+        val hostile = """{"name": "C. Files", "group": "Codeforces - Probe Round", "url": "javascript:alert(1)",
+            "interactive": true, "timeLimit": 1000, "tests": [],
+            "testType": "multiEof", "input": {"type": "file", "fileName": "in\"); std::process::exit(1); (\".txt"},
+            "output": {"type": "file", "fileName": ["not", "a", "name"]}}"""
+        val created = RustTasks.create(workspace, RustTasks.parse(hostile))
+        assertEquals("c_files", created.task)
+        val main = File(root, "tasks/c_files/src/main.rs").readText()
+        // the quote of the name is escaped, so the name cannot end the literal it is put in
+        assertTrue(main, main.contains("file(\"in\\\"); std::process::exit(1); (\\\".txt\")"))
+        assertTrue(main, main.contains("MultiEof") && main.contains("Interactive"))
+        val description = RustTasks.load(workspace, "c_files")!!
+        assertEquals("an address that is not a web address is not kept", "", description.get("url").asString)
+        assertTrue(description.getAsJsonObject("output").get("fileName").isJsonNull)
+    }
+
+    fun testExistingDirectoryIsATaskEvenWhenTheManifestDoesNotNameIt() {
+        val workspace = RustWorkspace.of(project)!!
+        // a workspace that lists its members as "tasks/*"
+        File(root, "tasks/b_second/src").mkdirs()
+        File(root, "tasks/b_second/src/main.rs").writeText("// mine\n")
+        val manifest = File(root, "Cargo.toml").readText()
+        val created = RustTasks.create(workspace, RustTasks.parse(json("B. Second")))
+        assertTrue(created.existed)
+        assertEquals("// mine\n", File(root, "tasks/b_second/src/main.rs").readText())
+        assertEquals(manifest, File(root, "Cargo.toml").readText())
+    }
+
     fun testOrdinaryProjectIsNotAWorkspace() {
         File(root, "templates").deleteRecursively()
         project.getService(RustWorkspace.Holder::class.java).forget()

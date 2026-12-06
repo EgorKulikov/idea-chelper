@@ -179,7 +179,9 @@ public class TaskConfiguration extends ModuleBasedConfiguration<JavaRunConfigura
                     @Override
                     public void processTerminated(@NotNull ProcessEvent event) {
                         // the tester saves outputs and, when stress testing, may add a test
-                        ApplicationManager.getApplication().invokeLater(stress ? self::reloadFromFile : self::refreshFiles);
+                        // reading the task and refreshing its files is file work: not for the UI thread
+                        ApplicationManager.getApplication().executeOnPooledThread(
+                                stress ? self::reloadFromFile : self::refreshFiles);
                     }
                 });
                 TaskTestConsoleProperties properties = new TaskTestConsoleProperties(self, executor);

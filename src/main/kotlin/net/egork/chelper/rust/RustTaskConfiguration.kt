@@ -165,7 +165,8 @@ class RustTaskConfiguration(project: Project, factory: ConfigurationFactory, nam
                 val test = path.substringAfterLast('/')
                 val task = path.substringBeforeLast('/').removePrefix("./")
                 val workspace = RustWorkspace.of(project) ?: return emptyList()
-                val file = workspace.virtualFile(
+                // called under a read action: only what the IDE knows already, no re-reading of the disk
+                val file = workspace.knownFile(
                     workspace.taskDirectory(task).resolve("tests").resolve(test + workspace.inputExtension))
                     ?: return emptyList()
                 val psiFile = PsiManager.getInstance(project).findFile(file) ?: return emptyList()

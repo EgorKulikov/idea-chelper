@@ -62,7 +62,9 @@ src/main/kotlin/tasks/
 ```
 
 The directory is named after the task. Tests can be edited as files or with *Edit Tests*; the files are what
-counts, and a test file deleted by hand makes the later ones move up. A task sent from the browser again, or
+counts. A test is an input file `<name>.in` with, if its answer is known, `<name>.ans`; the name can be
+anything, and nothing is ever renamed. Tests from the browser and from *Edit Tests* are numbered, the ones
+kept by stress testing are `_1`, `_2`, ...; numbered tests run first, then the rest. A task sent from the browser again, or
 created again under the same name, opens the existing one and changes nothing; "the same" means the same
 address, or the same name and contest when there is no address. A different task whose folder name is taken
 gets a number added to its folder (`a_sum_2`). Tasks created by
@@ -121,7 +123,7 @@ Tests come from three places:
   are run every time;
 - a test generator, used by *Stress Test*: a class implementing `TestGenerator`, whose `generate(iteration)`
   returns one test per call. The solution runs on these tests one after another until the verdict is not OK;
-  that test is then added to the tests stored with the task. A normal run does not use the generator. The first press of *Stress Test* creates the
+  that test is then kept with the tests of the task as `_1`, `_2`, .... A normal run does not use the generator. The first press of *Stress Test* creates the
   generator from `TestGeneratorClass.template` / `TestGeneratorClassKotlin.template`; press it again to run.
   A generated test may have no expected output, in which case only crashes and the checker's verdict count;
   to compare with a slow solution, compute the expected output in the generator. Stop the run with the
@@ -235,8 +237,21 @@ it is: the `build.rs` of a task crate writes the submission to `main/src/main.rs
   answers, *Rerun Failed Tests*, and *Run* on a single test in the tree or on a `tests/N.in` file. Generated
   test sets enabled in `tester.rs` (stress, max test) run after the samples; a quiet set such as the stress
   test is one node. The selected configuration follows the task whose file is open, and the other way round.
-  This needs a `tester` crate that reports to the IDE when `CHELPER_TEAMCITY` is set and honours
-  `CHELPER_TESTS`, as the one in [rust_algo](https://github.com/EgorKulikov/rust_algo) does.
+  This needs a `tester` crate that reports to the IDE when `CHELPER_TEAMCITY` is set, honours
+  `CHELPER_TESTS`, `CHELPER_SKIP_TESTS` and `CHELPER_STRESS`, and has `tester::stress_requested()`, as the
+  one in [rust_algo](https://github.com/EgorKulikov/rust_algo) does.
+- **Edit Tests** shows the tests of the task (the `tests/<name>.in` and `.ans` files) in a dialog: change,
+  add, remove, switch off. A test switched off is listed in `task.json` and skipped by runs from the IDE.
+- **Edit Task** changes the name, contest, problem page and time limit, the test type (the `TEST_TYPE`
+  constant in `main.rs`, the two "run twice" kinds included), whether the task is interactive (`TASK_TYPE`),
+  and which checker or interactor `tester.rs` uses, by switching between the alternatives the template lists
+  there (`default_checker` / `check`, `std_interactor` / `interact` / `run_twice`).
+- **Stress Test** runs the stress set of the task, the `StressTest` struct in `tester.rs`, until a generated
+  test fails, and keeps that test as `_1`, `_2`, .... The first press on a task whose stress set is still the
+  empty one of the template opens it to be written. A normal run does not stress. `run_tests` in `tester.rs`
+  has to hand over to the stress set when asked (`if tester::stress_requested() { return
+  tester.test_generated("Stress test", false, StressTest); }`); a task from an older template gets that line
+  added.
 - **Copy Source** builds the task and copies `main/src/main.rs`.
 - **Submit Solution** builds the task and runs `submitter <url> rust main/src/main.rs`, showing the
   submission in the *Submissions* tool window (see [Submitting](#submitting)); for sites the submitter does

@@ -141,7 +141,7 @@ public class EditTestsDialog extends JDialog {
                 int size = EditTestsDialog.this.tests.size();
                 for (int i = currentTest; i < size; i++) {
                     Test test = EditTestsDialog.this.tests.get(i);
-                    test = new Test(test.input, test.output, i, test.active);
+                    test = test.setIndex(i);
                     EditTestsDialog.this.tests.set(i, test);
                     checkBoxesPanel.add(createCheckBox(test));
                 }
@@ -257,8 +257,9 @@ public class EditTestsDialog extends JDialog {
         if (currentTest == -1) {
             return;
         }
-        tests.set(currentTest, new Test(input.getText(), knowAnswer.isSelected() ? output.getText() : null, currentTest,
-                checkBoxes.get(currentTest).isSelected()));
+        // the test keeps its name, which is the name of its files
+        tests.set(currentTest, tests.get(currentTest).setIndex(currentTest).setActive(checkBoxes.get(currentTest).isSelected())
+                .setContent(input.getText(), knowAnswer.isSelected() ? output.getText() : null));
         outputPanel.setVisible(knowAnswer.isSelected());
 //        output.invalidate();
 //        output.repaint();

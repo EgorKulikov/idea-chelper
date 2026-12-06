@@ -164,7 +164,7 @@ public class NewTester {
                 verdicts.add(Verdict.SKIPPED);
                 continue;
             }
-            String testName = "Test #" + (test.index + 1);
+            String testName = "Test #" + test.displayName();
             if (!test.active) {
                 verdicts.add(Verdict.SKIPPED);
                 serviceMessage("testIgnored", "name", testName, "message", "Test is switched off");
@@ -182,9 +182,9 @@ public class NewTester {
             }
             long duration = System.currentTimeMillis() - start;
             System.out.flush();
-            if (lastOutput != null && test.index < task.tests.length && TaskFiles.hasOwnDirectory(new File(taskFileName))) {
+            if (lastOutput != null && test.name != null && TaskFiles.hasOwnDirectory(new File(taskFileName))) {
                 try {
-                    TaskFiles.write(TaskFiles.testFile(new File(taskFileName), test.index, TaskFiles.OUTPUT_EXTENSION),
+                    TaskFiles.write(TaskFiles.testFile(new File(taskFileName), test.name, TaskFiles.OUTPUT_EXTENSION),
                             lastOutput);
                 } catch (IOException e) {
                     System.out.println(bad("Could not save the output: " + e.getMessage()));
@@ -211,7 +211,7 @@ public class NewTester {
         } else {
             for (int i = 0; i < verdicts.size(); i++) {
                 if (verdicts.get(i).type != Verdict.VerdictType.SKIPPED) {
-                    System.out.println(label("Test #" + (i + 1) + ": ") + colored(verdicts.get(i)));
+                    System.out.println(label("Test #" + tests.get(i).displayName() + ": ") + colored(verdicts.get(i)));
                 }
             }
         }
@@ -358,7 +358,15 @@ public class NewTester {
                 serviceMessage("testFinished", "name", name);
                 return false;
             }
-            Test test = new Test(generated.input, generated.output, task.tests.length, true);
+            // a test kept by stress testing is named _1, _2, ...: apart from the numbered tests of the task
+            List<String> taken = new ArrayList<String>();
+            for (Test existing : task.tests) {
+                if (existing.name != null) {
+                    taken.add(existing.name);
+                }
+            }
+            Test test = new Test(generated.input, generated.output, task.tests.length, true,
+                    TaskFiles.hasOwnDirectory(taskFile) ? TaskFiles.freeName(taken, "_") : null);
             List<Verdict> verdicts = new ArrayList<Verdict>();
             ByteArrayOutputStream details = new ByteArrayOutputStream();
             PrintStream captured = new PrintStream(details, true);
@@ -384,7 +392,7 @@ public class NewTester {
                 Test[] tests = Arrays.copyOf(task.tests, task.tests.length + 1);
                 tests[task.tests.length] = test;
                 TaskFiles.save(taskFile, task.setTests(tests));
-                console.println(label("Added to the task as test #" + (test.index + 1)));
+                console.println(label("Added to the task as test #" + test.displayName()));
                 if (lastOutput != null && test.output != null) {
                     serviceMessage("testFailed", "name", name, "message", verdict.toString(),
                             "type", "comparisonFailure", "expected", test.output, "actual", lastOutput);

@@ -2,5 +2,5 @@ fn solve() {
     $CARET
 }
 
-const TEST_TYPE: &str = "$INVOKE";
-const TASK_TYPE: &str = "$INTERACTIVE";
+pub static TEST_TYPE: TestType = TestType::$INVOKE;
+pub static TASK_TYPE: TaskType = TaskType::$INTERACTIVE;

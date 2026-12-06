@@ -12,10 +12,13 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
-import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.Set;
+import java.util.HashSet;
+import java.util.Comparator;
+import java.util.Collection;
 import java.util.List;
 
 /**
@@ -93,115 +96,106 @@ public class TaskFiles {
         return result.toString();
     }
 
-    public static File testFile(File taskFile, int index, String extension) {
-        return new File(new File(taskFile.getParentFile(), TESTS_DIRECTORY), (index + 1) + extension);
+    public static File testFile(File taskFile, String name, String extension) {
+        return new File(new File(taskFile.getParentFile(), TESTS_DIRECTORY), name + extension);
     }
 
     /**
-     * Reads the task with its tests, changing nothing on disk. Tests are the numbered input files of the
-     * tests directory in the order of their numbers. This is what the tester uses: it only ever reads.
+     * Order of tests: numbered ones by number, then the rest, digits inside names compared as numbers
+     * (_2 before _10).
      */
-    public static Task load(File taskFile) throws IOException {
-        return load(taskFile, false);
-    }
-
-    /**
-     * Reads the task, first closing gaps in the numbers of its test files (a test file was deleted by
-     * hand), so that test k is in file k. Only the IDE does this, one caller at a time: before a run,
-     * and before anything that edits the task.
-     */
-    public static Task loadAndRenumber(File taskFile) throws IOException {
-        synchronized (TaskFiles.class) {
-            return load(taskFile, true);
-        }
-    }
-
-    private static List<Integer> testNumbers(File testsDirectory) {
-        List<Integer> numbers = new ArrayList<Integer>();
-        String[] names = testsDirectory.list();
-        if (names != null) {
-            for (String name : names) {
-                if (!name.endsWith(INPUT_EXTENSION)) {
-                    continue;
-                }
-                try {
-                    int number = Integer.parseInt(name.substring(0, name.length() - INPUT_EXTENSION.length()));
-                    if (number > 0 && name.equals(number + INPUT_EXTENSION)) {
-                        numbers.add(number);
+    public static final Comparator<String> TEST_ORDER = new Comparator<String>() {
+        @Override
+        public int compare(String a, String b) {
+            boolean numberA = a.matches("\\d+");
+            boolean numberB = b.matches("\\d+");
+            if (numberA != numberB) {
+                return numberA ? -1 : 1;
+            }
+            int i = 0;
+            int j = 0;
+            while (i < a.length() && j < b.length()) {
+                if (Character.isDigit(a.charAt(i)) && Character.isDigit(b.charAt(j))) {
+                    int startA = i;
+                    int startB = j;
+                    while (i < a.length() && Character.isDigit(a.charAt(i))) {
+                        i++;
                     }
-                } catch (NumberFormatException ignored) {
+                    while (j < b.length() && Character.isDigit(b.charAt(j))) {
+                        j++;
+                    }
+                    java.math.BigInteger valueA = new java.math.BigInteger(a.substring(startA, i));
+                    java.math.BigInteger valueB = new java.math.BigInteger(b.substring(startB, j));
+                    int byValue = valueA.compareTo(valueB);
+                    if (byValue != 0) {
+                        return byValue;
+                    }
+                } else {
+                    if (a.charAt(i) != b.charAt(j)) {
+                        return Character.compare(a.charAt(i), b.charAt(j));
+                    }
+                    i++;
+                    j++;
+                }
+            }
+            return a.length() != b.length() ? Integer.compare(a.length(), b.length()) : a.compareTo(b);
+        }
+    };
+
+    /** Names of the tests that have an input file, in order. */
+    public static List<String> testNames(File taskFile) {
+        List<String> names = new ArrayList<String>();
+        String[] files = new File(taskFile.getParentFile(), TESTS_DIRECTORY).list();
+        if (files != null) {
+            for (String file : files) {
+                if (file.endsWith(INPUT_EXTENSION) && file.length() > INPUT_EXTENSION.length()) {
+                    names.add(file.substring(0, file.length() - INPUT_EXTENSION.length()));
                 }
             }
         }
-        Collections.sort(numbers);
-        return numbers;
+        Collections.sort(names, TEST_ORDER);
+        return names;
     }
 
-    private static Task load(File taskFile, boolean renumber) throws IOException {
+    /**
+     * Reads the task with its tests. A test is an input file in the tests directory, with an answer file
+     * of the same name if its answer is known; the name of the file is the name of the test. Nothing is
+     * renamed or renumbered: tests can be added, removed and named by hand.
+     */
+    public static Task load(File taskFile) throws IOException {
         if (!hasOwnDirectory(taskFile)) {
             return MAPPER.readValue(taskFile, Task.class);
         }
-        ObjectNode tree = (ObjectNode) MAPPER.readTree(taskFile);
-        List<Integer> disabled = new ArrayList<Integer>();
+        JsonNode tree = MAPPER.readTree(taskFile);
+        List<String> disabled = new ArrayList<String>();
         JsonNode disabledNode = tree.get(DISABLED_TESTS);
         if (disabledNode != null && disabledNode.isArray()) {
             for (JsonNode node : disabledNode) {
-                disabled.add(node.asInt());
+                disabled.add(node.asText());
             }
         }
         Task task = MAPPER.treeToValue(tree, Task.class);
-        File testsDirectory = new File(taskFile.getParentFile(), TESTS_DIRECTORY);
-        List<Integer> numbers = testNumbers(testsDirectory);
-        boolean gaps = false;
-        for (int index = 0; index < numbers.size(); index++) {
-            gaps |= numbers.get(index) != index + 1;
-        }
-        if (gaps && renumber) {
-            // The list of switched off tests refers to the numbers. It is rewritten first: if the moving
-            // of files is cut short, the worst outcome is a test that is on when it was off.
-            ArrayNode remapped = MAPPER.createArrayNode();
-            for (int index = 0; index < numbers.size(); index++) {
-                if (disabled.contains(numbers.get(index))) {
-                    remapped.add(index + 1);
-                }
-            }
-            if (remapped.size() != 0) {
-                tree.set(DISABLED_TESTS, remapped);
-            } else {
-                tree.remove(DISABLED_TESTS);
-            }
-            write(taskFile, MAPPER.writeValueAsString(tree));
-            for (int index = 0; index < numbers.size(); index++) {
-                int number = numbers.get(index);
-                if (number == index + 1) {
-                    continue;
-                }
-                File input = new File(testsDirectory, number + INPUT_EXTENSION);
-                if (!input.isFile()) {
-                    // the directory changed under our hands: leave it, the next load sees what is there
-                    throw new IOException("Test files of " + taskFile.getParentFile().getName() + " changed while they were read");
-                }
-                for (String extension : TEST_EXTENSIONS) {
-                    File from = new File(testsDirectory, number + extension);
-                    File to = new File(testsDirectory, (index + 1) + extension);
-                    if (from.isFile()) {
-                        Files.move(from.toPath(), to.toPath(), StandardCopyOption.REPLACE_EXISTING);
-                    } else if (!INPUT_EXTENSION.equals(extension)) {
-                        // what is left of a deleted test under this number
-                        Files.deleteIfExists(to.toPath());
-                    }
-                }
-            }
-            return load(taskFile, false);
-        }
         List<Test> tests = new ArrayList<Test>();
-        for (int index = 0; index < numbers.size(); index++) {
-            int number = numbers.get(index);
-            File input = new File(testsDirectory, number + INPUT_EXTENSION);
-            File answer = new File(testsDirectory, number + ANSWER_EXTENSION);
-            tests.add(new Test(read(input), answer.isFile() ? read(answer) : null, index, !disabled.contains(number)));
+        for (String name : testNames(taskFile)) {
+            File answer = testFile(taskFile, name, ANSWER_EXTENSION);
+            tests.add(new Test(read(testFile(taskFile, name, INPUT_EXTENSION)), answer.isFile() ? read(answer) : null,
+                    tests.size(), !disabled.contains(name), name));
         }
         return task.setTests(tests.toArray(new Test[0]));
+    }
+
+    /**
+     * @return a name for a new test: prefix followed by the first number after those in use, so "" gives
+     * the next numbered test and "_" the next test kept by stress testing
+     */
+    public static String freeName(Collection<String> taken, String prefix) {
+        int next = 1;
+        for (String name : taken) {
+            if (name.startsWith(prefix) && name.substring(prefix.length()).matches("\\d{1,9}")) {
+                next = Math.max(next, Integer.parseInt(name.substring(prefix.length())) + 1);
+            }
+        }
+        return prefix + next;
     }
 
     /**
@@ -217,12 +211,32 @@ public class TaskFiles {
             return;
         }
         Test[] tests = task.tests == null ? new Test[0] : task.tests;
+        // tests that have no files yet get the next free numbers
+        List<String> names = new ArrayList<String>();
+        for (Test test : tests) {
+            if (test.name != null && !names.contains(test.name)) {
+                names.add(test.name);
+            }
+        }
+        String[] nameOf = new String[tests.length];
+        Set<String> used = new HashSet<String>();
+        for (int i = 0; i < tests.length; i++) {
+            String name = tests[i].name;
+            if (name == null || !used.add(name)) {
+                name = freeName(names, "");
+                names.add(name);
+                used.add(name);
+                // an output left under this name belongs to a test that is gone
+                Files.deleteIfExists(testFile(taskFile, name, OUTPUT_EXTENSION).toPath());
+            }
+            nameOf[i] = name;
+        }
         ObjectNode tree = MAPPER.valueToTree(task);
         tree.remove("tests");
         ArrayNode disabled = MAPPER.createArrayNode();
         for (int i = 0; i < tests.length; i++) {
             if (!tests[i].active) {
-                disabled.add(i + 1);
+                disabled.add(nameOf[i]);
             }
         }
         if (disabled.size() != 0) {
@@ -233,8 +247,8 @@ public class TaskFiles {
         File testsDirectory = new File(directory, TESTS_DIRECTORY);
         Files.createDirectories(testsDirectory.toPath());
         for (int i = 0; i < tests.length; i++) {
-            write(testFile(taskFile, i, INPUT_EXTENSION), tests[i].input == null ? "" : tests[i].input);
-            File answer = testFile(taskFile, i, ANSWER_EXTENSION);
+            write(testFile(taskFile, nameOf[i], INPUT_EXTENSION), tests[i].input == null ? "" : tests[i].input);
+            File answer = testFile(taskFile, nameOf[i], ANSWER_EXTENSION);
             if (tests[i].output == null) {
                 Files.deleteIfExists(answer.toPath());
             } else {
@@ -250,11 +264,8 @@ public class TaskFiles {
                 if (dot <= 0 || !TEST_EXTENSIONS.contains(name.substring(dot))) {
                     continue;
                 }
-                try {
-                    if (Integer.parseInt(name.substring(0, dot)) > tests.length) {
-                        Files.deleteIfExists(file.toPath());
-                    }
-                } catch (NumberFormatException ignored) {
+                if (!used.contains(name.substring(0, dot))) {
+                    Files.deleteIfExists(file.toPath());
                 }
             }
         }

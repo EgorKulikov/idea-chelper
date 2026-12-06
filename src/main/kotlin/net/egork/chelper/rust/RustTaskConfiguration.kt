@@ -87,7 +87,7 @@ class RustTaskConfiguration(project: Project, factory: ConfigurationFactory, nam
     override fun getConfigurationEditor(): SettingsEditor<out RunConfiguration> = Editor()
 
     override fun getState(executor: Executor, environment: ExecutionEnvironment): RunProfileState =
-        State(environment, tests)
+        State(environment, tests, environment.getUserData(STRESS) == true)
 
     override fun checkConfiguration() {
         val workspace = RustWorkspace.of(project)
@@ -109,22 +109,39 @@ class RustTaskConfiguration(project: Project, factory: ConfigurationFactory, nam
         tests?.let { element.setAttribute("tests", it) }
     }
 
-    fun createState(environment: ExecutionEnvironment, tests: String?): RunProfileState = State(environment, tests)
+    fun createState(environment: ExecutionEnvironment, tests: String?): RunProfileState =
+        State(environment, tests, false)
 
-    private inner class State(environment: ExecutionEnvironment, private val tests: String?) :
-        CommandLineState(environment) {
+    /**
+     * What the tester of the task is told through its environment: to report to the IDE, and then either
+     * that this is a stress run, or which tests to run, or which tests are switched off.
+     */
+    fun testerEnvironment(workspace: RustWorkspace, tests: String?, stress: Boolean): Map<String, String> {
+        val variables = LinkedHashMap<String, String>()
+        variables["CHELPER_TEAMCITY"] = "1"
+        variables["CARGO_TERM_COLOR"] = "always"
+        if (stress) {
+            variables["CHELPER_STRESS"] = "1"
+        } else if (tests != null) {
+            variables["CHELPER_TESTS"] = tests
+        } else {
+            val skipped = RustTaskSettings.disabledTests(workspace, taskName)
+            if (skipped.isNotEmpty()) {
+                variables["CHELPER_SKIP_TESTS"] = skipped.joinToString(",")
+            }
+        }
+        return variables
+    }
+
+    private inner class State(environment: ExecutionEnvironment, private val tests: String?,
+                              private val stress: Boolean) : CommandLineState(environment) {
         override fun startProcess(): ProcessHandler {
             val workspace = RustWorkspace.of(project)
                 ?: throw ExecutionException("The project is not a rust-competitive-helper workspace")
             if (!workspace.hasTask(taskName)) {
                 throw ExecutionException("No task tasks/$taskName")
             }
-            val variables = HashMap<String, String>()
-            variables["CHELPER_TEAMCITY"] = "1"
-            variables["CARGO_TERM_COLOR"] = "always"
-            if (tests != null) {
-                variables["CHELPER_TESTS"] = tests
-            }
+            val variables = testerEnvironment(workspace, tests, stress)
             val handler = ColoredProcessHandler(
                 workspace.commandLine(listOf("cargo", "run", "--package", taskName, "--bin", taskName), variables))
             ProcessTerminatedListener.attach(handler)
@@ -218,6 +235,9 @@ class RustTaskConfiguration(project: Project, factory: ConfigurationFactory, nam
 
     companion object {
         const val PROTOCOL = "chelper-rust"
+
+        /** Set on the execution environment of a run started by Stress Test. */
+        val STRESS: com.intellij.openapi.util.Key<Boolean> = com.intellij.openapi.util.Key.create("chelper.rust.stress")
     }
 }
 

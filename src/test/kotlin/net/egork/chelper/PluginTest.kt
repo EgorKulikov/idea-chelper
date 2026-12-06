@@ -252,7 +252,8 @@ class PluginTest : LightJavaCodeInsightFixtureTestCase() {
         assertEquals(listOf("Test #2"), failed.map { it.name })
         // rerunning failed tests and running one test from the tree go by these indices
         assertEquals(listOf(1), net.egork.chelper.configurations.TaskTestConsoleProperties.indices(failed).toList())
-        assertEquals(listOf(0, 1, 2), net.egork.chelper.configurations.TaskTestConsoleProperties.indices(tests).toList())
+        // a test that is switched off was not run and cannot be picked
+        assertEquals(listOf(0, 1), net.egork.chelper.configurations.TaskTestConsoleProperties.indices(tests).toList())
 
         val location = tests[1].getLocation(project, com.intellij.psi.search.GlobalSearchScope.allScope(project))
         assertTrue(location is net.egork.chelper.configurations.TaskTestConsoleProperties.TestLocation)

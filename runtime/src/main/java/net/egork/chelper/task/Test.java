@@ -14,6 +14,12 @@ public class Test {
     public final String input;
     public final String output;
     public final boolean active;
+    /**
+     * Name of the test, which is the name of its files (1.in, _3.in, big.in); null for a test that has no
+     * files yet, or comes from a test class or a task of the old layout.
+     */
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    public final String name;
 
     public Test(String input) {
         this(input, null);
@@ -32,10 +38,28 @@ public class Test {
                 @JsonProperty("output") String output,
                 @JsonProperty("index") int index,
                 @JsonProperty("active") boolean active) {
+        this(input, output, index, active, null);
+    }
+
+    public Test(String input, String output, int index, boolean active, String name) {
         this.input = input;
         this.output = output;
         this.index = index;
         this.active = active;
+        this.name = name;
+    }
+
+    /** What the test is called in the test tree and in messages: its name, or its number from 1. */
+    public String displayName() {
+        return name != null ? name : Integer.toString(index + 1);
+    }
+
+    public Test setName(String name) {
+        return new Test(input, output, index, active, name);
+    }
+
+    public Test setContent(String input, String output) {
+        return new Test(input, output, index, active, name);
     }
 
     @Override
@@ -43,15 +67,15 @@ public class Test {
         String inputRepresentation = input.replace('\n', ' ');
         inputRepresentation = inputRepresentation.length() > 15 ? inputRepresentation.substring(0, 12) + "..." :
                 inputRepresentation;
-        return "Test #" + index + ": " + inputRepresentation;
+        return "Test #" + displayName() + ": " + inputRepresentation;
     }
 
     public Test setIndex(int index) {
-        return new Test(input, output, index, active);
+        return new Test(input, output, index, active, name);
     }
 
     public Test setActive(boolean active) {
-        return new Test(input, output, index, active);
+        return new Test(input, output, index, active, name);
     }
 
     public void saveTest(OutputWriter out) {

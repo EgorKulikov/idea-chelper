@@ -133,7 +133,7 @@ public class Task {
         if (tests != null) {
             for (int i = 0; i < tests.length; i++) {
                 if (tests[i].index != i) {
-                    tests[i] = new Test(tests[i].input, tests[i].output, i, tests[i].active);
+                    tests[i] = tests[i].setIndex(i);
                 }
             }
         }

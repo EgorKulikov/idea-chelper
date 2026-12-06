@@ -51,14 +51,28 @@
             <keyboard-shortcut keymap="$default" first-keystroke="alt F9"/>
         </action>
 
+        <action id="editTests" class="net.egork.chelper.EditTestsDispatch" text="Edit Tests"
+                description="Edit tests for current task" icon="/icons/editTests.png">
+            <keyboard-shortcut keymap="$default" first-keystroke="alt F5"/>
+        </action>
+        <action id="stressTest" class="net.egork.chelper.StressTestDispatch" text="Stress Test"
+                icon="AllIcons.Actions.Lightning"
+                description="Runs the solution on generated tests until one fails and adds that test to the task">
+        </action>
+        <action id="editTask" class="net.egork.chelper.EditTaskDispatch" text="Edit Task" icon="/icons/check.png"
+                description="Edit current task">
+        </action>
         <action id="chelperListener" class="net.egork.chelper.ToggleListenerAction" text="Tasks from Browser"
                 description="Switches taking tasks sent by the browser on and off"/>
 
         <group id="CHelper.Group" text="CHelper" popup="false">
             <separator/>
             <reference ref="newTask"/>
+            <reference ref="editTests"/>
+            <reference ref="stressTest"/>
             <reference ref="copySource"/>
             <reference ref="submitTask"/>
+            <reference ref="editTask"/>
             <reference ref="archiveTask"/>
             <reference ref="deleteTask"/>
             <reference ref="chelperListener"/>

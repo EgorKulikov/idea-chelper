@@ -361,41 +361,52 @@ class TaskLayoutTest : JavaCodeInsightFixtureTestCase() {
         assertFalse(File(root, "CheckerClass.template").exists())
     }
 
-    fun testGapsInTestNumbersAreClosed() {
-        val directory = java.nio.file.Files.createTempDirectory("chelper-gaps").toFile()
+    fun testTestsAreNamedAfterTheirFiles() {
+        val directory = java.nio.file.Files.createTempDirectory("chelper-names").toFile()
         try {
             val file = File(directory, "task.json")
             val task = Task(
-                "Gaps", TestType.SINGLE, StreamConfiguration.STANDARD, StreamConfiguration.STANDARD,
+                "Names", TestType.SINGLE, StreamConfiguration.STANDARD, StreamConfiguration.STANDARD,
                 arrayOf(Test("one\n", "1\n"), Test("two\n", "2\n"), Test("three\n", null, 2, false), Test("four\n", "4\n")),
-                "src/gaps", "", "Main", "gaps.Gaps", TokenChecker::class.java.canonicalName, "",
+                "src/names", "", "Main", "names.Names", TokenChecker::class.java.canonicalName, "",
                 arrayOfNulls<String>(0), null, "", true, null, null, false, false
             )
+            // tests without files get numbers
             TaskFiles.save(file, task)
+            assertEquals(listOf("1", "2", "3", "4"), TaskFiles.load(file).tests.map { it.name })
             File(directory, "tests/2.out").writeText("output of two\n")
             File(directory, "tests/4.out").writeText("output of four\n")
-            // the second test is deleted by hand
+            // by hand: the second test deleted, one added under a name, two as stress testing leaves them
             File(directory, "tests/2.in").delete()
             File(directory, "tests/2.ans").delete()
-            // the tester only reads: it sees the tests in order and moves nothing
-            val seen = TaskFiles.load(file)
-            assertEquals(listOf("one\n", "three\n", "four\n"), seen.tests.map { it.input })
-            assertEquals(listOf(true, false, true), seen.tests.map { it.active })
+            File(directory, "tests/big.in").writeText("big\n")
+            File(directory, "tests/_10.in").writeText("stress ten\n")
+            File(directory, "tests/_2.in").writeText("stress two\n")
+            File(directory, "tests/_2.ans").writeText("answer two\n")
+            val loaded = TaskFiles.load(file)
+            // numbered tests first, then the rest with numbers inside names in their order; nothing is renamed
+            assertEquals(listOf("1", "3", "4", "_2", "_10", "big"), loaded.tests.map { it.name })
+            assertEquals(listOf("one\n", "three\n", "four\n", "stress two\n", "stress ten\n", "big\n"), loaded.tests.map { it.input })
+            assertEquals(listOf(true, false, true, true, true, true), loaded.tests.map { it.active })
+            assertEquals("answer two\n", loaded.tests[3].output)
             assertTrue(File(directory, "tests/4.in").exists())
-            // the IDE closes the gap
-            val loaded = TaskFiles.loadAndRenumber(file)
-            assertEquals(listOf("one\n", "three\n", "four\n"), loaded.tests.map { it.input })
-            assertEquals(listOf(true, false, true), loaded.tests.map { it.active })
-            assertEquals("4\n", loaded.tests[2].output)
-            assertEquals("four\n", File(directory, "tests/3.in").readText())
-            assertEquals("output of four\n", File(directory, "tests/3.out").readText())
-            assertFalse("the output of the deleted test is gone", File(directory, "tests/2.out").exists())
-            assertFalse(File(directory, "tests/4.in").exists())
-            // and it stays that way
+            assertEquals("output of four\n", File(directory, "tests/4.out").readText())
+
+            // saving keeps every name: a test switched off, one removed, one added without a name
+            val edited = loaded.tests.toMutableList()
+            edited[3] = edited[3].setActive(false)
+            edited.removeAt(2)
+            edited.add(Test("new\n", "5\n"))
+            TaskFiles.save(file, loaded.setTests(edited.toTypedArray()))
             val again = TaskFiles.load(file)
-            assertEquals(listOf(true, false, true), again.tests.map { it.active })
-            TaskFiles.save(file, again)
-            assertEquals(3, TaskFiles.load(file).tests.size)
+            // the new test takes the number after those in use, which the removed one has just freed
+            assertEquals(listOf("1", "3", "4", "_2", "_10", "big"), again.tests.map { it.name })
+            assertEquals(listOf(true, false, true, false, true, true), again.tests.map { it.active })
+            assertEquals("new\n", File(directory, "tests/4.in").readText())
+            assertEquals("5\n", File(directory, "tests/4.ans").readText())
+            assertFalse("the output of the removed test is gone", File(directory, "tests/4.out").exists())
+            assertEquals("_11", TaskFiles.freeName(again.tests.map { it.name }, "_"))
+            assertEquals("5", TaskFiles.freeName(again.tests.map { it.name }, ""))
         } finally {
             directory.deleteRecursively()
         }

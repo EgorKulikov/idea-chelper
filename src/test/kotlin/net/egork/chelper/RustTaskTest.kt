@@ -7,6 +7,9 @@ import com.intellij.testFramework.fixtures.JavaCodeInsightFixtureTestCase
 import net.egork.chelper.rust.RustActions
 import net.egork.chelper.rust.RustSupport
 import net.egork.chelper.rust.RustTaskConfiguration
+import net.egork.chelper.rust.RustEditTaskDialog
+import net.egork.chelper.rust.RustEditTestsDialog
+import net.egork.chelper.rust.RustTaskSettings
 import net.egork.chelper.rust.RustTasks
 import net.egork.chelper.rust.RustWorkspace
 import java.io.File
@@ -257,6 +260,132 @@ class RustTaskTest : JavaCodeInsightFixtureTestCase() {
         val main = File(root, "tasks/${tricky.task}/src/main.rs").readText()
         assertTrue(main, main.contains("file(\"${'$'}OUT_FILE\")"))
         assertTrue(main, main.contains("file(\"out\\\").x(\\\".txt\")"))
+    }
+
+    fun testEditingATask() {
+        val workspace = RustWorkspace.of(project)!!
+        RustTasks.create(workspace, RustTasks.parse(json("B. Second")))
+        val settings = RustTaskSettings.read(workspace, "b_second")
+        assertEquals("B. Second", settings.name)
+        assertEquals(3000L, settings.timeLimit)
+        assertEquals("MultiNumber", settings.testType)
+        assertFalse(settings.interactive)
+        assertEquals(listOf("default_checker", "check"), settings.checkers)
+        assertEquals("default_checker", settings.checker)
+        assertEquals(listOf("std_interactor", "interact", "run_twice"), settings.interactors)
+        assertEquals("std_interactor", settings.interactor)
+
+        // the dialog hands the settings back as edited; here they are changed directly
+        val dialog = RustEditTaskDialog(project, settings)
+        try {
+            assertEquals("B. Second", dialog.result().name)
+        } finally {
+            dialog.close(com.intellij.openapi.ui.DialogWrapper.CANCEL_EXIT_CODE)
+        }
+        settings.name = "B. Second (hard)"
+        settings.url = "https://codeforces.com/contest/1/problem/B2"
+        settings.timeLimit = 5000
+        settings.testType = "RunTwiceSingle"
+        settings.interactive = true
+        settings.checker = "check"
+        settings.interactor = "run_twice"
+        assertEquals(emptyList<String>(), RustTaskSettings.write(workspace, "b_second", settings))
+
+        val main = File(root, "tasks/b_second/src/main.rs").readText()
+        assertTrue(main, main.contains("pub static TEST_TYPE: TestType = TestType::RunTwiceSingle;"))
+        assertTrue(main, main.contains("pub static TASK_TYPE: TaskType = TaskType::Interactive;"))
+        val tester = File(root, "tasks/b_second/src/tester.rs").readText()
+        assertTrue(tester, tester.contains("let tl = 5000;"))
+        assertTrue(tester, tester.contains("\n            Tester::new_interactive(tl, PRINT_LIMIT, path.to_string(), run, run_twice)\n"))
+        assertTrue(tester, tester.contains("// Tester::new_interactive(tl, PRINT_LIMIT, path.to_string(), run, std_interactor)"))
+        assertTrue(tester, tester.contains("// Tester::new_interactive(tl, PRINT_LIMIT, path.to_string(), run, interact)"))
+        assertTrue(tester, tester.contains("\n            Tester::new_classic(tl, PRINT_LIMIT, path.to_string(), run, check)\n"))
+        assertTrue(tester, tester.contains("// Tester::new_classic(tl, PRINT_LIMIT, path.to_string(), run, default_checker)"))
+        val description = RustTasks.load(workspace, "b_second")!!
+        assertEquals("B. Second (hard)", description.get("name").asString)
+        assertEquals("the description keeps to what the command line tool understands", "single", description.get("testType").asString)
+        assertTrue(description.get("interactive").asBoolean)
+        // and reading gives back what was written
+        val again = RustTaskSettings.read(workspace, "b_second")
+        assertEquals("RunTwiceSingle", again.testType)
+        assertEquals("run_twice", again.interactor)
+        assertEquals("check", again.checker)
+        assertTrue(again.interactive)
+        assertEquals(5000L, again.timeLimit)
+    }
+
+    fun testEditingTests() {
+        val workspace = RustWorkspace.of(project)!!
+        RustTasks.create(workspace, RustTasks.parse(json("B. Second")))
+        val tests = File(root, "tasks/b_second/tests")
+        // a test kept by stress testing, one named by hand, and an output of an earlier run
+        File(tests, "_1.in").writeText("9 9\n")
+        File(tests, "_1.ans").writeText("18\n")
+        File(tests, "big.in").writeText("1000000\n")
+        File(tests, "2.out").writeText("10\n")
+        val read = RustTaskSettings.readTests(workspace, "b_second")
+        assertEquals(listOf("1", "2", "_1", "big"), read.map { it.name })
+        assertNull(read[3].answer)
+
+        val dialog = RustEditTestsDialog(project, read)
+        try {
+            dialog.select(1)
+            dialog.removeTest()
+            dialog.select(1)
+            dialog.edit("8 8\n", "16\n", false)
+            dialog.addTest()
+            dialog.edit("4 4\n", null, true)
+            val edited = dialog.result()
+            assertEquals(listOf("1", "_1", "big", null), edited.map { it.name })
+            RustTaskSettings.writeTests(workspace, "b_second", edited)
+        } finally {
+            dialog.close(com.intellij.openapi.ui.DialogWrapper.CANCEL_EXIT_CODE)
+        }
+        // tests keep their names, the removed one is gone with its output, the new one gets the next number
+        assertEquals(listOf("1.ans", "1.in", "2.in", "_1.ans", "_1.in", "big.in"), tests.list()!!.sorted())
+        assertEquals("8 8\n", File(tests, "_1.in").readText())
+        assertEquals("16\n", File(tests, "_1.ans").readText())
+        assertEquals("4 4\n", File(tests, "2.in").readText())
+        assertEquals(listOf("_1"), RustTaskSettings.disabledTests(workspace, "b_second"))
+
+        // a normal run is told which tests are off; a run of chosen tests and a stress run are not
+        val configuration = RustSupport.configuration(project, "b_second", false).configuration as RustTaskConfiguration
+        assertEquals("_1", configuration.testerEnvironment(workspace, null, false)["CHELPER_SKIP_TESTS"])
+        assertEquals("1", configuration.testerEnvironment(workspace, null, false)["CHELPER_TEAMCITY"])
+        val chosen = configuration.testerEnvironment(workspace, "_1,2", false)
+        assertEquals("_1,2", chosen["CHELPER_TESTS"])
+        assertNull(chosen["CHELPER_SKIP_TESTS"])
+        val stress = configuration.testerEnvironment(workspace, null, true)
+        assertEquals("1", stress["CHELPER_STRESS"])
+        assertNull(stress["CHELPER_SKIP_TESTS"])
+        assertNull(configuration.testerEnvironment(workspace, null, false)["CHELPER_STRESS"])
+        RustSupport.removeConfigurations(project, "b_second")
+    }
+
+    fun testGettingReadyForStressTesting() {
+        val workspace = RustWorkspace.of(project)!!
+        RustTasks.create(workspace, RustTasks.parse(json("B. Second")))
+        val file = File(root, "tasks/b_second/src/tester.rs")
+        assertFalse(file.readText().contains("stress_requested"))
+        // first press: the tester learns to hand over to the stress set, which is still to be written
+        assertEquals(RustTaskSettings.Stress.GENERATOR_NOT_WRITTEN, RustTaskSettings.prepareStress(workspace, "b_second"))
+        val prepared = file.readText()
+        assertTrue(prepared, prepared.contains("    if tester::stress_requested() {\n"))
+        assertTrue(prepared, prepared.contains("        return tester.test_generated(\"Stress test\", false, StressTest);\n    }\n    let passed = tester.test_samples();"))
+        assertTrue(RustTaskSettings.stressSetLine(workspace, "b_second") > 0)
+        // pressing again changes nothing more
+        assertEquals(RustTaskSettings.Stress.GENERATOR_NOT_WRITTEN, RustTaskSettings.prepareStress(workspace, "b_second"))
+        assertEquals(prepared, file.readText())
+        // once the stress set is written the task is ready
+        file.writeText(prepared.replace("let mut r = Random::new();", "let mut r = Random::new();\n        out.print_line(r.gen_range(1..10));"))
+        assertEquals(RustTaskSettings.Stress.READY, RustTaskSettings.prepareStress(workspace, "b_second"))
+
+        // a tester that is not shaped like the template is left alone
+        file.writeText("pub(crate) fn run_tests() -> bool {\n    true\n}\n")
+        assertEquals(RustTaskSettings.Stress.NO_PLACE_FOR_THE_HOOK, RustTaskSettings.prepareStress(workspace, "b_second"))
+        assertEquals("pub(crate) fn run_tests() -> bool {\n    true\n}\n", file.readText())
+        file.delete()
+        assertEquals(RustTaskSettings.Stress.NO_TESTER, RustTaskSettings.prepareStress(workspace, "b_second"))
     }
 
     fun testOrdinaryProjectIsNotAWorkspace() {

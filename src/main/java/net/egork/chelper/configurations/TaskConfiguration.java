@@ -119,7 +119,7 @@ public class TaskConfiguration extends ModuleBasedConfiguration<JavaRunConfigura
 
     public RunProfileState getState(@NotNull Executor executor, @NotNull ExecutionEnvironment env)
             throws ExecutionException {
-        // the tester reads the test files as they are; gaps in their numbers are closed here, before it starts
+        // the task as its files have it now: what was read earlier may be out of date
         final Task task = loadConfiguration();
         if (task == null) {
             throw new ExecutionException("The task file cannot be read");
@@ -149,7 +149,7 @@ public class TaskConfiguration extends ModuleBasedConfiguration<JavaRunConfigura
         }
         if (file.isFile()) {
             try {
-                final Task loaded = TaskFiles.loadAndRenumber(file);
+                final Task loaded = TaskFiles.load(file);
                 if (loaded != null) {
                     ApplicationManager.getApplication().invokeLater(() -> {
                         if (configuration == current) {
@@ -185,7 +185,7 @@ public class TaskConfiguration extends ModuleBasedConfiguration<JavaRunConfigura
             return current;
         }
         try {
-            Task loaded = TaskFiles.loadAndRenumber(file);
+            Task loaded = TaskFiles.load(file);
             if (loaded == null) {
                 throw new IOException("empty file");
             }

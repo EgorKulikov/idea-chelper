@@ -328,15 +328,45 @@ class TesterTest : TestCase() {
     fun testStressAddsTheFailingTest() {
         withTask(arrayOf(Test("1\n1 2\n", "3\n")), SumGenerator::class.java, NewTester.STRESS) { ok, output, directory ->
             assertFalse(output, ok)
-            // iterations 0..2 pass, iteration 3 fails and becomes the second test of the task
-            assertEquals("1\n22 5\n", File(directory, "tests/2.in").readText())
-            assertEquals("0\n", File(directory, "tests/2.ans").readText())
-            assertFalse(File(directory, "tests/3.in").exists())
-            assertEquals(2, TaskFiles.load(File(directory, "task.json")).tests.size)
+            // iterations 0..2 pass, iteration 3 fails and is kept as test _1, apart from the numbered tests
+            assertEquals("1\n22 5\n", File(directory, "tests/_1.in").readText())
+            assertEquals("0\n", File(directory, "tests/_1.ans").readText())
+            assertFalse(File(directory, "tests/2.in").exists())
+            val kept = TaskFiles.load(File(directory, "task.json")).tests
+            assertEquals(listOf("1", "_1"), kept.map { it.name })
+            assertTrue(output, output.contains("Added to the task as test #_1"))
             val lines = messages(output)
             assertEquals("##teamcity[testStarted name='Stress test' captureStandardOutput='true']", lines.first())
             assertTrue(output, lines.any { it.startsWith("##teamcity[testFailed name='Stress test' message='Wrong Answer") })
             assertTrue(output, output.contains("Failed on iteration 3"))
+        }
+        // the next one kept is _2, and both run with the tests of the task under their names
+        val directory = Files.createTempDirectory("chelper-stress").toFile()
+        try {
+            val file = File(directory, "task.json")
+            TaskFiles.save(file, Task(
+                "Sum", TestType.SINGLE, StreamConfiguration.STANDARD, StreamConfiguration.STANDARD,
+                arrayOf(Test("1\n1 2\n", "3\n"), Test("1\n5 5\n", "0\n").setName("_1")),
+                "src/" + directory.name, "", "Main", SumTask::class.java.name, TokenChecker::class.java.name, "",
+                arrayOf<String>(), null, "", true, Reader::class.java.name, Printer::class.java.name, false, false
+            ).setGenerator(SumGenerator::class.java.name))
+            assertEquals(listOf("1.ans", "1.in", "_1.ans", "_1.in"), File(directory, "tests").list()!!.sorted())
+            val printed = java.io.ByteArrayOutputStream()
+            val console = System.out
+            try {
+                System.setOut(java.io.PrintStream(printed, true))
+                assertFalse(NewTester.test(file.path, NewTester.STRESS))
+                assertTrue(File(directory, "tests/_2.in").isFile)
+                printed.reset()
+                assertFalse(NewTester.test(file.path))
+            } finally {
+                System.setOut(console)
+            }
+            val names = messages(printed.toString()).filter { it.contains("testStarted") }.map { it.substringAfter("name='").substringBefore("'") }
+            assertEquals(listOf("Test #1", "Test #_1", "Test #_2"), names)
+            assertTrue(File(directory, "tests/_1.out").isFile)
+        } finally {
+            directory.deleteRecursively()
         }
         // without a generator there is nothing to stress
         withTask(arrayOf(Test("1\n1 2\n", "3\n")), null, NewTester.STRESS) { ok, _, _ -> assertFalse(ok) }

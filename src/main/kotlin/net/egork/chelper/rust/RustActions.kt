@@ -1,6 +1,10 @@
 package net.egork.chelper.rust
 
+import com.intellij.execution.ProgramRunnerUtil
 import com.intellij.execution.RunManager
+import com.intellij.execution.executors.DefaultRunExecutor
+import com.intellij.execution.runners.ExecutionEnvironmentBuilder
+import com.intellij.openapi.fileEditor.OpenFileDescriptor
 import com.intellij.execution.process.CapturingProcessHandler
 import com.intellij.notification.NotificationType
 import com.intellij.openapi.application.ApplicationManager
@@ -202,6 +206,86 @@ object RustActions {
             }
             Submissions.of(project).submit(name.ifEmpty { task }, url, workspace.commandLine(
                 listOf("submitter", url, "rust", file), mapOf("SUBMITTER_EVENTS" to "1")))
+        }
+    }
+
+    /** Edit Task: the description of the task, how its tests are read, what checks its answers. */
+    fun editTask(workspace: RustWorkspace) {
+        val project = workspace.project
+        val task = requireTask(workspace) ?: return
+        FileDocumentManager.getInstance().saveAllDocuments()
+        val dialog = RustEditTaskDialog(project, RustTaskSettings.read(workspace, task))
+        if (!dialog.showAndGet()) {
+            return
+        }
+        val problems = try {
+            RustTaskSettings.write(workspace, task, dialog.result())
+        } catch (e: Exception) {
+            listOf("Could not save the task: ${e.message}")
+        }
+        for (problem in problems) {
+            Messenger.publishMessage(Messenger.escape(problem), NotificationType.WARNING)
+        }
+        workspace.virtualFile(workspace.taskDirectory(task))?.let { VfsUtil.markDirtyAndRefresh(true, true, true, it) }
+    }
+
+    /** Edit Tests: the tests of the task in a dialog; they are files and can be edited as such too. */
+    fun editTests(workspace: RustWorkspace) {
+        val project = workspace.project
+        val task = requireTask(workspace) ?: return
+        FileDocumentManager.getInstance().saveAllDocuments()
+        val dialog = RustEditTestsDialog(project, RustTaskSettings.readTests(workspace, task))
+        if (!dialog.showAndGet()) {
+            return
+        }
+        try {
+            RustTaskSettings.writeTests(workspace, task, dialog.result())
+        } catch (e: Exception) {
+            Messenger.publishMessage("Could not save the tests: ${Messenger.escape(e.message)}", NotificationType.ERROR)
+        }
+        workspace.virtualFile(workspace.taskDirectory(task))?.let { VfsUtil.markDirtyAndRefresh(true, true, true, it) }
+    }
+
+    /**
+     * Stress Test: runs the stress set of the task's tester (the StressTest struct in tester.rs) until a
+     * generated test fails; that test is kept as a test of the task. The first press on a task whose
+     * stress set is still the empty one of the template opens it to be written.
+     */
+    fun stressTest(workspace: RustWorkspace) {
+        val project = workspace.project
+        val task = requireTask(workspace) ?: return
+        FileDocumentManager.getInstance().saveAllDocuments()
+        val state = try {
+            RustTaskSettings.prepareStress(workspace, task)
+        } catch (e: Exception) {
+            Messenger.publishMessage("Could not prepare tester.rs: ${Messenger.escape(e.message)}", NotificationType.ERROR)
+            return
+        }
+        val tester = workspace.virtualFile(RustTaskSettings.testerPath(workspace, task))
+        tester?.let { VfsUtil.markDirtyAndRefresh(false, false, false, it) }
+        when (state) {
+            RustTaskSettings.Stress.NO_TESTER ->
+                Messenger.publishMessage("Task $task has no src/tester.rs", NotificationType.ERROR)
+            RustTaskSettings.Stress.NO_PLACE_FOR_THE_HOOK ->
+                Messenger.publishMessage("tester.rs of $task does not call tester.test_samples() the way the template " +
+                    "does. Add this at the start of run_tests yourself:<br>if tester::stress_requested() { return " +
+                    "tester.test_generated(\"Stress test\", false, StressTest); }", NotificationType.WARNING)
+            RustTaskSettings.Stress.GENERATOR_NOT_WRITTEN -> {
+                if (tester != null) {
+                    OpenFileDescriptor(project, tester, RustTaskSettings.stressSetLine(workspace, task), 0).navigate(true)
+                }
+                Messenger.publishMessage("Write the stress set: input() prints a test, output() prints its answer and " +
+                    "returns true (or returns false if only crashes and the checker matter). Then press Stress Test again.",
+                    NotificationType.INFORMATION)
+            }
+            RustTaskSettings.Stress.READY -> {
+                val settings = RustSupport.configuration(project, task, true)
+                val builder = ExecutionEnvironmentBuilder.createOrNull(DefaultRunExecutor.getRunExecutorInstance(), settings)
+                    ?: return
+                val environment = builder.build()
+                environment.putUserData(RustTaskConfiguration.STRESS, true)
+                ProgramRunnerUtil.executeConfiguration(environment, false, true)
+            }
         }
     }
 

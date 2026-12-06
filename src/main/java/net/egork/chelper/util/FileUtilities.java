@@ -234,7 +234,7 @@ public class FileUtilities {
             return null;
         }
         try {
-            return TaskFiles.loadAndRenumber(file);
+            return TaskFiles.load(file);
         } catch (IOException e) {
             return null;
         }

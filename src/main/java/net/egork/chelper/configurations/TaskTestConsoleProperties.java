@@ -89,19 +89,19 @@ public class TaskTestConsoleProperties extends SMTRunnerConsoleProperties {
     }
 
     /**
-     * @return indices of the tests among the given nodes; tests are named "Test #number", numbered from 1
-     * like their files
+     * @return indices of the tests among the given nodes. A test is told by where its node points, the
+     * "chelper://index" the tester reports for it; its name is the name of its files and can be anything.
      */
     public static int[] indices(List<? extends AbstractTestProxy> tests) {
         List<Integer> result = new ArrayList<Integer>();
+        String prefix = PROTOCOL + "://";
         for (AbstractTestProxy test : tests) {
-            String name = test.getName();
-            int at = name == null ? -1 : name.lastIndexOf('#');
-            if (!test.isLeaf() || at == -1) {
+            String location = test.getLocationUrl();
+            if (!test.isLeaf() || location == null || !location.startsWith(prefix)) {
                 continue;
             }
             try {
-                result.add(Integer.parseInt(name.substring(at + 1).trim()) - 1);
+                result.add(Integer.parseInt(location.substring(prefix.length()).trim()));
             } catch (NumberFormatException ignored) {
             }
         }

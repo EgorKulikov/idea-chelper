@@ -293,6 +293,27 @@ object RustTasks {
 
     enum class Archive { DELETE, SOLUTION, SOLUTION_AND_TESTS }
 
+    /** The tasks of the workspace by contest, contests and tasks in alphabetical order. */
+    fun contests(workspace: RustWorkspace): Map<String, List<String>> {
+        val result = java.util.TreeMap<String, MutableList<String>>()
+        val tasks = workspace.root.resolve("tasks")
+        if (!Files.isDirectory(tasks)) {
+            return result
+        }
+        Files.newDirectoryStream(tasks).use { directories ->
+            for (directory in directories) {
+                val name = directory.fileName.toString()
+                if (!workspace.hasTask(name)) {
+                    continue
+                }
+                val contest = contestName(load(workspace, name)?.string("group") ?: "")
+                result.getOrPut(contest.ifBlank { net.egork.chelper.ArchiveDialog.NO_CONTEST }) { ArrayList() }.add(name)
+            }
+        }
+        result.values.forEach { it.sort() }
+        return result
+    }
+
     /**
      * Removes the crate of a task. Unless it is just deleted, the solution is kept in
      * `archive/<year>/<month>/<date> - <contest>/`; with tests, they become a test of the library under

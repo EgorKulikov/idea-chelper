@@ -12,6 +12,7 @@ import com.intellij.openapi.vfs.VirtualFile;
 import com.intellij.psi.JavaPsiFacade;
 import com.intellij.psi.PsiElement;
 import com.intellij.psi.search.GlobalSearchScope;
+import net.egork.chelper.ArchiveDialog;
 import net.egork.chelper.codegeneration.CodeGenerationUtilities;
 import net.egork.chelper.configurations.TaskConfiguration;
 import net.egork.chelper.task.Task;
@@ -22,102 +23,179 @@ import net.egork.chelper.util.Utilities;
 
 import java.io.IOException;
 import java.util.List;
+import java.util.Map;
 
 /**
  * @author Egor Kulikov (kulikov@devexperts.com)
  */
 public class ArchiveAction extends CHelperAction {
+    private static final List<String> ACTIONS = java.util.Arrays.asList("Skip", "Delete", "Archive");
+
+    /**
+     * Archives a contest: a dialog lists its tasks, and each is skipped, deleted or archived. The contest
+     * of the selected task is the one shown first.
+     */
     public void actionPerformed(AnActionEvent e) {
         if (!Utilities.isEligible(e.getDataContext())) {
             return;
         }
         final Project project = Utilities.getProject(e.getDataContext());
         final RunManager manager = RunManager.getInstance(project);
-        RunnerAndConfigurationSettings selectedConfiguration =
-                manager.getSelectedConfiguration();
-        if (selectedConfiguration == null || !Utilities.isSupported(selectedConfiguration.getConfiguration())) {
-            Messenger.publishMessage("Configuration not selected or selected configuration not supported",
-                    NotificationType.ERROR);
+        Map<String, List<kotlin.Pair<String, RunnerAndConfigurationSettings>>> contests =
+                new java.util.TreeMap<String, List<kotlin.Pair<String, RunnerAndConfigurationSettings>>>();
+        String initial = null;
+        RunnerAndConfigurationSettings selected = manager.getSelectedConfiguration();
+        for (RunnerAndConfigurationSettings settings : manager.getAllSettings()) {
+            if (!(settings.getConfiguration() instanceof TaskConfiguration)) {
+                continue;
+            }
+            TaskConfiguration configuration = (TaskConfiguration) settings.getConfiguration();
+            Task task = configuration.getConfiguration();
+            // a configuration that runs one test of a task is not a task
+            if (task == null || task.name == null || configuration.getOnlyTests() != null) {
+                continue;
+            }
+            String contest = task.contestName == null || task.contestName.trim().isEmpty()
+                    ? ArchiveDialog.NO_CONTEST : task.contestName.trim();
+            List<kotlin.Pair<String, RunnerAndConfigurationSettings>> tasks = contests.get(contest);
+            if (tasks == null) {
+                contests.put(contest, tasks = new java.util.ArrayList<kotlin.Pair<String, RunnerAndConfigurationSettings>>());
+            }
+            tasks.add(new kotlin.Pair<String, RunnerAndConfigurationSettings>(task.name, settings));
+            if (settings.equals(selected)) {
+                initial = contest;
+            }
+        }
+        if (contests.isEmpty()) {
+            Messenger.publishMessage("There are no tasks to archive", NotificationType.INFORMATION);
             return;
         }
-        final RunConfiguration configuration = selectedConfiguration.getConfiguration();
-        if (configuration instanceof TaskConfiguration) {
-            final Task task = ((TaskConfiguration) configuration).getConfiguration();
-            String archiveDir = Utilities.getData(project).archiveDirectory;
-            String dateAndContest = getDateAndContest(task);
-            final VirtualFile directory = FileUtilities.createDirectoryIfMissing(project, archiveDir + "/" + dateAndContest);
-            if (directory == null) {
-                Messenger.publishMessage("Cannot create directory '" + archiveDir + "/" + dateAndContest + "' in archive",
-                        NotificationType.ERROR);
-                return;
+        for (List<kotlin.Pair<String, RunnerAndConfigurationSettings>> tasks : contests.values()) {
+            tasks.sort(java.util.Comparator.comparing(kotlin.Pair::getFirst));
+        }
+        List<kotlin.Pair<RunnerAndConfigurationSettings, Integer>> chosen =
+                ArchiveDialog.ask(project, contests, initial, ACTIONS, 2);
+        if (chosen == null || chosen.isEmpty()) {
+            return;
+        }
+        int done = 0;
+        Task last = null;
+        for (kotlin.Pair<RunnerAndConfigurationSettings, Integer> choice : chosen) {
+            RunnerAndConfigurationSettings settings = choice.getFirst();
+            Task task = ((TaskConfiguration) settings.getConfiguration()).getConfiguration();
+            boolean ok = choice.getSecond() == 1 ? DeleteTaskAction.delete(project, settings) : archive(project, settings);
+            if (ok) {
+                done++;
+                last = task;
             }
-            if (!TaskUtilities.isKotlinTask(project, task) && !TaskUtilities.hasOwnDirectory(task)) {
-                CodeGenerationUtilities.createUnitTest(task, project);
-            }
-            ApplicationManager.getApplication().runWriteAction(new Runnable() {
-                public void run() {
-                    try {
-                        if (TaskUtilities.hasOwnDirectory(task)) {
-                            VirtualFile taskDirectory = FileUtilities.getFile(project, task.location);
-                            if (taskDirectory != null) {
-                                VirtualFile existing = directory.findChild(taskDirectory.getName());
-                                if (existing != null) {
-                                    existing.delete(this);
-                                }
-                                VfsUtil.copy(this, taskDirectory, directory);
-                                taskDirectory.delete(this);
-                            }
-                            manager.removeConfiguration(manager.getSelectedConfiguration());
-                            setOtherConfiguration(manager, task);
-                            Messenger.publishMessage("Configuration '" + configuration.getName() + "' successfully archived",
-                                    NotificationType.INFORMATION);
-                            return;
-                        }
-                        VirtualFile mainFile = FileUtilities.getFileByFQN(task.taskClass, project);
-                        if (mainFile != null) {
-                            VfsUtil.copyFile(this, mainFile, directory);
-                            mainFile.delete(this);
-                        }
-                        PsiElement checker = JavaPsiFacade.getInstance(project).findClass(task.checkerClass, GlobalSearchScope.allScope(project));
-                        VirtualFile checkerFile = checker == null ? null : checker.getContainingFile() == null ? null : checker.getContainingFile().getVirtualFile();
-                        if (checkerFile != null && mainFile != null && checkerFile.getParent().equals(mainFile.getParent())) {
-                            VfsUtil.copyFile(this, checkerFile, directory);
-                            checkerFile.delete(this);
-                        }
-                        PsiElement interactor = task.interactor == null ? null : JavaPsiFacade.getInstance(project).findClass(task.interactor, GlobalSearchScope.allScope(project));
-                        VirtualFile interactorFile = interactor == null ? null : interactor.getContainingFile() == null ? null : interactor.getContainingFile().getVirtualFile();
-                        if (interactorFile != null && mainFile != null && interactorFile.getParent().equals(mainFile.getParent())) {
-                            VfsUtil.copyFile(this, interactorFile, directory);
-                            interactorFile.delete(this);
-                        }
-                        for (String testClass : TaskUtilities.testAndGeneratorClasses(task)) {
-                            VirtualFile testFile = FileUtilities.getFileByFQN(testClass, project);
-                            if (testFile != null) {
-                                VfsUtil.copyFile(this, testFile, directory);
-                                testFile.delete(this);
-                            }
-                        }
-                        VirtualFile taskFile = FileUtilities.getFile(project, TaskUtilities.getTaskFileLocation(task.location, task.name));
-                        if (taskFile != null) {
-                            VfsUtil.copyFile(this, taskFile, directory);
-                            taskFile.delete(this);
-                        }
-                        manager.removeConfiguration(manager.getSelectedConfiguration());
-                        setOtherConfiguration(manager, task);
-                        Messenger.publishMessage("Configuration '" + configuration.getName() + "' successfully archived",
-                                NotificationType.INFORMATION);
-                    } catch (IOException e) {
-                        Messenger.publishMessage("Error archiving configuration '" + configuration.getName() +
-                                "' caused by " + e.getMessage(), NotificationType.ERROR);
-                        Messenger.publishMessage("Configuration not deleted", NotificationType.WARNING);
-                    }
+        }
+        // single-test configurations of the tasks that are gone
+        for (RunnerAndConfigurationSettings settings : manager.getAllSettings()) {
+            if (settings.getConfiguration() instanceof TaskConfiguration
+                    && ((TaskConfiguration) settings.getConfiguration()).getOnlyTests() != null) {
+                Task task = ((TaskConfiguration) settings.getConfiguration()).getConfiguration();
+                if (task == null || TaskUtilities.findTaskFile(project, task) == null) {
+                    manager.removeConfiguration(settings);
                 }
-            });
+            }
+        }
+        if (last != null) {
+            setOtherConfiguration(manager, last);
+            Messenger.publishMessage(done == 1 ? "Task " + last.name + " is done with" : done + " tasks are done with",
+                    NotificationType.INFORMATION);
         }
     }
 
+    /**
+     * Moves the task of a run configuration, with everything that belongs to it, to the archive directory
+     * and removes the configuration.
+     *
+     * @return whether it worked
+     */
+    public static boolean archive(final Project project, final RunnerAndConfigurationSettings settings) {
+        final RunManager manager = RunManager.getInstance(project);
+        final RunConfiguration configuration = settings.getConfiguration();
+        if (!(configuration instanceof TaskConfiguration)) {
+            return false;
+        }
+        final boolean[] done = new boolean[1];
+        final Task task = ((TaskConfiguration) configuration).getConfiguration();
+        String archiveDir = Utilities.getData(project).archiveDirectory;
+        String dateAndContest = getDateAndContest(task);
+        final VirtualFile directory = FileUtilities.createDirectoryIfMissing(project, archiveDir + "/" + dateAndContest);
+        if (directory == null) {
+            Messenger.publishMessage("Cannot create directory '" + archiveDir + "/" + dateAndContest + "' in archive",
+                    NotificationType.ERROR);
+            return false;
+        }
+        if (!TaskUtilities.isKotlinTask(project, task) && !TaskUtilities.hasOwnDirectory(task)) {
+            CodeGenerationUtilities.createUnitTest(task, project);
+        }
+        // the tester and the task files are written behind the IDE's back: look at the directory again,
+        // or what is copied is only what the IDE happened to know about
+        VirtualFile toRefresh = task.location == null ? null : FileUtilities.getFile(project, task.location);
+        if (toRefresh != null) {
+            VfsUtil.markDirtyAndRefresh(false, true, true, toRefresh);
+        }
+        ApplicationManager.getApplication().runWriteAction(new Runnable() {
+            public void run() {
+                try {
+                    if (TaskUtilities.hasOwnDirectory(task)) {
+                        VirtualFile taskDirectory = FileUtilities.getFile(project, task.location);
+                        if (taskDirectory != null) {
+                            VirtualFile existing = directory.findChild(taskDirectory.getName());
+                            if (existing != null) {
+                                existing.delete(this);
+                            }
+                            VfsUtil.copy(this, taskDirectory, directory);
+                            taskDirectory.delete(this);
+                        }
+                        manager.removeConfiguration(settings);
+                        done[0] = true;
+                        return;
+                    }
+                    VirtualFile mainFile = FileUtilities.getFileByFQN(task.taskClass, project);
+                    if (mainFile != null) {
+                        VfsUtil.copyFile(this, mainFile, directory);
+                        mainFile.delete(this);
+                    }
+                    PsiElement checker = JavaPsiFacade.getInstance(project).findClass(task.checkerClass, GlobalSearchScope.allScope(project));
+                    VirtualFile checkerFile = checker == null ? null : checker.getContainingFile() == null ? null : checker.getContainingFile().getVirtualFile();
+                    if (checkerFile != null && mainFile != null && checkerFile.getParent().equals(mainFile.getParent())) {
+                        VfsUtil.copyFile(this, checkerFile, directory);
+                        checkerFile.delete(this);
+                    }
+                    PsiElement interactor = task.interactor == null ? null : JavaPsiFacade.getInstance(project).findClass(task.interactor, GlobalSearchScope.allScope(project));
+                    VirtualFile interactorFile = interactor == null ? null : interactor.getContainingFile() == null ? null : interactor.getContainingFile().getVirtualFile();
+                    if (interactorFile != null && mainFile != null && interactorFile.getParent().equals(mainFile.getParent())) {
+                        VfsUtil.copyFile(this, interactorFile, directory);
+                        interactorFile.delete(this);
+                    }
+                    for (String testClass : TaskUtilities.testAndGeneratorClasses(task)) {
+                        VirtualFile testFile = FileUtilities.getFileByFQN(testClass, project);
+                        if (testFile != null) {
+                            VfsUtil.copyFile(this, testFile, directory);
+                            testFile.delete(this);
+                        }
+                    }
+                    VirtualFile taskFile = FileUtilities.getFile(project, TaskUtilities.getTaskFileLocation(task.location, task.name));
+                    if (taskFile != null) {
+                        VfsUtil.copyFile(this, taskFile, directory);
+                        taskFile.delete(this);
+                    }
+                    manager.removeConfiguration(settings);
+                    done[0] = true;
+                } catch (IOException e) {
+                    Messenger.publishMessage("Error archiving configuration '" + configuration.getName() +
+                            "' caused by " + e.getMessage(), NotificationType.ERROR);
+                    Messenger.publishMessage("Configuration not deleted", NotificationType.WARNING);
+                }
+            }
+        });
+        return done[0];
+    }
 
-    private String getDateAndContest(Task task) {
+    private static String getDateAndContest(Task task) {
         String yearAndMonth = task.date.trim();
         int position = yearAndMonth.indexOf('.');
         if (position != -1) {

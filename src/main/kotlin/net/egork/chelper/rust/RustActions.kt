@@ -19,6 +19,7 @@ import com.intellij.openapi.vfs.VfsUtil
 import com.intellij.ui.components.JBCheckBox
 import com.intellij.ui.components.JBTextField
 import com.intellij.util.ui.FormBuilder
+import net.egork.chelper.ArchiveDialog
 import net.egork.chelper.submit.Submissions
 import net.egork.chelper.submit.Web
 import net.egork.chelper.util.Messenger
@@ -194,13 +195,34 @@ object RustActions {
         }
     }
 
+    private val ARCHIVE_ACTIONS = listOf("Skip", "Delete", "Archive", "Archive with tests")
+
+    /**
+     * Archives a contest: a dialog lists its tasks, and each is skipped, deleted, archived, or archived
+     * together with its tests. The contest of the current task is the one shown first.
+     */
     fun archive(workspace: RustWorkspace) {
-        val task = requireTask(workspace) ?: return
-        val choice = Messages.showDialog(workspace.project, "Archive task $task?", "Archive Task",
-            arrayOf("Archive", "Archive with Tests", "Cancel"), 0, Messages.getQuestionIcon())
-        when (choice) {
-            0 -> remove(workspace, task, RustTasks.Archive.SOLUTION)
-            1 -> remove(workspace, task, RustTasks.Archive.SOLUTION_AND_TESTS)
+        val project = workspace.project
+        val current = currentTask(workspace)
+        // the tasks are read from disk: not on the UI thread
+        ApplicationManager.getApplication().executeOnPooledThread {
+            val contests = RustTasks.contests(workspace)
+            ApplicationManager.getApplication().invokeLater({
+                if (contests.isEmpty()) {
+                    Messenger.publishMessage("There are no tasks to archive", NotificationType.INFORMATION)
+                    return@invokeLater
+                }
+                val initial = contests.entries.firstOrNull { current != null && current in it.value }?.key
+                val chosen = ArchiveDialog.ask(project, contests.mapValues { entry -> entry.value.map { it to it } },
+                    initial, ARCHIVE_ACTIONS, 2) ?: return@invokeLater
+                remove(workspace, chosen.map { (task, action) ->
+                    task to when (action) {
+                        1 -> RustTasks.Archive.DELETE
+                        3 -> RustTasks.Archive.SOLUTION_AND_TESTS
+                        else -> RustTasks.Archive.SOLUTION
+                    }
+                })
+            }, project.disposed)
         }
     }
 
@@ -209,34 +231,42 @@ object RustActions {
         val choice = Messages.showYesNoDialog(workspace.project, "Delete task $task with its tests?", "Delete Task",
             Messages.getWarningIcon())
         if (choice == Messages.YES) {
-            remove(workspace, task, RustTasks.Archive.DELETE)
+            remove(workspace, listOf(task to RustTasks.Archive.DELETE))
         }
     }
 
-    private fun remove(workspace: RustWorkspace, task: String, mode: RustTasks.Archive) {
+    private fun remove(workspace: RustWorkspace, tasks: List<Pair<String, RustTasks.Archive>>) {
+        if (tasks.isEmpty()) {
+            return
+        }
         val project = workspace.project
         FileDocumentManager.getInstance().saveAllDocuments()
+        val names = tasks.map { it.first }.toSet()
         val editors = FileEditorManager.getInstance(project)
         for (file in editors.openFiles) {
-            if (workspace.taskOf(file) == task) {
+            if (workspace.taskOf(file) in names) {
                 editors.closeFile(file)
             }
         }
         // moving and deleting files is not for the UI thread; the run configurations go only if it worked
         ApplicationManager.getApplication().executeOnPooledThread {
-            val done = try {
-                RustTasks.archive(workspace, task, mode)
-                true
-            } catch (e: Exception) {
-                Messenger.publishMessage("Could not archive $task: ${e.message}", NotificationType.ERROR)
-                false
+            val done = ArrayList<String>()
+            for ((task, mode) in tasks) {
+                try {
+                    RustTasks.archive(workspace, task, mode)
+                    done.add(task)
+                } catch (e: Exception) {
+                    Messenger.publishMessage("Could not archive $task: ${e.message}", NotificationType.ERROR)
+                }
             }
             workspace.virtualFile(workspace.root)?.let { VfsUtil.markDirtyAndRefresh(true, true, true, it) }
-            if (done) {
-                ApplicationManager.getApplication().invokeLater({
-                    RustSupport.removeConfigurations(project, task)
-                }, project.disposed)
-            }
+            ApplicationManager.getApplication().invokeLater({
+                done.forEach { RustSupport.removeConfigurations(project, it) }
+                if (done.isNotEmpty()) {
+                    Messenger.publishMessage(if (done.size == 1) "Task ${done[0]} is done with" else
+                        "${done.size} tasks are done with", NotificationType.INFORMATION)
+                }
+            }, project.disposed)
         }
     }
 

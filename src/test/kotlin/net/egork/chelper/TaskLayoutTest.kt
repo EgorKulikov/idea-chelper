@@ -116,6 +116,30 @@ class TaskLayoutTest : JavaCodeInsightFixtureTestCase() {
         assertEquals("edited by hand\n", File(directory, "tests/1.in").readText())
         assertEquals("added by hand\n", File(directory, "tests/2.in").readText())
         assertEquals("https://codeforces.com/contest/1/problem/B", TaskFiles.load(File(directory, "task.json")).url)
+
+        // archiving: the directory of the task moves to the archive, its run configuration goes
+        val second = Task(
+            "B. Diverse Strings", TestType.SINGLE, StreamConfiguration.STANDARD, StreamConfiguration.STANDARD,
+            arrayOf(Test("1\n", "1\n")), null, "-Xmx256M", "Main", "BDiverseStrings",
+            TokenChecker::class.java.canonicalName, "", arrayOfNulls<String>(0), null, "Codeforces - Kotlin Heroes",
+            true, null, null, false, false
+        )
+        NewTaskDefaultAction.createTaskInDefaultDirectory(project, second, true)
+        val manager = RunManager.getInstance(project)
+        val first = manager.allSettings.single { (it.configuration as? TaskConfiguration)?.configuration?.name == parsed.name }
+        val other = manager.allSettings.single { (it.configuration as? TaskConfiguration)?.configuration?.name == second.name }
+        assertTrue(net.egork.chelper.actions.ArchiveAction.archive(project, first))
+        assertFalse(directory.exists())
+        val archived = File(root, "archive").walkTopDown().filter { it.name == "task.json" }.toList()
+        assertEquals(1, archived.size)
+        assertEquals("a_minutes_before_the_new_year", archived[0].parentFile.name)
+        assertTrue(archived[0].parentFile.parentFile.name, archived[0].parentFile.parentFile.name.endsWith("Kotlin Heroes"))
+        assertEquals("edited by hand\n", File(archived[0].parentFile, "tests/1.in").readText())
+        assertFalse(manager.allSettings.contains(first))
+        // deleting: nothing is kept
+        assertTrue(net.egork.chelper.actions.DeleteTaskAction.delete(project, other))
+        assertFalse(File(root, "src/tasks/b_diverse_strings").exists())
+        assertTrue(manager.allSettings.none { it.configuration is TaskConfiguration })
     }
 
     fun testTemplatesLiveInTheirDirectory() {

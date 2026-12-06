@@ -155,6 +155,14 @@ interactions, as classes to choose or as one-line calls on the runner:
 Programs are run in the directory of the task. A task Competitive Companion reports as interactive is
 created interactive.
 
+### Archiving
+
+*Archive Task* (Alt+F6) is for a whole contest. Its dialog shows the tasks of one contest, the one the current
+task belongs to unless you pick another, with what to do with each: skip, delete or archive ("All tasks" sets
+them all at once). An archived task moves, with its folder, to the archive directory of the project under
+`<year.month>/<date> - <contest>/`. *Delete Task* removes the current task alone, and *Restore Task* brings an
+archived one back.
+
 ### Getting tasks from the browser
 
 The plugin listens on port 4243. [Competitive Companion](https://github.com/jmerle/competitive-companion)
@@ -211,8 +219,9 @@ it is: the `build.rs` of a task crate writes the submission to `main/src/main.rs
 - **Submit Solution** builds the task and runs `submitter <url> rust main/src/main.rs`, showing the
   submission in the *Submissions* tool window (see [Submitting](#submitting)); for sites the submitter does
   not know, the source is copied to the clipboard instead.
-- **Archive Task** moves the solution to `archive/<year>/<month>/<date> - <contest>/`, optionally turning the
-  task with its tests into a test of the library under `algo_lib/tests`; **Delete Task** just removes it.
+- **Archive Task** archives a contest, see [Archiving](#archiving): a solution goes to
+  `archive/<year>/<month>/<date> - <contest>/`, and "Archive with tests" also turns the task with its tests
+  into a test of the library under `algo_lib/tests`. **Delete Task** removes the current task.
 
 For a workspace inside WSL opened from Windows, cargo and the submitter are run inside that distribution, in
 a login shell, so they have to be on the `PATH` there.

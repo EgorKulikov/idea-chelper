@@ -162,6 +162,27 @@ class RustTaskTest : JavaCodeInsightFixtureTestCase() {
         assertEquals(manifest, File(root, "Cargo.toml").readText())
     }
 
+    fun testContestsForTheArchiveDialog() {
+        val workspace = RustWorkspace.of(project)!!
+        RustTasks.create(workspace, RustTasks.parse(json("B. Second")))
+        RustTasks.create(workspace, RustTasks.parse(json("A. First")))
+        RustTasks.create(workspace, RustTasks.parse(json("Z. Elsewhere").replace("Codeforces - Probe Round", "AtCoder - Other Contest")))
+        RustTasks.create(workspace, RustTasks.manualTask("Scratch", "single", false, 0).also { it.addProperty("group", "") })
+        val contests = RustTasks.contests(workspace)
+        assertEquals(listOf(ArchiveDialog.NO_CONTEST, "AtCoder - Other Contest", "Codeforces - Probe Round"), contests.keys.toList())
+        assertEquals(listOf("a_first", "b_second"), contests["Codeforces - Probe Round"])
+        assertEquals(listOf("scratch"), contests[ArchiveDialog.NO_CONTEST])
+
+        // the dialog starts on the given contest with the default action for every task of it
+        val dialog = ArchiveDialog(project, contests.mapValues { entry -> entry.value.map { it to it } },
+            "Codeforces - Probe Round", listOf("Skip", "Delete", "Archive", "Archive with tests"), 2)
+        try {
+            assertEquals(listOf("a_first" to 2, "b_second" to 2), dialog.chosen())
+        } finally {
+            dialog.close(com.intellij.openapi.ui.DialogWrapper.CANCEL_EXIT_CODE)
+        }
+    }
+
     fun testOrdinaryProjectIsNotAWorkspace() {
         File(root, "templates").deleteRecursively()
         project.getService(RustWorkspace.Holder::class.java).forget()

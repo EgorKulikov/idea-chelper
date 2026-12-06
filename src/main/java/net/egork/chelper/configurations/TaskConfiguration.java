@@ -4,7 +4,13 @@ import com.intellij.compiler.options.MakeProjectStepBeforeRun;
 import com.intellij.execution.BeforeRunTask;
 import com.intellij.execution.DefaultExecutionResult;
 import com.intellij.execution.ExecutionResult;
+import com.intellij.execution.process.ProcessEvent;
 import com.intellij.execution.process.ProcessHandler;
+import com.intellij.execution.process.ProcessListener;
+import com.intellij.openapi.vfs.LocalFileSystem;
+import net.egork.chelper.tester.NewTester;
+import java.io.File;
+import java.io.IOException;
 import com.intellij.execution.runners.ProgramRunner;
 import com.intellij.execution.testframework.actions.AbstractRerunFailedTestsAction;
 import com.intellij.execution.testframework.sm.SMTestRunnerConnectionUtil;
@@ -43,6 +49,8 @@ import java.util.*;
 public class TaskConfiguration extends ModuleBasedConfiguration<JavaRunConfigurationModule, Element> {
     private Task configuration;
     private int[] onlyTests;
+    private static final long STRESS_REQUEST_LIFETIME = 120000;
+    private volatile long stressRequestedAt;
 
     public TaskConfiguration(String name, Project project, Task configuration, ConfigurationFactory factory) {
         super(name, new JavaRunConfigurationModule(project, true), factory);
@@ -86,14 +94,52 @@ public class TaskConfiguration extends ModuleBasedConfiguration<JavaRunConfigura
         if (task == null || task.location == null || task.taskClass == null) {
             throw new ExecutionException("Task is not configured");
         }
+        boolean stress = System.currentTimeMillis() - stressRequestedAt < STRESS_REQUEST_LIFETIME;
+        stressRequestedAt = 0;
+        if (stress) {
+            return createState(executor, env, null, true);
+        }
         ExecuteUtils.allowSlowOperations(() -> TaskUtilities.createSourceFile(task, getProject()));
-        return createState(executor, env, onlyTests);
+        return createState(executor, env, onlyTests, false);
+    }
+
+    /**
+     * Makes the next run, if it starts soon, a stress test: tests come from the task's generator one by
+     * one until the solution fails.
+     */
+    public void requestStressTest() {
+        stressRequestedAt = System.currentTimeMillis();
+    }
+
+    /**
+     * The tester may have added a test to the task file; pick it up.
+     */
+    private void reloadFromFile() {
+        Task current = configuration;
+        String basePath = getProject().getBasePath();
+        if (current == null || current.location == null || current.name == null || basePath == null) {
+            return;
+        }
+        File file = new File(basePath, TaskUtilities.getTaskFileLocation(current.location, current.name));
+        try {
+            Task loaded = TaskUtilities.mapper.readValue(file, Task.class);
+            if (loaded != null && loaded.tests != null) {
+                configuration = loaded.setTemplate(current.template);
+            }
+        } catch (IOException ignored) {
+        }
+        LocalFileSystem.getInstance().refreshAndFindFileByIoFile(file);
+    }
+
+    RunProfileState createState(@NotNull Executor executor, @NotNull ExecutionEnvironment env, int[] tests) {
+        return createState(executor, env, tests, false);
     }
 
     /**
      * @param tests indices of the tests to run, null for all of them
      */
-    RunProfileState createState(@NotNull final Executor executor, @NotNull ExecutionEnvironment env, final int[] tests) {
+    RunProfileState createState(@NotNull final Executor executor, @NotNull ExecutionEnvironment env, final int[] tests,
+                                final boolean stress) {
         final Project project = getProject();
         final Task task = configuration;
         final TaskConfiguration self = this;
@@ -108,6 +154,14 @@ public class TaskConfiguration extends ModuleBasedConfiguration<JavaRunConfigura
             public ExecutionResult execute(@NotNull Executor executor, @NotNull ProgramRunner<?> runner)
                     throws ExecutionException {
                 ProcessHandler handler = startProcess();
+                if (stress) {
+                    handler.addProcessListener(new ProcessListener() {
+                        @Override
+                        public void processTerminated(@NotNull ProcessEvent event) {
+                            ApplicationManager.getApplication().invokeLater(self::reloadFromFile);
+                        }
+                    });
+                }
                 TaskTestConsoleProperties properties = new TaskTestConsoleProperties(self, executor);
                 ConsoleView console = SMTestRunnerConnectionUtil.createAndAttachConsole("CHelper", handler, properties);
                 DefaultExecutionResult result = new DefaultExecutionResult(console, handler,
@@ -156,7 +210,9 @@ public class TaskConfiguration extends ModuleBasedConfiguration<JavaRunConfigura
                 }
                 String taskFileName = TaskUtilities.getTaskFileLocation(task.location, task.name);
                 parameters.getProgramParametersList().add(taskFileName);
-                if (tests != null) {
+                if (stress) {
+                    parameters.getProgramParametersList().add(NewTester.STRESS);
+                } else if (tests != null) {
                     for (int test : tests) {
                         parameters.getProgramParametersList().add(Integer.toString(test));
                     }

@@ -74,6 +74,18 @@ public class TaskUtilities {
         return null;
     }
 
+    /**
+     * @return the helper classes that live next to the task and travel with it
+     */
+    public static String[] testAndGeneratorClasses(Task task) {
+        if (task.generator == null || task.generator.isEmpty()) {
+            return task.testClasses;
+        }
+        String[] result = java.util.Arrays.copyOf(task.testClasses, task.testClasses.length + 1);
+        result[task.testClasses.length] = task.generator;
+        return result;
+    }
+
     public static boolean isKotlinTask(Project project, Task task) {
         VirtualFile file = findTaskFile(project, task);
         return file != null && "kt".equals(file.getExtension());

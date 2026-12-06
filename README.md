@@ -73,6 +73,24 @@ nothing needs are dropped. Everything ends up in one file in the default package
 - keep top-level names unique across the library (overloads are fine); a clash is reported when the
   submission is built.
 
+### Tests and stress testing
+
+Running a task shows its tests in the test runner window: one node per test, a diff for wrong answers,
+*Rerun Failed Tests*, and *Run* on a single test in the tree.
+
+Tests come from three places:
+
+- the tests stored with the task (*Edit Tests*);
+- test classes: a class with a method annotated `@TestCase` that returns a collection of tests, all of which
+  are run every time;
+- a test generator, used by *Stress Test*: a class implementing `TestGenerator`, whose `generate(iteration)`
+  returns one test per call. The solution runs on these tests one after another until the verdict is not OK;
+  that test is then added to the tests stored with the task. The first press of *Stress Test* creates the
+  generator from `TestGeneratorClass.template` / `TestGeneratorClassKotlin.template`; press it again to run.
+  A generated test may have no expected output, in which case only crashes and the checker's verdict count;
+  to compare with a slow solution, compute the expected output in the generator. Stop the run with the
+  stop button if nothing fails.
+
 ### Getting tasks from the browser
 
 The plugin listens on port 4243. [Competitive Companion](https://github.com/jmerle/competitive-companion)

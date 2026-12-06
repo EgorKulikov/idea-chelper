@@ -140,6 +140,11 @@ class KotlinInlinerTest : LightJavaCodeInsightFixtureTestCase() {
         assertEquals(task.url, stored.url)
         assertEquals("tasks.TaskX", stored.taskClass)
 
+        val generator = net.egork.chelper.codegeneration.CodeGenerationUtilities.createGeneratorStub("tasks", "TaskXGenerator", project)
+        assertTrue(generator, generator.contains("package tasks"))
+        assertTrue(generator, generator.contains("class TaskXGenerator : TestGenerator"))
+        assertTrue(generator, generator.contains("override fun generate(iteration: Int): Test"))
+
         net.egork.chelper.util.TaskUtilities.createSourceFile(task, project)
         val main = net.egork.chelper.util.FileUtilities.getFile(project, "output/Main.kt")
         assertNotNull("generated submission", main)

@@ -30,6 +30,9 @@ public class NewTester {
     private static volatile Throwable lastException;
     private static String lastOutput;
 
+    /** Second argument that switches the tester to stress testing. */
+    public static final String STRESS = "--stress";
+
     // same scheme as the tester of rust_algo: labels in cyan, good news in green, bad news in red
     private static final boolean COLORS = Boolean.getBoolean("chelper.colors");
     private static final String CYAN = "\u001B[36m";
@@ -107,9 +110,10 @@ public class NewTester {
         maximalTime = 0;
         ok = true;
         String taskFileName = args[0];
-        // the rest of the arguments, if any, are the indices of the tests to run
+        boolean stress = args.length > 1 && STRESS.equals(args[1]);
+        // otherwise the rest of the arguments, if any, are the indices of the tests to run
         Set<Integer> selected = null;
-        if (args.length > 1) {
+        if (args.length > 1 && !stress) {
             selected = new HashSet<Integer>();
             for (int i = 1; i < args.length; i++) {
                 selected.add(Integer.parseInt(args[i]));
@@ -159,6 +163,10 @@ public class NewTester {
             System.out.println(label(task.contestName + " - " + task.name));
         }
         System.out.println("------------------------------------------------------------------");
+        if (stress) {
+            return stress(task, new File(taskFileName), readerClass, writerClass, taskClass, checkerClass,
+                    interactorClass);
+        }
         for (Test test : tests) {
             if (selected != null && !selected.contains(test.index)) {
                 verdicts.add(Verdict.SKIPPED);
@@ -318,6 +326,84 @@ public class NewTester {
             e.printStackTrace(System.out);
             verdicts.add(new Verdict(Verdict.VerdictType.RTE, e.getClass().getSimpleName()));
             ok = false;
+        }
+    }
+
+    /**
+     * Runs the solution on tests from the task's generator until one fails, then stores that test in the
+     * task file so that it is run with the other tests from now on.
+     */
+    private static boolean stress(Task task, File taskFile, Class readerClass, Class writerClass, Class taskClass,
+                                  Class checkerClass, Class interactorClass) throws IOException,
+            ClassNotFoundException, NoSuchMethodException, InstantiationException, IllegalAccessException,
+            InvocationTargetException {
+        if (task.generator == null || task.generator.isEmpty()) {
+            System.out.println(bad("The task has no test generator"));
+            return false;
+        }
+        Class generatorClass = Class.forName(task.generator);
+        Object generator = generatorClass.getConstructor().newInstance();
+        Method generate = generator instanceof TestGenerator ? null : generatorClass.getMethod("generate", int.class);
+        String name = "Stress test";
+        serviceMessage("testStarted", "name", name, "captureStandardOutput", "true");
+        PrintStream console = System.out;
+        long start = System.currentTimeMillis();
+        long lastReport = start;
+        for (int iteration = 0; ; iteration++) {
+            Test generated;
+            try {
+                generated = generate == null ? ((TestGenerator) generator).generate(iteration)
+                        : (Test) generate.invoke(generator, iteration);
+            } catch (Throwable e) {
+                if (e instanceof InvocationTargetException) {
+                    e = e.getCause();
+                }
+                console.println(bad("The generator failed on iteration " + iteration + ":"));
+                e.printStackTrace(console);
+                serviceMessage("testFailed", "name", name, "message", "The generator failed");
+                serviceMessage("testFinished", "name", name);
+                return false;
+            }
+            Test test = new Test(generated.input, generated.output, task.tests.length, true);
+            List<Verdict> verdicts = new ArrayList<Verdict>();
+            ByteArrayOutputStream details = new ByteArrayOutputStream();
+            PrintStream captured = new PrintStream(details, true);
+            lastOutput = null;
+            System.setOut(captured);
+            try {
+                if (task.interactive) {
+                    runInteractiveTask(verdicts, task, readerClass, writerClass, taskClass, interactorClass, test, false);
+                } else {
+                    runClassicTask(verdicts, task, readerClass, writerClass, taskClass, checkerClass, task.testType,
+                            false, test);
+                }
+            } finally {
+                captured.flush();
+                System.setOut(console);
+            }
+            Verdict verdict = verdicts.get(verdicts.size() - 1);
+            if (verdict.type != Verdict.VerdictType.OK && verdict.type != Verdict.VerdictType.UNDECIDED) {
+                console.println(label("Failed on iteration " + iteration + ":"));
+                console.write(details.toByteArray());
+                console.flush();
+                Test[] tests = Arrays.copyOf(task.tests, task.tests.length + 1);
+                tests[task.tests.length] = test;
+                mapper.writeValue(taskFile, task.setTests(tests));
+                console.println(label("Added to the task as test #" + test.index));
+                if (lastOutput != null && test.output != null) {
+                    serviceMessage("testFailed", "name", name, "message", verdict.toString(),
+                            "type", "comparisonFailure", "expected", test.output, "actual", lastOutput);
+                } else {
+                    serviceMessage("testFailed", "name", name, "message", verdict.toString());
+                }
+                serviceMessage("testFinished", "name", name);
+                return false;
+            }
+            long now = System.currentTimeMillis();
+            if (now - lastReport >= 1000) {
+                lastReport = now;
+                console.println((iteration + 1) + " tests passed in " + (now - start) / 1000 + " s.");
+            }
         }
     }
 

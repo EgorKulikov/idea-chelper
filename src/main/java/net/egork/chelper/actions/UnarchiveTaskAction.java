@@ -78,7 +78,7 @@ public class UnarchiveTaskAction extends CHelperAction {
         List<String> toCopy = new ArrayList<String>();
         toCopy.add(task.taskClass);
         toCopy.add(task.checkerClass);
-        Collections.addAll(toCopy, task.testClasses);
+        Collections.addAll(toCopy, TaskUtilities.testAndGeneratorClasses(task));
         String aPackage = FileUtilities.getPackage(FileUtilities.getPsiDirectory(project, task.location));
         if (aPackage == null || aPackage.isEmpty()) {
             int result = JOptionPane.showOptionDialog(null, "Task location is not under source or in default" +

@@ -20,7 +20,7 @@ class PluginTest : LightJavaCodeInsightFixtureTestCase() {
         val actions = ActionManager.getInstance()
         for (id in listOf(
             "newTaskCustom", "editTests", "archiveTask", "deleteTask", "newTask", "codeforces", "copySource",
-            "submitTask", "editProjectProperties", "unarchiveTask", "editTask", "bulkAdd", "CHelper.Group",
+            "submitTask", "stressTest", "editProjectProperties", "unarchiveTask", "editTask", "bulkAdd", "CHelper.Group",
         )) {
             assertNotNull("action $id", actions.getAction(id))
         }
@@ -31,9 +31,12 @@ class PluginTest : LightJavaCodeInsightFixtureTestCase() {
 
     fun testTaskJsonKeepsUrl() {
         val task = sampleTask("TaskA", "main.TaskA").setUrl("https://codeforces.com/contest/1/problem/A")
+            .setGenerator("main.TaskAGenerator")
         val json = TaskUtilities.mapper.writeValueAsString(task)
         val restored = TaskUtilities.mapper.readValue(json, Task::class.java)
         assertEquals(task.url, restored.url)
+        assertEquals("main.TaskAGenerator", restored.generator)
+        assertEquals("main.TaskAGenerator", restored.setTests(restored.tests).setUrl("x").generator)
         assertEquals("main.TaskA", restored.taskClass)
         // files written by older versions have no url
         val old = TaskUtilities.mapper.readValue(json.replace(Regex(",?\\s*\"url\"\\s*:\\s*\"[^\"]*\""), ""), Task::class.java)

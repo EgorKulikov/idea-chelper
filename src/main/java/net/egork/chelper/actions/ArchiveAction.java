@@ -74,7 +74,7 @@ public class ArchiveAction extends CHelperAction {
                             VfsUtil.copyFile(this, interactorFile, directory);
                             interactorFile.delete(this);
                         }
-                        for (String testClass : task.testClasses) {
+                        for (String testClass : TaskUtilities.testAndGeneratorClasses(task)) {
                             VirtualFile testFile = FileUtilities.getFileByFQN(testClass, project);
                             if (testFile != null) {
                                 VfsUtil.copyFile(this, testFile, directory);

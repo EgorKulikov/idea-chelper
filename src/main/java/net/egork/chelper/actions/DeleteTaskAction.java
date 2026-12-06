@@ -61,7 +61,7 @@ public class DeleteTaskAction extends CHelperAction {
                         if (interactorFile != null && mainFile != null && interactorFile.getParent().equals(mainFile.getParent())) {
                             interactorFile.delete(this);
                         }
-                        for (String testClass : task.testClasses) {
+                        for (String testClass : TaskUtilities.testAndGeneratorClasses(task)) {
                             PsiElement test = JavaPsiFacade.getInstance(project).findClass(testClass, GlobalSearchScope.allScope(project));
                             VirtualFile testFile = test == null ? null : test.getContainingFile() == null ? null : test.getContainingFile().getVirtualFile();
                             if (testFile != null) {

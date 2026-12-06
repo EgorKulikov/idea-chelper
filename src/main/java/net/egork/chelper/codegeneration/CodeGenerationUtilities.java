@@ -94,6 +94,57 @@ public class CodeGenerationUtilities {
         return template;
     }
 
+    /**
+     * @return source of a new stress test generator, in the language of the project
+     */
+    public static String createGeneratorStub(String location, String name, Project project) {
+        String packageName = FileUtilities.getPackage(FileUtilities.getPsiDirectory(project, location));
+        String template;
+        if (isKotlin(project)) {
+            template = kotlinTemplate(project, "TestGeneratorClassKotlin.template", "package %package%\n" +
+                    "\n" +
+                    "import net.egork.chelper.task.Test\n" +
+                    "import net.egork.chelper.tester.TestGenerator\n" +
+                    "import java.util.Random\n" +
+                    "\n" +
+                    "class %GeneratorClass% : TestGenerator {\n" +
+                    "    private val random = Random(239)\n" +
+                    "\n" +
+                    "    // called with 0, 1, 2, ... until the solution fails; the failing test is added to the task\n" +
+                    "    override fun generate(iteration: Int): Test {\n" +
+                    "        val input = StringBuilder()\n" +
+                    "        // the expected output may be null: then only crashes and the checker's verdict count\n" +
+                    "        return Test(input.toString(), null)\n" +
+                    "    }\n" +
+                    "}\n");
+        } else {
+            String fileName = "TestGeneratorClass.template";
+            VirtualFile file = FileUtilities.getFile(project, fileName);
+            template = file == null ? null : FileUtilities.readTextFile(file);
+            if (template == null) {
+                template = "package %package%;\n" +
+                        "\n" +
+                        "import net.egork.chelper.task.Test;\n" +
+                        "import net.egork.chelper.tester.TestGenerator;\n" +
+                        "\n" +
+                        "import java.util.Random;\n" +
+                        "\n" +
+                        "public class %GeneratorClass% implements TestGenerator {\n" +
+                        "    private final Random random = new Random(239);\n" +
+                        "\n" +
+                        "    // called with 0, 1, 2, ... until the solution fails; the failing test is added to the task\n" +
+                        "    public Test generate(int iteration) {\n" +
+                        "        StringBuilder input = new StringBuilder();\n" +
+                        "        // the expected output may be null: then only crashes and the checker's verdict count\n" +
+                        "        return new Test(input.toString(), null);\n" +
+                        "    }\n" +
+                        "}\n";
+                FileUtilities.writeTextFile(ProjectUtil.guessProjectDir(project), fileName, template);
+            }
+        }
+        return new Template(template).apply("package", packageName, "GeneratorClass", name);
+    }
+
     private static boolean isKotlin(Project project) {
         return Utilities.getData(project) != null && Utilities.getData(project).isKotlin();
     }

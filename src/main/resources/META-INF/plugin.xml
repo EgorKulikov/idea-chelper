@@ -55,6 +55,9 @@
                 description="Builds the submission file and sends it to the judge with the submitter tool">
             <keyboard-shortcut keymap="$default" first-keystroke="alt F9"/>
         </action>
+        <action id="stressTest" class="net.egork.chelper.actions.StressTestAction" text="Stress Test"
+                icon="AllIcons.Actions.Lightning"
+                description="Runs the solution on generated tests until one fails and adds that test to the task"/>
         <action id="editProjectProperties" class="net.egork.chelper.actions.EditProjectProperties"
                 icon="/icons/settings.png"
                 text="Edit CHelper Project Settings"/>
@@ -70,6 +73,7 @@
             <separator/>
             <reference ref="newTask"/>
             <reference ref="editTests"/>
+            <reference ref="stressTest"/>
             <reference ref="copySource"/>
             <reference ref="submitTask"/>
             <reference ref="editTask"/>

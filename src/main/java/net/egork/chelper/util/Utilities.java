@@ -39,7 +39,6 @@ import net.egork.chelper.checkers.TokenChecker;
 import net.egork.chelper.codegeneration.CodeGenerationUtilities;
 import net.egork.chelper.configurations.TaskConfiguration;
 import net.egork.chelper.configurations.TaskConfigurationType;
-import net.egork.chelper.parser.Parser;
 import net.egork.chelper.task.*;
 import net.egork.chelper.tester.NewTester;
 
@@ -64,7 +63,6 @@ public class Utilities {
             StreamConfiguration.STANDARD, new Test[0], null, "-Xmx256m -Xss64m", "Main", null,
             TokenChecker.class.getCanonicalName(), "", new String[0], null, "", true, null, null, false, false,
             "TaskClass.template");
-    private static Parser defaultParser = Parser.PARSERS[0];
 
     /**
      * Makes the project a CHelper project: registers its settings, starts the listeners (once) and
@@ -246,14 +244,6 @@ public class Utilities {
             manager.setSelectedConfiguration(configuration);
         }
         return configuration;
-    }
-
-    public static Parser getDefaultParser() {
-        return defaultParser;
-    }
-
-    public static void setDefaultParser(Parser defaultParser) {
-        Utilities.defaultParser = defaultParser;
     }
 
     public static void addProjectData(Project project, ProjectData data) {

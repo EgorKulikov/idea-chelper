@@ -92,10 +92,6 @@ public class TaskUtilities {
         return file != null && "kt".equals(file.getExtension());
     }
 
-    public static VirtualFile getFile(String location, String name, Project project) {
-        return FileUtilities.getFile(project, location + "/" + name + ".java");
-    }
-
     /**
      * @return path of the settings file of the task, relative to the project
      */

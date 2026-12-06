@@ -19,7 +19,6 @@ repositories {
 dependencies {
     implementation(project(":runtime"))
     compileOnly("com.fasterxml.jackson.core:jackson-databind:2.17.2")
-    implementation("commons-lang:commons-lang:2.6")
     implementation("org.json:json:20240303")
     implementation(files("lib/cojac.jar"))
 

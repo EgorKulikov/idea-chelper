@@ -9,7 +9,6 @@ import net.egork.chelper.task.Task;
 import net.egork.chelper.task.TaskFiles;
 import net.egork.chelper.task.Test;
 import net.egork.chelper.task.TestType;
-import net.egork.chelper.util.EncodingUtilities;
 import net.egork.chelper.util.InputReader;
 import net.egork.chelper.util.OutputWriter;
 
@@ -28,7 +27,6 @@ public class NewTester {
 
     private static boolean ok;
     private static long maximalTime;
-    private static volatile Throwable lastException;
     private static String lastOutput;
 
     /** Second argument that switches the tester to stress testing. */
@@ -124,18 +122,7 @@ public class NewTester {
                 selected.add(Integer.parseInt(args[i]));
             }
         }
-        Task task;
-        if (taskFileName.endsWith(".task")) {
-            InputReader input;
-            try {
-                input = new InputReader(new FileInputStream(taskFileName));
-            } catch (FileNotFoundException e) {
-                throw new RuntimeException(e);
-            }
-            task = Task.loadTask(input);
-        } else {
-            task = TaskFiles.load(new File(taskFileName));
-        }
+        Task task = TaskFiles.load(new File(taskFileName));
         String readerFQN = task.inputClass;
         String fqn = task.taskClass;
         List<Test> tests = new ArrayList<Test>(Arrays.asList(task.tests));
@@ -228,7 +215,6 @@ public class NewTester {
                 }
             }
         }
-        Thread.currentThread().join(100L);
         return ok;
     }
 
@@ -479,31 +465,5 @@ public class NewTester {
             for (int i = 0; i < count; i++)
                 solve.invoke(solver, i + 1, in, out);
         }
-    }
-
-    private static Collection<? extends Test> addGeneratedTests(String fqn, int initialTestCount)
-            throws ClassNotFoundException, NoSuchMethodException, InvocationTargetException, IllegalAccessException,
-            InstantiationException {
-        fqn += "Checker";
-        Class aClass = Class.forName(fqn);
-        Object checker = aClass.getConstructor().newInstance();
-        Method method = aClass.getMethod("generateTests");
-        //noinspection unchecked
-        Collection<? extends Test> tests = (Collection<? extends Test>) method.invoke(checker);
-        Collection<Test> result = new ArrayList<Test>(tests.size());
-        for (Test test : tests)
-            result.add(test.setIndex(initialTestCount++));
-        return result;
-    }
-
-    private static Test[] decode(String s) {
-        if ("empty".equals(s)) {
-            return new Test[0];
-        }
-        String[] tokens = s.split("::", -1);
-        Test[] tests = new Test[tokens.length];
-        for (int i = 0; i < tests.length; i++)
-            tests[i] = EncodingUtilities.decodeTest(i, tokens[i]);
-        return tests;
     }
 }

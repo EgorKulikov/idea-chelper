@@ -7,7 +7,7 @@ import com.intellij.openapi.project.Project;
 import com.intellij.openapi.util.Disposer;
 import com.intellij.openapi.wm.WindowManager;
 import net.egork.chelper.actions.NewTaskDefaultAction;
-import net.egork.chelper.parser.*;
+import net.egork.chelper.parser.JSONParser;
 import net.egork.chelper.task.Task;
 import net.egork.chelper.util.ExecuteUtils;
 import net.egork.chelper.util.Messenger;
@@ -23,9 +23,6 @@ import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.util.Collection;
-import java.util.Collections;
-import java.util.HashMap;
-import java.util.Map;
 
 /**
  * Listens on a local port for tasks sent by a browser extension (Competitive Companion speaks this
@@ -35,27 +32,7 @@ import java.util.Map;
  */
 public class ChromeParser {
     private static final int PORT = 4243;
-    private static final Map<String, Parser> TASK_PARSERS;
-
-    static {
-        Map<String, Parser> taskParsers = new HashMap<String, Parser>();
-        taskParsers.put("yandex", new YandexParser());
-        taskParsers.put("codeforces", new CodeforcesParser());
-        taskParsers.put("hackerrank", new HackerRankParser());
-        taskParsers.put("facebook", new FacebookParser());
-        taskParsers.put("usaco", new UsacoParser());
-        taskParsers.put("gcj", new GCJParser());
-        taskParsers.put("bayan", new BayanParser());
-        taskParsers.put("kattis", new KattisParser());
-        taskParsers.put("codechef", new CodeChefParser());
-        taskParsers.put("hackerearth", new HackerEarthParser());
-        taskParsers.put("atcoder", new AtCoderParser());
-        taskParsers.put("csacademy", new CSAcademyParser());
-        taskParsers.put("new-gcj", new NewGCJParser());
-        taskParsers.put("gcj3", new GCJ3Parser());
-        taskParsers.put("json", new JSONParser());
-        TASK_PARSERS = Collections.unmodifiableMap(taskParsers);
-    }
+    private static final JSONParser PARSER = new JSONParser();
 
     private ChromeParser() {
     }
@@ -100,13 +77,14 @@ public class ChromeParser {
     }
 
     private static void receive(Project project, String type, String page) {
-        if (type == null || !TASK_PARSERS.containsKey(type)) {
-            Messenger.publishMessage("Unknown task type from browser parser: " + type, NotificationType.WARNING);
+        if (!"json".equals(type)) {
+            Messenger.publishMessage("Unknown kind of task from the browser. CHelper understands what " +
+                    "Competitive Companion sends.", NotificationType.WARNING);
             return;
         }
-        Collection<Task> tasks = TASK_PARSERS.get(type).parseTaskFromHTML(page);
+        Collection<Task> tasks = PARSER.parse(page);
         if (tasks.isEmpty()) {
-            Messenger.publishMessage("Unable to parse task from " + type, NotificationType.WARNING);
+            Messenger.publishMessage("Unable to parse the task sent by the browser", NotificationType.WARNING);
             return;
         }
         JFrame projectFrame = WindowManager.getInstance().getFrame(project);

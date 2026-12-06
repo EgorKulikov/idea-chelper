@@ -19,7 +19,7 @@ class PluginTest : LightJavaCodeInsightFixtureTestCase() {
     fun testPluginIsRegistered() {
         val actions = ActionManager.getInstance()
         for (id in listOf(
-            "newTaskCustom", "editTests", "archiveTask", "deleteTask", "newTask", "codeforces", "copySource",
+            "newTaskCustom", "editTests", "archiveTask", "deleteTask", "newTask", "copySource",
             "submitTask", "stressTest", "editProjectProperties", "unarchiveTask", "editTask", "bulkAdd", "CHelper.Group",
         )) {
             assertNotNull("action $id", actions.getAction(id))

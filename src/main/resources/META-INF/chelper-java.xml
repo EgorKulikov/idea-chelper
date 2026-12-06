@@ -34,14 +34,9 @@
                 description="Restores previously archived task">
             <add-to-group group-id="CHelper.Group" anchor="after" relative-to-action="deleteTask"/>
         </action>
-        <action id="codeforces" class="net.egork.chelper.actions.ParseContestAction" text="Parse Contest"
-                icon="/icons/parseContest.png"
-                description="Parse contest">
-            <add-to-group group-id="CHelper.Group" anchor="after" relative-to-action="unarchiveTask"/>
-        </action>
         <action id="bulkAdd" class="net.egork.chelper.actions.BulkAddTests" text="Bulk Add Tests"
                 icon="/icons/editTests.png">
-            <add-to-group group-id="CHelper.Group" anchor="after" relative-to-action="codeforces"/>
+            <add-to-group group-id="CHelper.Group" anchor="after" relative-to-action="unarchiveTask"/>
         </action>
     </actions>
 </idea-plugin>

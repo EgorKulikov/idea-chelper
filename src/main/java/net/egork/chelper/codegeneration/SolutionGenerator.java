@@ -597,33 +597,4 @@ public class SolutionGenerator {
             }
         });
     }
-
-    public static String inlineCode(Project project, PsiClass aClass) {
-        PsiMethod[] methods = aClass.getMethods();
-        PsiMethod mainMethod = null;
-        PsiArrayType stringArrayType = PsiType.getJavaLangString(PsiManager.getInstance(project),
-                GlobalSearchScope.allScope(project)).createArrayType();
-        for (PsiMethod method : methods) {
-            JvmParameter[] parameters = method.getParameters();
-            if ("main".equals(method.getName()) && method.hasModifier(JvmModifier.STATIC) &&
-                    PsiTypes.voidType().equals(method.getReturnType()) && parameters.length == 1 &&
-                    stringArrayType.equals(parameters[0].getType()))
-            {
-                mainMethod = method;
-                break;
-            }
-        }
-        if (mainMethod == null) {
-            return null;
-        }
-        SolutionGenerator generator = new SolutionGenerator(
-                new HashSet<String>(Arrays.asList(Utilities.getData(project).excludedPackages)),
-                new MainFileTemplate("%IMPORTS%\npublic %INLINED_SOURCE%", Collections.<PsiElement>singleton(mainMethod),
-                        Collections.<String>emptySet()), false, mainMethod);
-        return generator.createInlinedSource();
-
-    }
-
-
-
 }

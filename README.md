@@ -85,7 +85,8 @@ Tests come from three places:
   are run every time;
 - a test generator, used by *Stress Test*: a class implementing `TestGenerator`, whose `generate(iteration)`
   returns one test per call. The solution runs on these tests one after another until the verdict is not OK;
-  that test is then added to the tests stored with the task. The first press of *Stress Test* creates the
+  that test is then added to the tests stored with the task. A normal run of a task that has a generator
+  does this too, after its own tests have passed; *Stress Test* skips straight to the generated tests. The first press of *Stress Test* creates the
   generator from `TestGeneratorClass.template` / `TestGeneratorClassKotlin.template`; press it again to run.
   A generated test may have no expected output, in which case only crashes and the checker's verdict count;
   to compare with a slow solution, compute the expected output in the generator. Stop the run with the

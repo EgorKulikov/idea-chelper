@@ -33,6 +33,9 @@ public class NewTester {
     /** Second argument that switches the tester to stress testing. */
     public static final String STRESS = "--stress";
 
+    /** Second argument that runs the tests of the task and, if all pass, goes on to stress testing. */
+    public static final String THEN_STRESS = "--then-stress";
+
     // same scheme as the tester of rust_algo: labels in cyan, good news in green, bad news in red
     private static final boolean COLORS = Boolean.getBoolean("chelper.colors");
     private static final String CYAN = "\u001B[36m";
@@ -111,9 +114,10 @@ public class NewTester {
         ok = true;
         String taskFileName = args[0];
         boolean stress = args.length > 1 && STRESS.equals(args[1]);
+        boolean thenStress = args.length > 1 && THEN_STRESS.equals(args[1]);
         // otherwise the rest of the arguments, if any, are the indices of the tests to run
         Set<Integer> selected = null;
-        if (args.length > 1 && !stress) {
+        if (args.length > 1 && !stress && !thenStress) {
             selected = new HashSet<Integer>();
             for (int i = 1; i < args.length; i++) {
                 selected.add(Integer.parseInt(args[i]));
@@ -203,6 +207,10 @@ public class NewTester {
         System.out.println("==================================================================");
         if (ok) {
             System.out.println(good(String.format("All tests passed in %.3f s.", maximalTime / 1000.)));
+            if (thenStress && task.generator != null && !task.generator.isEmpty()) {
+                return stress(task, new File(taskFileName), readerClass, writerClass, taskClass, checkerClass,
+                        interactorClass);
+            }
         } else {
             for (int i = 0; i < verdicts.size(); i++) {
                 if (verdicts.get(i).type != Verdict.VerdictType.SKIPPED) {

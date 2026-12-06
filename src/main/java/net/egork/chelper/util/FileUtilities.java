@@ -314,6 +314,16 @@ public class FileUtilities {
         return fqn;
     }
 
+    public static String createGeneratorClass(Project project, String path, String name) {
+        String source = CodeGenerationUtilities.createGeneratorStub(path, name, project);
+        VirtualFile directory = FileUtilities.createDirectoryIfMissing(project, path);
+        writeTextFile(directory, name + Utilities.getData(project).sourceExtension(), source);
+        String aPackage = getPackage(getPsiDirectory(project, path));
+        String fqn = aPackage == null || aPackage.isEmpty() ? name : aPackage + "." + name;
+        Utilities.openElement(project, Utilities.getPsiElement(project, fqn));
+        return fqn;
+    }
+
     public static String createTestClass(Project project, String path, String name, Task task) {
         String mainClass = CodeGenerationUtilities.createTestStub(path, name, project, task);
         VirtualFile directory = FileUtilities.createDirectoryIfMissing(project, path);

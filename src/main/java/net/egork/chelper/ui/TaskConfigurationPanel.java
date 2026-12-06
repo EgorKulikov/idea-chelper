@@ -41,6 +41,8 @@ public class TaskConfigurationPanel extends JPanel {
     private JTextField mainClass;
     private SelectOrCreateClass taskClass;
     private SelectOrCreateClass checkerClass;
+    private JCheckBox hasGenerator;
+    private SelectOrCreateClass generator;
     private JTextField checkerParameters;
     private JCheckBox hasTestCase;
     private SelectOrCreateClass testClass;
@@ -264,6 +266,32 @@ public class TaskConfigurationPanel extends JPanel {
                 testClass.setEnabled(hasTestCase.isSelected());
             }
         });
+        rightAdvanced.add(new JLabel("Stress test generator:"));
+        JPanel generatorPanel = new JPanel(new BorderLayout());
+        hasGenerator = new JCheckBox();
+        hasGenerator.setSelected(task.generator != null && !task.generator.isEmpty());
+        generatorPanel.add(hasGenerator, BorderLayout.WEST);
+        generator = new SelectOrCreateClass(hasGenerator.isSelected() ? task.generator : (Utilities.getSimpleName(task.taskClass) + "Generator"), project, new Provider<String>() {
+            public String provide() {
+                return task.location;
+            }
+        }, new FileCreator() {
+            public String createFile(Project project, String path, String name) {
+                return FileUtilities.createGeneratorClass(project, path, name);
+            }
+
+            public boolean isValid(String name) {
+                return FileUtilities.isValidClassName(name);
+            }
+        });
+        generator.setEnabled(hasGenerator.isSelected());
+        generatorPanel.add(generator, BorderLayout.CENTER);
+        rightAdvanced.add(generatorPanel);
+        hasGenerator.addActionListener(new ActionListener() {
+            public void actionPerformed(ActionEvent e) {
+                generator.setEnabled(hasGenerator.isSelected());
+            }
+        });
         rightAdvanced.add(new JLabel("Date:"));
         date = new JTextField(task.date);
         rightAdvanced.add(date);
@@ -295,7 +323,7 @@ public class TaskConfigurationPanel extends JPanel {
                 task.tests, location.getText(), vmArgs.getText(), mainClass.getText(),
                 taskClass.getText(), checkerClass.getText(), checkerParameters.getText(), getTestClass(),
                 date.getText(), contestName.getText(), truncate.isSelected(), task.inputClass, task.outputClass,
-                includeLocale.isSelected(), failOnOverflow.isSelected(), template.getText(), isInteractive.isSelected(), interactor.getText()).setUrl(task.url).setGenerator(task.generator);
+                includeLocale.isSelected(), failOnOverflow.isSelected(), template.getText(), isInteractive.isSelected(), interactor.getText()).setUrl(task.url).setGenerator(hasGenerator.isSelected() ? generator.getText() : null);
     }
 
     private String[] getTestClass() {

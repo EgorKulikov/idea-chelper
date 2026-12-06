@@ -1,0 +1,44 @@
+package %package%
+
+import %InputClassFQN%
+import %OutputClassFQN%
+import net.egork.chelper.task.Test
+import net.egork.chelper.tester.TestCase
+import java.io.StringWriter
+import java.util.Random
+
+class %TestCaseClass% {
+    private val random = Random(239)
+
+    // how many tests to create; all of them are run every time the task is run
+    private val testCount = 0
+
+    @TestCase
+    fun createTests(): Collection<Test> {
+        return (0 until testCount).map { create(it) }
+    }
+
+    private fun create(index: Int): Test {
+        val inputText = StringWriter()
+        val test = %OutputClass%(inputText)
+        input(index, test)
+        test.flush()
+        val input = inputText.toString()
+
+        val outputText = StringWriter()
+        val out = %OutputClass%(outputText)
+        val hasOutput = output(%InputClass%(input.byteInputStream()), out)
+        out.flush()
+        return Test(input, if (hasOutput) outputText.toString() else null)
+    }
+
+    // writes the input of test number index
+    private fun input(index: Int, out: %OutputClass%) {
+    }
+
+    // writes the expected output, e.g. by brute force; return false when it is not known,
+    // then only crashes and the checker's verdict count
+    private fun output(inp: %InputClass%, out: %OutputClass%): Boolean {
+        return false
+    }
+}

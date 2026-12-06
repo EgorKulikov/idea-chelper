@@ -101,22 +101,7 @@ public class CodeGenerationUtilities {
         String packageName = FileUtilities.getPackage(FileUtilities.getPsiDirectory(project, location));
         String template;
         if (isKotlin(project)) {
-            template = kotlinTemplate(project, "TestGeneratorClassKotlin.template", "package %package%\n" +
-                    "\n" +
-                    "import net.egork.chelper.task.Test\n" +
-                    "import net.egork.chelper.tester.TestGenerator\n" +
-                    "import java.util.Random\n" +
-                    "\n" +
-                    "class %GeneratorClass% : TestGenerator {\n" +
-                    "    private val random = Random(239)\n" +
-                    "\n" +
-                    "    // called with 0, 1, 2, ... until the solution fails; the failing test is added to the task\n" +
-                    "    override fun generate(iteration: Int): Test {\n" +
-                    "        val input = StringBuilder()\n" +
-                    "        // the expected output may be null: then only crashes and the checker's verdict count\n" +
-                    "        return Test(input.toString(), null)\n" +
-                    "    }\n" +
-                    "}\n");
+            template = kotlinTemplate(project, "TestGeneratorClassKotlin.template", defaultTemplate("TestGeneratorClassKotlin.template"));
         } else {
             String fileName = "TestGeneratorClass.template";
             VirtualFile file = FileUtilities.getFile(project, fileName);
@@ -142,11 +127,29 @@ public class CodeGenerationUtilities {
                 FileUtilities.writeTextFile(ProjectUtil.guessProjectDir(project), fileName, template);
             }
         }
-        return new Template(template).apply("package", packageName, "GeneratorClass", name);
+        String inputClass = Utilities.getData(project).inputClass;
+        String outputClass = Utilities.getData(project).outputClass;
+        return new Template(template).apply("package", packageName, "GeneratorClass", name,
+                "InputClassFQN", inputClass, "OutputClassFQN", outputClass,
+                "InputClass", getSimpleName(inputClass), "OutputClass", getSimpleName(outputClass));
     }
 
     private static boolean isKotlin(Project project) {
         return Utilities.getData(project) != null && Utilities.getData(project).isKotlin();
+    }
+
+    /**
+     * @return a template shipped with the plugin
+     */
+    private static String defaultTemplate(String name) {
+        try (java.io.InputStream stream = CodeGenerationUtilities.class.getResourceAsStream("/templates/" + name)) {
+            if (stream == null) {
+                throw new IllegalStateException("Missing template " + name);
+            }
+            return new String(stream.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8).replace("\r\n", "\n");
+        } catch (java.io.IOException e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     private static String kotlinTemplate(Project project, String fileName, String defaultText) {
@@ -184,16 +187,7 @@ public class CodeGenerationUtilities {
 
     public static String createCheckerClassTemplateIfNeeded(Project project) {
         if (isKotlin(project)) {
-            return kotlinTemplate(project, "CheckerClassKotlin.template", "package %package%\n" +
-                    "\n" +
-                    "import net.egork.chelper.checkers.Checker\n" +
-                    "import net.egork.chelper.tester.Verdict\n" +
-                    "\n" +
-                    "class %CheckerClass%(parameters: String) : Checker {\n" +
-                    "    override fun check(input: String, expectedOutput: String?, actualOutput: String): Verdict {\n" +
-                    "        return Verdict.UNDECIDED\n" +
-                    "    }\n" +
-                    "}\n");
+            return kotlinTemplate(project, "CheckerClassKotlin.template", defaultTemplate("CheckerClassKotlin.template"));
         }
         VirtualFile file = FileUtilities.getFile(project, "CheckerClass.template");
         if (file != null) {
@@ -253,17 +247,7 @@ public class CodeGenerationUtilities {
 
     public static String createTestCaseClassTemplateIfNeeded(Project project) {
         if (isKotlin(project)) {
-            return kotlinTemplate(project, "TestCaseClassKotlin.template", "package %package%\n" +
-                    "\n" +
-                    "import net.egork.chelper.task.Test\n" +
-                    "import net.egork.chelper.tester.TestCase\n" +
-                    "\n" +
-                    "class %TestCaseClass% {\n" +
-                    "    @TestCase\n" +
-                    "    fun createTests(): Collection<Test> {\n" +
-                    "        return emptyList()\n" +
-                    "    }\n" +
-                    "}\n");
+            return kotlinTemplate(project, "TestCaseClassKotlin.template", defaultTemplate("TestCaseClassKotlin.template"));
         }
         VirtualFile file = FileUtilities.getFile(project, "TestCaseClass.template");
         if (file != null) {

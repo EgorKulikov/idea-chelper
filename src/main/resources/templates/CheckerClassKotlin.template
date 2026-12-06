@@ -1,0 +1,25 @@
+package %package%
+
+import %InputClassFQN%
+import net.egork.chelper.checkers.Checker
+import net.egork.chelper.tester.Verdict
+
+class %CheckerClass%(parameters: String) : Checker {
+    override fun check(input: String, expectedOutput: String?, actualOutput: String): Verdict {
+        return try {
+            check(
+                %InputClass%(input.byteInputStream()),
+                expectedOutput?.let { %InputClass%(it.byteInputStream()) },
+                %InputClass%(actualOutput.byteInputStream()),
+            )
+        } catch (e: RuntimeException) {
+            // most likely the output ended early or has a token of the wrong kind
+            Verdict(Verdict.VerdictType.PE, e.toString())
+        }
+    }
+
+    // inp is the test, expected is the expected output if there is one, actual is what the solution printed
+    private fun check(inp: %InputClass%, expected: %InputClass%?, actual: %InputClass%): Verdict {
+        return Verdict.UNDECIDED
+    }
+}

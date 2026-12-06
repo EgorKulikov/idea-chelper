@@ -1,0 +1,37 @@
+package %package%
+
+import %InputClassFQN%
+import %OutputClassFQN%
+import net.egork.chelper.task.Test
+import net.egork.chelper.tester.TestGenerator
+import java.io.StringWriter
+import java.util.Random
+
+class %GeneratorClass% : TestGenerator {
+    private val random = Random(239)
+
+    // called with 0, 1, 2, ... until the solution fails; the failing test is added to the task
+    override fun generate(iteration: Int): Test {
+        val inputText = StringWriter()
+        val test = %OutputClass%(inputText)
+        input(iteration, test)
+        test.flush()
+        val input = inputText.toString()
+
+        val outputText = StringWriter()
+        val out = %OutputClass%(outputText)
+        val hasOutput = output(%InputClass%(input.byteInputStream()), out)
+        out.flush()
+        return Test(input, if (hasOutput) outputText.toString() else null)
+    }
+
+    // writes the input of a test
+    private fun input(iteration: Int, out: %OutputClass%) {
+    }
+
+    // writes the expected output, e.g. by brute force; return false when it is not known,
+    // then only crashes and the checker's verdict count
+    private fun output(inp: %InputClass%, out: %OutputClass%): Boolean {
+        return false
+    }
+}

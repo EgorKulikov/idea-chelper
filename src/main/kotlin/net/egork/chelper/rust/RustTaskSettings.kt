@@ -10,7 +10,7 @@ import java.nio.file.Path
  * which are files, and its parts.
  *
  * A part is an optional source file of a task, such as a checker or a stress set. What parts there are is
- * up to the workspace: every file in templates/parts is the template of one, and creating the part of a
+ * up to the workspace: every file in <templates>/parts is the template of one, and creating the part of a
  * task copies it to the task's src directory. How a part is put to use is up to the workspace as well (its
  * task templates and its tester); the plugin only knows the part called "stress" by name, as the one the
  * Stress Test button is about.
@@ -48,7 +48,7 @@ object RustTaskSettings {
 
     // ---- parts ----
 
-    private fun partTemplates(workspace: RustWorkspace): Path = workspace.root.resolve("templates").resolve("parts")
+    private fun partTemplates(workspace: RustWorkspace): Path = workspace.templates.resolve("parts")
 
     /** Names of the parts the workspace has templates for, in alphabetical order. */
     fun parts(workspace: RustWorkspace): List<String> {
@@ -89,7 +89,7 @@ object RustTaskSettings {
         val file = partFile(workspace, task, part)
         if (!Files.isRegularFile(file)) {
             val template = partTemplate(workspace, task, part)
-                ?: throw java.io.IOException("templates/parts/$part.rs not found")
+                ?: throw java.io.IOException("<templates>/parts/$part.rs not found")
             Files.writeString(file, template)
         }
         return file

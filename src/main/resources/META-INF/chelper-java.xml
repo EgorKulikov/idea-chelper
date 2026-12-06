@@ -10,11 +10,6 @@
                 icon="/icons/taskIcon.png" description="New task creation">
             <add-to-group group-id="NewGroup" anchor="first"/>
         </action>
-        <action id="editProjectProperties" class="net.egork.chelper.actions.EditProjectProperties"
-                icon="/icons/settings.png"
-                text="Edit CHelper Project Settings">
-            <add-to-group group-id="CHelper.Group" anchor="after" relative-to-action="editTask"/>
-        </action>
         <action id="unarchiveTask" class="net.egork.chelper.actions.UnarchiveTaskAction" text="Restore Task"
                 icon="/icons/unarchive.png"
                 description="Restores previously archived task">

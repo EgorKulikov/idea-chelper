@@ -93,7 +93,7 @@ class RustTaskConfiguration(project: Project, factory: ConfigurationFactory, nam
         val workspace = RustWorkspace.of(project)
             ?: throw RuntimeConfigurationError("The project is not a rust-competitive-helper workspace")
         if (!workspace.hasTask(taskName)) {
-            throw RuntimeConfigurationError("No task tasks/$taskName")
+            throw RuntimeConfigurationError("No task $taskName")
         }
     }
 
@@ -139,7 +139,7 @@ class RustTaskConfiguration(project: Project, factory: ConfigurationFactory, nam
             val workspace = RustWorkspace.of(project)
                 ?: throw ExecutionException("The project is not a rust-competitive-helper workspace")
             if (!workspace.hasTask(taskName)) {
-                throw ExecutionException("No task tasks/$taskName")
+                throw ExecutionException("No task $taskName")
             }
             val variables = testerEnvironment(workspace, tests, stress)
             val handler = ColoredProcessHandler(
@@ -148,7 +148,7 @@ class RustTaskConfiguration(project: Project, factory: ConfigurationFactory, nam
             handler.addProcessListener(object : ProcessListener {
                 override fun processTerminated(event: ProcessEvent) {
                     // the tester writes the outputs next to the tests, the build script the submission
-                    val changed = listOf(workspace.taskDirectory(taskName), workspace.root.resolve("main"))
+                    val changed = listOf(workspace.taskDirectory(taskName), workspace.submissionFile)
                         .mapNotNull { workspace.virtualFile(it) }
                     VfsUtil.markDirtyAndRefresh(true, true, true, *changed.toTypedArray())
                 }
@@ -228,7 +228,7 @@ class RustTaskConfiguration(project: Project, factory: ConfigurationFactory, nam
         }
 
         override fun createEditor(): JComponent = FormBuilder.createFormBuilder()
-            .addLabeledComponent("Task (directory under tasks/):", task)
+            .addLabeledComponent("Task (its directory):", task)
             .addLabeledComponent("Only tests (comma separated, empty for all):", tests)
             .panel
     }

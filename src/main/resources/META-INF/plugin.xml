@@ -62,6 +62,8 @@
         <action id="editTask" class="net.egork.chelper.EditTaskDispatch" text="Edit Task" icon="/icons/check.png"
                 description="Edit current task">
         </action>
+        <action id="editProjectProperties" class="net.egork.chelper.EditProjectDispatch"
+                icon="/icons/settings.png" text="Edit CHelper Project Settings"/>
         <action id="chelperListener" class="net.egork.chelper.ToggleListenerAction" text="Tasks from Browser"
                 description="Switches taking tasks sent by the browser on and off"/>
 
@@ -73,6 +75,7 @@
             <reference ref="copySource"/>
             <reference ref="submitTask"/>
             <reference ref="editTask"/>
+            <reference ref="editProjectProperties"/>
             <reference ref="archiveTask"/>
             <reference ref="deleteTask"/>
             <reference ref="chelperListener"/>

@@ -111,7 +111,7 @@ object RustActions {
                 } finally {
                     workspace.buildLock.unlock()
                 }
-                workspace.virtualFile(workspace.root.resolve("main"))?.let { VfsUtil.markDirtyAndRefresh(true, true, true, it) }
+                workspace.virtualFile(workspace.submissionFile)?.let { VfsUtil.markDirtyAndRefresh(true, true, true, it) }
                 if (source == null) {
                     Messenger.publishMessage("main/src/main.rs was not generated", NotificationType.ERROR)
                     return
@@ -205,7 +205,24 @@ object RustActions {
                 return@build
             }
             Submissions.of(project).submit(name.ifEmpty { task }, url, workspace.commandLine(
-                listOf("submitter", url, "rust", file), mapOf("SUBMITTER_EVENTS" to "1")))
+                listOf(workspace.settings.submitterCommand, url, workspace.settings.rustSubmitLanguage, file), mapOf("SUBMITTER_EVENTS" to "1")))
+        }
+    }
+
+    /** Edit CHelper Project Settings: where things are in the project; makes a cargo project a Rust project. */
+    fun editSettings(project: Project) {
+        val before = RustWorkspace.of(project)
+        val dialog = RustSettingsDialog(project, before?.settings ?: RustSettings())
+        if (dialog.showAndGet()) {
+            try {
+                RustWorkspace.configure(project, dialog.result())
+                if (before == null && RustWorkspace.of(project) != null) {
+                    RustSupport.activate(project)
+                }
+                project.basePath?.let { com.intellij.openapi.vfs.LocalFileSystem.getInstance().refreshAndFindFileByPath("$it/${RustSettings.FILE}") }
+            } catch (e: Exception) {
+                Messenger.publishMessage("Could not save the project settings: ${e.message}", NotificationType.ERROR)
+            }
         }
     }
 
@@ -272,7 +289,7 @@ object RustActions {
         when (state) {
             RustTaskSettings.Stress.NO_TEMPLATE ->
                 Messenger.publishMessage("The workspace has no template for the stress set of a task: " +
-                    "templates/parts/${RustTaskSettings.STRESS}.rs", NotificationType.WARNING)
+                    "${workspace.settings.templatesDirectory}/parts/${RustTaskSettings.STRESS}.rs", NotificationType.WARNING)
             RustTaskSettings.Stress.NOT_WRITTEN -> {
                 workspace.virtualFile(RustTaskSettings.partFile(workspace, task, RustTaskSettings.STRESS))?.let {
                     FileEditorManager.getInstance(project).openFile(it, true)

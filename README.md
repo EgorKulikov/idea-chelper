@@ -219,11 +219,25 @@ colour of the line, or from its wording when the output has no colours.
 
 ## Rust
 
-A project is treated as a Rust project when it is a
-[rust-competitive-helper](https://github.com/rust-competitive-helper/rust-competitive-helper) workspace: a
-cargo workspace whose root has `templates/main.rs`. The plugin then does what the `rust-competitive-helper`
-command line tool does, with the same files, so both can be used on the same workspace. Inlining stays where
-it is: the `build.rs` of a task crate writes the submission to `main/src/main.rs` whenever the task is built.
+A project is a Rust project when its `chelper.properties` says `language=rust`. The file is the same one a
+Java or Kotlin project has, and **Edit CHelper Project Settings** edits it:
+
+| Property | Default | |
+|---|---|---|
+| `defaultDirectory` | `tasks` | where the crates of the tasks are |
+| `templatesDirectory` | `templates` | the templates tasks and their parts are made from |
+| `archiveDirectory` | `archive` | where solutions are archived |
+| `outputFile` | `main/src/main.rs` | the single-file submission that building a task writes |
+| `enableUnitTests`, `testDirectory` | `false`, none | archiving a task with its tests, as a test in that directory |
+| `submitterCommand`, `rustSubmitLanguage` | `submitter`, `rust` | how solutions are submitted |
+| `inputExtension`, `answerExtension` | `.in`, `.ans` | the files of a test (only in the file) |
+
+The defaults are the layout of a
+[rust-competitive-helper](https://github.com/rust-competitive-helper/rust-competitive-helper) workspace, and
+a cargo workspace that has `templates/main.rs` and no `chelper.properties` is taken for a Rust project with
+them. The plugin then does what the `rust-competitive-helper` command line tool does, with the same files,
+so both can be used on the same workspace. Inlining stays where it is: the `build.rs` of a task crate writes
+the submission whenever the task is built.
 
 The plugin knows nothing about the library or the tester of a workspace. Everything a task is made of comes
 from the workspace's templates, and what the plugin expects of a workspace is listed under
@@ -280,8 +294,8 @@ To debug a solution use the IDE's own run configuration for the crate's `main.rs
   - `CHELPER_SKIP_TESTS`: names of tests that are switched off.
   - `CHELPER_STRESS`: generate tests from the stress part until one fails, and keep that one as
     `tests/_<n>.in` (and `.ans`).
-- **For "Archive with tests"**: `library_tests = "<directory>"` in `config.toml` and a template
-  `templates/library_test.rs`. The test is written to `<directory>/<task>.rs` and the tests of the task move
+- **For "Archive with tests"**: unit tests switched on in the project settings, with their directory, and a
+  template `templates/library_test.rs`. The test is written to `<directory>/<task>.rs` and the tests of the task move
   to `<directory>/<task>/`. In the template `$TASK` is the task, `$TIME_LIMIT` its time limit and `$MAIN`
   the source of the task made to stand on its own: `main.rs` with the parts the task has put in place as
   modules (`mod <part>;` becomes `mod <part> { ... }`), with `#[cfg(feature = "...")]` attributes removed,

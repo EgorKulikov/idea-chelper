@@ -21,6 +21,72 @@ import javax.swing.JPanel
 import javax.swing.JTextArea
 import javax.swing.ListSelectionModel
 
+/** Edit CHelper Project Settings for a Rust project: what chelper.properties holds. */
+class RustSettingsDialog(project: Project, private val settings: RustSettings) : DialogWrapper(project) {
+    private val tasks = JBTextField(settings.tasksDirectory, 30)
+    private val templates = JBTextField(settings.templatesDirectory, 30)
+    private val archive = JBTextField(settings.archiveDirectory, 30)
+    private val output = JBTextField(settings.outputFile, 30)
+    private val unitTests = JBCheckBox("Archive tasks with their tests", settings.enableUnitTests)
+    private val tests = JBTextField(settings.testDirectory, 30)
+    private val submitter = JBTextField(settings.submitterCommand, 30)
+    private val language = JBTextField(settings.rustSubmitLanguage, 30)
+
+    init {
+        title = "CHelper Project Settings"
+        tests.isEnabled = unitTests.isSelected
+        unitTests.addActionListener { tests.isEnabled = unitTests.isSelected }
+        init()
+    }
+
+    override fun doValidate(): ValidationInfo? {
+        for (field in listOf(tasks, templates, archive, output)) {
+            if (field.text.isBlank() || field.text.contains("..")) {
+                return ValidationInfo("A path inside the project", field)
+            }
+        }
+        return when {
+            unitTests.isSelected && (tests.text.isBlank() || tests.text.contains("..")) -> ValidationInfo("A directory inside the project", tests)
+            submitter.text.isBlank() -> ValidationInfo("The command that runs the submitter", submitter)
+            else -> null
+        }
+    }
+
+    override fun createCenterPanel(): JComponent = FormBuilder.createFormBuilder()
+        .addLabeledComponent("Tasks directory:", tasks)
+        .addLabeledComponent("Templates directory:", templates)
+        .addLabeledComponent("Archive directory:", archive)
+        .addLabeledComponent("Submission file:", output)
+        .addComponent(unitTests)
+        .addLabeledComponent("Test directory:", tests)
+        .addLabeledComponent("Submitter command:", submitter)
+        .addLabeledComponent("Submit language:", language)
+        .panel
+
+    /** Sets the fields as the user would. */
+    fun fill(tasksDirectory: String, withTests: Boolean, testDirectory: String) {
+        tasks.text = tasksDirectory
+        unitTests.isSelected = withTests
+        tests.text = testDirectory
+    }
+
+    /** The settings as edited. */
+    fun result(): RustSettings {
+        val edited = java.util.Properties()
+        edited.setProperty("defaultDirectory", tasks.text)
+        edited.setProperty("templatesDirectory", templates.text)
+        edited.setProperty("archiveDirectory", archive.text)
+        edited.setProperty("outputFile", output.text)
+        edited.setProperty("enableUnitTests", unitTests.isSelected.toString())
+        edited.setProperty("testDirectory", tests.text)
+        edited.setProperty("inputExtension", settings.inputExtension)
+        edited.setProperty("answerExtension", settings.answerExtension)
+        edited.setProperty("submitterCommand", submitter.text)
+        edited.setProperty("rustSubmitLanguage", language.text)
+        return RustSettings(edited)
+    }
+}
+
 /**
  * Edit Task for a Rust task: its description, and the parts it may get. How tests are read and whether the
  * task is interactive is settled when the task is created and lives in its source from then on.

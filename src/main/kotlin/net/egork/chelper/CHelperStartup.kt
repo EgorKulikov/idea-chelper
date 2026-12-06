@@ -7,8 +7,7 @@ import net.egork.chelper.rust.RustSupport
 import net.egork.chelper.rust.RustWorkspace
 
 /**
- * Activates CHelper for rust-competitive-helper workspaces and for projects that have a
- * chelper.properties file.
+ * Activates CHelper for Rust projects and for projects that have a chelper.properties file.
  */
 class CHelperStartup : ProjectActivity {
     override suspend fun execute(project: Project) {

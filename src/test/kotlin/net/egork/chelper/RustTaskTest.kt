@@ -9,6 +9,7 @@ import net.egork.chelper.rust.RustSupport
 import net.egork.chelper.rust.RustTaskConfiguration
 import net.egork.chelper.rust.RustEditTaskDialog
 import net.egork.chelper.rust.RustEditTestsDialog
+import net.egork.chelper.rust.RustSettingsDialog
 import net.egork.chelper.rust.RustTaskSettings
 import net.egork.chelper.rust.RustTasks
 import net.egork.chelper.rust.RustWorkspace
@@ -30,7 +31,7 @@ class RustTaskTest : JavaCodeInsightFixtureTestCase() {
         root = File(project.basePath!!)
         root.mkdirs()
         val source = File(System.getProperty("chelper.test.rustWorkspace") ?: "src/test/testData/rust")
-        for (name in listOf("Cargo.toml", "config.toml", "templates")) {
+        for (name in listOf("Cargo.toml", "chelper.properties", "templates")) {
             File(source, name).copyRecursively(File(root, name), true)
         }
         project.getService(RustWorkspace.Holder::class.java).forget()
@@ -147,7 +148,7 @@ class RustTaskTest : JavaCodeInsightFixtureTestCase() {
         assertTrue("the main for the judge is switched off", test.contains("#[cfg(any())]\nfn main() {\n    let input = stdin();"))
         assertTrue(test, test.endsWith("#[test]\nfn b_second() {\n    let mut tester = tester();\n    tester.time_limit(3000);\n    assert!(tester.run());\n}\n"))
         assertFalse(test, test.contains("\$"))
-        // without the template, or without a place for such tests, there is no archiving with tests
+        // without the template, or with unit tests switched off in the settings, there is no archiving with tests
         File(root, "templates/library_test.rs").delete()
         assertFalse(RustTasks.canArchiveWithTests(workspace))
     }
@@ -385,8 +386,48 @@ class RustTaskTest : JavaCodeInsightFixtureTestCase() {
         RustSupport.removeConfigurations(project, "b_second")
     }
 
+    fun testProjectSettings() {
+        // what the project's chelper.properties says
+        val settings = RustWorkspace.of(project)!!.settings
+        assertTrue(settings.enableUnitTests)
+        assertEquals("algo_lib/tests", settings.testDirectory)
+        assertEquals("tasks", settings.tasksDirectory)
+
+        // Edit CHelper Project Settings: tasks go elsewhere, no archiving with tests
+        val dialog = RustSettingsDialog(project, settings)
+        val edited = try {
+            dialog.fill("problems/current", false, "")
+            dialog.result()
+        } finally {
+            dialog.close(com.intellij.openapi.ui.DialogWrapper.CANCEL_EXIT_CODE)
+        }
+        RustWorkspace.configure(project, edited)
+        val properties = File(root, "chelper.properties").readText()
+        assertTrue(properties, properties.contains("language=rust") && properties.contains("defaultDirectory=problems/current"))
+        val workspace = RustWorkspace.of(project)!!
+        assertFalse(RustTasks.canArchiveWithTests(workspace))
+        RustTasks.create(workspace, RustTasks.parse(json("B. Second")))
+        assertTrue(File(root, "problems/current/b_second/src/main.rs").isFile)
+        assertTrue(File(root, "Cargo.toml").readText().contains("    \"problems/current/b_second\",\n"))
+        RustTasks.archive(workspace, "b_second", RustTasks.Archive.DELETE)
+        assertFalse(File(root, "problems/current/b_second").exists())
+        assertFalse(File(root, "Cargo.toml").readText().contains("b_second"))
+
+        // a project of another language is not a Rust one, whatever it looks like
+        File(root, "chelper.properties").writeText("language=kotlin\n")
+        project.getService(RustWorkspace.Holder::class.java).forget()
+        assertNull(RustWorkspace.of(project))
+        // and one without the file is taken for one if it is laid out the default way
+        File(root, "chelper.properties").delete()
+        project.getService(RustWorkspace.Holder::class.java).forget()
+        val defaults = RustWorkspace.of(project)!!
+        assertFalse(defaults.settings.enableUnitTests)
+        assertEquals(File(root, "main/src/main.rs").toPath(), defaults.submissionFile)
+    }
+
     fun testOrdinaryProjectIsNotAWorkspace() {
         File(root, "templates").deleteRecursively()
+        File(root, "chelper.properties").delete()
         project.getService(RustWorkspace.Holder::class.java).forget()
         assertNull(RustWorkspace.of(project))
     }

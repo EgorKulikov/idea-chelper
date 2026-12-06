@@ -178,14 +178,14 @@ object RustTasks {
         val base = taskName(task.string("name"))
         var name = base
         var suffix = 2
-        while (manifest.any { it.contains("\"tasks/$name\"") } || Files.exists(workspace.taskDirectory(name))) {
+        while (manifest.any { it.contains("\"${workspace.member(name)}\"") } || Files.exists(workspace.taskDirectory(name))) {
             val existing = load(workspace, name)
             if (existing == null || isSameTask(existing, task)) {
                 return Created(name, 0, 0, true)
             }
             name = base + "_" + suffix++
         }
-        val templates = root.resolve("templates")
+        val templates = workspace.templates
         fun template(path: String): String? = RustWorkspace.readOrNull(templates.resolve(path))
         fun required(path: String): String = template(path) ?: throw IOException("templates/$path not found")
 
@@ -193,7 +193,7 @@ object RustTasks {
         if (members == -1) {
             throw IOException("No 'members = [' line in Cargo.toml")
         }
-        manifest.add(members + 1, "    \"tasks/$name\",")
+        manifest.add(members + 1, "    \"${workspace.member(name)}\",")
 
         val directory = workspace.taskDirectory(name)
         Files.createDirectories(directory.resolve("src"))
@@ -295,7 +295,7 @@ object RustTasks {
 
     private fun libraryTestTemplate(workspace: RustWorkspace): String? =
         if (workspace.libraryTests == null) null
-        else RustWorkspace.readOrNull(workspace.root.resolve("templates").resolve("library_test.rs"))
+        else RustWorkspace.readOrNull(workspace.templates.resolve("library_test.rs"))
 
     /** Whether the workspace is set up for tasks to be archived as tests. */
     fun canArchiveWithTests(workspace: RustWorkspace): Boolean = libraryTestTemplate(workspace) != null
@@ -345,7 +345,7 @@ object RustTasks {
     /** The tasks of the workspace by contest, contests and tasks in alphabetical order. */
     fun contests(workspace: RustWorkspace): Map<String, List<String>> {
         val result = java.util.TreeMap<String, MutableList<String>>()
-        val tasks = workspace.root.resolve("tasks")
+        val tasks = workspace.tasks
         if (!Files.isDirectory(tasks)) {
             return result
         }
@@ -386,7 +386,7 @@ object RustTasks {
             }
             val contest = contestName(task?.string("group") ?: "").replace(Regex("[:/\\\\*?\"<>|]"), "_")
             val folder = String.format("%d.%02d.%02d - %s", date.year, date.monthValue, date.dayOfMonth, contest)
-            val path = root.resolve("archive").resolve(date.year.toString())
+            val path = workspace.archive.resolve(date.year.toString())
                 .resolve(String.format("%02d", date.monthValue)).resolve(folder.trimEnd(' ', '.'))
             Files.createDirectories(path)
             writeLines(path.resolve("$name.rs"), main)
@@ -401,9 +401,9 @@ object RustTasks {
             if (mode == Archive.SOLUTION_AND_TESTS) {
                 val template = libraryTestTemplate(workspace)
                     ?: throw IOException("The workspace does not say how a task becomes a test: it needs " +
-                        "templates/library_test.rs and library_tests in config.toml")
+                        "the library_test.rs template, and unit tests switched on in the project settings")
                 val timeLimit = task?.string("timeLimit")?.toDoubleOrNull()?.toLong() ?: 2000L
-                val tests = root.resolve(workspace.libraryTests!!)
+                val tests = workspace.libraryTests!!
                 Files.createDirectories(tests)
                 Files.writeString(tests.resolve("$name.rs"), libraryTest(workspace, name, template, timeLimit))
                 Files.move(directory.resolve("tests"), tests.resolve(name))
@@ -411,7 +411,7 @@ object RustTasks {
         }
         deleteRecursively(directory)
         val manifest = root.resolve("Cargo.toml")
-        writeLines(manifest, lines(manifest).filter { it != "    \"tasks/$name\"," })
+        writeLines(manifest, lines(manifest).filter { it.trim() != "\"${workspace.member(name)}\"," })
     }
 
     private fun deleteRecursively(path: Path) {

@@ -14,27 +14,26 @@ import java.nio.file.Files
 import java.nio.file.Path
 
 /**
- * A rust-competitive-helper workspace (https://github.com/rust-competitive-helper/rust-competitive-helper):
- * a cargo workspace with a crate per task under `tasks/`, task templates under `templates/`, and a `main`
- * crate into which the build script of a task writes the single-file submission.
+ * A Rust project of tasks: a cargo workspace with a crate per task, templates the tasks are made from, and
+ * a file into which the build script of a task writes the single-file submission. Where those are is in
+ * the project's chelper.properties, see [RustSettings]; the defaults are the layout of a
+ * rust-competitive-helper workspace (https://github.com/rust-competitive-helper/rust-competitive-helper).
  */
-class RustWorkspace private constructor(val project: Project, val rootPath: String) {
+class RustWorkspace private constructor(val project: Project, val rootPath: String, val settings: RustSettings) {
     val root: Path = Path.of(rootPath)
-    val inputExtension: String
-    val answerExtension: String
+    val inputExtension: String get() = settings.inputExtension
+    val answerExtension: String get() = settings.answerExtension
 
-    /**
-     * Directory, relative to the workspace, where a task archived "with tests" becomes a test: the
-     * library_tests setting of config.toml. Null if the workspace has no such thing.
-     */
-    val libraryTests: String?
+    val tasks: Path get() = root.resolve(settings.tasksDirectory)
+    val templates: Path get() = root.resolve(settings.templatesDirectory)
+    val archive: Path get() = root.resolve(settings.archiveDirectory)
 
-    init {
-        val config = readOrNull(root.resolve("config.toml")) ?: ""
-        inputExtension = setting(config, "input_file_extension") ?: ".in"
-        answerExtension = setting(config, "output_file_extension") ?: ".ans"
-        libraryTests = setting(config, "library_tests")?.trim('/')?.takeIf { it.isNotEmpty() && !it.contains("..") }
-    }
+    /** Directory where a task archived "with tests" becomes a test, or null if that is switched off. */
+    val libraryTests: Path?
+        get() = if (settings.enableUnitTests && settings.testDirectory.isNotEmpty()) root.resolve(settings.testDirectory) else null
+
+    /** A task as the workspace manifest names it among its members. */
+    fun member(task: String): String = "${settings.tasksDirectory}/$task"
 
     /** Held while the workspace manifest and the task directories are being changed. */
     val tasksLock = Any()
@@ -42,18 +41,18 @@ class RustWorkspace private constructor(val project: Project, val rootPath: Stri
     /** Held while a task is built and the submission its build script wrote is read. */
     val buildLock = java.util.concurrent.locks.ReentrantLock()
 
-    fun taskDirectory(task: String): Path = root.resolve("tasks").resolve(task)
+    fun taskDirectory(task: String): Path = tasks.resolve(task)
 
     fun mainFile(task: String): Path = taskDirectory(task).resolve("src").resolve("main.rs")
 
     fun hasTask(task: String): Boolean = task.isNotEmpty() && Files.isRegularFile(mainFile(task))
 
     val submissionFile: Path
-        get() = root.resolve("main").resolve("src").resolve("main.rs")
+        get() = root.resolve(settings.outputFile)
 
     /** Name of the task whose directory contains the file, if any. */
     fun taskOf(file: VirtualFile): String? {
-        val prefix = "$rootPath/tasks/"
+        val prefix = "$rootPath/${settings.tasksDirectory}/"
         val path = file.path
         if (!path.startsWith(prefix)) {
             return null
@@ -63,11 +62,11 @@ class RustWorkspace private constructor(val project: Project, val rootPath: Stri
         return if (end <= 0) null else rest.substring(0, end)
     }
 
-    /** Task and test name for an input file of a stored test, `tasks/<task>/tests/<test>.in`. */
+    /** Task and test name for an input file of a stored test, `<tasks>/<task>/tests/<test>.in`. */
     fun testOf(file: VirtualFile): Pair<String, String>? {
         val task = taskOf(file) ?: return null
         val name = file.name
-        if (file.parent?.path != "$rootPath/tasks/$task/tests" || !name.endsWith(inputExtension)) {
+        if (file.parent?.path != "$rootPath/${settings.tasksDirectory}/$task/tests" || !name.endsWith(inputExtension)) {
             return null
         }
         val test = name.removeSuffix(inputExtension)
@@ -137,34 +136,45 @@ class RustWorkspace private constructor(val project: Project, val rootPath: Stri
             return project.service<Holder>().workspace
         }
 
+        /**
+         * A project with `language=rust` in its chelper.properties is a Rust project. One without that file
+         * is taken for one, with the default settings, if it is laid out as those say.
+         */
         private fun detect(project: Project): RustWorkspace? {
             val base = project.basePath ?: return null
             return try {
                 val root = Path.of(base)
                 val manifest = readOrNull(root.resolve("Cargo.toml")) ?: return null
-                if (!manifest.contains("[workspace]") || !Files.isRegularFile(root.resolve("templates").resolve("main.rs"))) {
-                    return null
-                }
-                RustWorkspace(project, base.trimEnd('/'))
+                val properties = RustSettings.properties(root)
+                val settings = when {
+                    properties == null -> RustSettings().takeIf {
+                        manifest.contains("[workspace]") && Files.isRegularFile(root.resolve(it.templatesDirectory).resolve("main.rs"))
+                    }
+                    RustSettings.isRust(properties) -> RustSettings(properties)
+                    else -> null
+                } ?: return null
+                RustWorkspace(project, base.trimEnd('/'), settings)
             } catch (e: Exception) {
                 null
             }
+        }
+
+        /** Whether the project could be a Rust project: it has a cargo manifest. */
+        fun hasManifest(project: Project): Boolean {
+            val base = project.basePath ?: return false
+            return LocalFileSystem.getInstance().findFileByPath("$base/Cargo.toml") != null
+        }
+
+        /** Makes the project a Rust project with these settings, or changes the settings of one. */
+        fun configure(project: Project, settings: RustSettings) {
+            settings.save(Path.of(project.basePath!!))
+            project.service<Holder>().forget()
         }
 
         fun readOrNull(path: Path): String? = try {
             if (Files.isRegularFile(path)) Files.readString(path) else null
         } catch (e: Exception) {
             null
-        }
-
-        private fun setting(config: String, key: String): String? {
-            for (line in config.lines()) {
-                val at = line.indexOf('=')
-                if (at != -1 && line.substring(0, at).trim() == key) {
-                    return line.substring(at + 1).trim().trim('"', '\'')
-                }
-            }
-            return null
         }
     }
 }

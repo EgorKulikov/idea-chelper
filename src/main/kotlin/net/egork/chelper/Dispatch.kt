@@ -64,6 +64,32 @@ abstract class DispatchAction(private val jvmClass: String) : AnAction() {
     override fun getActionUpdateThread(): ActionUpdateThread = ActionUpdateThread.BGT
 }
 
+/**
+ * Edit CHelper Project Settings. In an IDE without Java a project with a cargo manifest gets the Rust
+ * settings, which is how it becomes a Rust project.
+ */
+class EditProjectDispatch : DispatchAction("net.egork.chelper.actions.EditProjectProperties") {
+    override fun rust(workspace: RustWorkspace) = RustActions.editSettings(workspace.project)
+
+    override fun update(e: AnActionEvent) {
+        val project = e.project
+        if (project != null && !Jvm.available && RustWorkspace.of(project) == null) {
+            e.presentation.isEnabledAndVisible = RustWorkspace.hasManifest(project)
+        } else {
+            super.update(e)
+        }
+    }
+
+    override fun actionPerformed(e: AnActionEvent) {
+        val project = e.project
+        if (project != null && !Jvm.available && RustWorkspace.of(project) == null) {
+            RustActions.editSettings(project)
+        } else {
+            super.actionPerformed(e)
+        }
+    }
+}
+
 class NewTaskDispatch : DispatchAction("net.egork.chelper.actions.NewTaskDefaultAction") {
     override fun rust(workspace: RustWorkspace) = RustActions.newTask(workspace)
 }

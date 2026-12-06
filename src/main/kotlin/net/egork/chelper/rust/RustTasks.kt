@@ -171,17 +171,24 @@ object RustTasks {
 
     private fun createLocked(workspace: RustWorkspace, source: JsonObject): Created {
         val task = normalize(source)
-        val name = taskName(task.string("name"))
         val root = workspace.root
+        val manifest = lines(root.resolve("Cargo.toml"))
+        // A crate that is there already is this task only if it says so: names that differ in
+        // characters a crate name drops, or the same letter in another contest, get a crate of their own.
+        val base = taskName(task.string("name"))
+        var name = base
+        var suffix = 2
+        while (manifest.any { it.contains("\"tasks/$name\"") } || Files.exists(workspace.taskDirectory(name))) {
+            val existing = load(workspace, name)
+            if (existing == null || isSameTask(existing, task)) {
+                return Created(name, 0, 0, true)
+            }
+            name = base + "_" + suffix++
+        }
         val templates = root.resolve("templates")
         fun template(path: String): String? = RustWorkspace.readOrNull(templates.resolve(path))
         fun required(path: String): String = template(path) ?: throw IOException("templates/$path not found")
 
-        val manifest = lines(root.resolve("Cargo.toml"))
-        // the directory is checked too: a workspace may list its members as "tasks/*"
-        if (manifest.any { it.contains("\"tasks/$name\"") } || Files.exists(workspace.taskDirectory(name))) {
-            return Created(name, 0, 0, true)
-        }
         val members = manifest.indexOf("members = [")
         if (members == -1) {
             throw IOException("No 'members = [' line in Cargo.toml")
@@ -236,24 +243,20 @@ object RustTasks {
         main = main.replace("\$CARET", "")
         main = main.replace("\$TASK", name)
         when (input.string("type")) {
-            "regex" -> {
-                main = main.replace("\$INPUT", required("main/regex.rs"))
-                if (!input.string("pattern").isEmpty()) {
-                    main = main.replace("\$PATTERN", rustLiteral(input.string("pattern")))
-                }
-            }
-            "file" -> {
-                main = main.replace("\$INPUT", required("main/file_in.rs"))
-                main = main.replace("\$IN_FILE", rustLiteral(input.string("fileName")))
-            }
+            "regex" -> main = main.replace("\$INPUT", required("main/regex.rs"))
+            "file" -> main = main.replace("\$INPUT", required("main/file_in.rs"))
             else -> main = main.replace("\$INPUT", required("main/stdin.rs"))
         }
-        if (output.string("type") == "file") {
-            main = main.replace("\$OUTPUT", required("main/file_out.rs"))
-            main = main.replace("\$OUT_FILE", rustLiteral(output.string("fileName")))
-        } else {
-            main = main.replace("\$OUTPUT", required("main/stdout.rs"))
+        main = main.replace("\$OUTPUT", required(if (output.string("type") == "file") "main/file_out.rs" else "main/stdout.rs"))
+        // What comes from the browser goes in last and in one pass, so that a value that looks like a
+        // placeholder is never expanded itself.
+        val values = HashMap<String, String>()
+        values["\$IN_FILE"] = rustLiteral(input.string("fileName"))
+        values["\$OUT_FILE"] = rustLiteral(output.string("fileName"))
+        if (input.string("pattern").isNotEmpty()) {
+            values["\$PATTERN"] = rustLiteral(input.string("pattern"))
         }
+        main = Regex("\\$(IN_FILE|OUT_FILE|PATTERN)").replace(main) { values[it.value] ?: it.value }
         Files.writeString(workspace.mainFile(name), main)
         save(workspace, name, task)
         var tester = template("tester.rs")
@@ -270,14 +273,23 @@ object RustTasks {
         return Created(name, line, column, false)
     }
 
+    private fun isSameTask(existing: JsonObject, created: JsonObject): Boolean {
+        val url = existing.string("url")
+        if (url.isNotEmpty() && created.string("url").isNotEmpty()) {
+            return url == created.string("url")
+        }
+        return existing.string("name") == created.string("name") && existing.string("group") == created.string("group")
+    }
+
     private fun ioSettings(interactive: Boolean, input: JsonObject, output: JsonObject): String {
-        fun type(stream: JsonObject) = if (stream.string("type") == "file") {
-            "TaskIoType::File(\"${rustLiteral(stream.string("fileName"))}\".to_string())"
+        // the file names themselves are filled in later, see create
+        fun type(stream: JsonObject, placeholder: String) = if (stream.string("type") == "file") {
+            "TaskIoType::File(\"$placeholder\".to_string())"
         } else {
             "TaskIoType::Std"
         }
-        return "TaskIoSettings {\n        is_interactive: $interactive,\n        input: ${type(input)},\n" +
-            "        output: ${type(output)},\n    }"
+        return "TaskIoSettings {\n        is_interactive: $interactive,\n        input: ${type(input, "\$IN_FILE")},\n" +
+            "        output: ${type(output, "\$OUT_FILE")},\n    }"
     }
 
     /** "Codeforces - Round 1 (Codeforces)" style groups are reduced to the contest name. */

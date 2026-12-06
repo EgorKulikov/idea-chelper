@@ -32,6 +32,8 @@ import com.intellij.openapi.util.InvalidDataException;
 import com.intellij.openapi.util.ThrowableComputable;
 import com.intellij.openapi.util.WriteExternalException;
 import com.intellij.openapi.vfs.VirtualFile;
+import com.intellij.notification.NotificationType;
+import net.egork.chelper.util.Messenger;
 import net.egork.chelper.task.Task;
 import net.egork.chelper.task.Test;
 import com.intellij.openapi.util.Key;
@@ -49,10 +51,32 @@ import java.util.*;
  * @author Egor Kulikov (kulikov@devexperts.com)
  */
 public class TaskConfiguration extends ModuleBasedConfiguration<JavaRunConfigurationModule, Element> {
-    private Task configuration;
+    private volatile Task configuration;
     private int[] onlyTests;
     /** Set on the execution environment of a run that is a stress test, see StressTestAction. */
     public static final Key<Boolean> STRESS = Key.create("chelper.stress");
+
+    /** Whether the run was started by Stress Test. */
+    public static boolean isStressRun(ExecutionEnvironment environment) {
+        return Boolean.TRUE.equals(environment.getUserData(STRESS));
+    }
+
+    /**
+     * What the tester is started with: the task file, then either the stress switch or the indices of
+     * the tests to run (none for all of them).
+     */
+    public static List<String> testerArguments(Task task, int[] tests, boolean stress) {
+        List<String> arguments = new ArrayList<String>();
+        arguments.add(TaskUtilities.getTaskFileLocation(task.location, task.name));
+        if (stress) {
+            arguments.add(NewTester.STRESS);
+        } else if (tests != null) {
+            for (int test : tests) {
+                arguments.add(Integer.toString(test));
+            }
+        }
+        return arguments;
+    }
 
     /**
      * The configuration only refers to the task: the task file and the test files are what counts, and
@@ -95,11 +119,15 @@ public class TaskConfiguration extends ModuleBasedConfiguration<JavaRunConfigura
 
     public RunProfileState getState(@NotNull Executor executor, @NotNull ExecutionEnvironment env)
             throws ExecutionException {
-        final Task task = configuration;
-        if (task == null || task.location == null || task.taskClass == null) {
+        // the tester reads the test files as they are; gaps in their numbers are closed here, before it starts
+        final Task task = loadConfiguration();
+        if (task == null) {
+            throw new ExecutionException("The task file cannot be read");
+        }
+        if (task.location == null || task.taskClass == null) {
             throw new ExecutionException("Task is not configured");
         }
-        if (Boolean.TRUE.equals(env.getUserData(STRESS))) {
+        if (isStressRun(env)) {
             return createState(executor, env, null, true);
         }
         ExecuteUtils.allowSlowOperations(() -> TaskUtilities.createSourceFile(task, getProject()));
@@ -109,12 +137,30 @@ public class TaskConfiguration extends ModuleBasedConfiguration<JavaRunConfigura
     /**
      * The tester may have added a test to the task file; pick it up.
      */
+    /**
+     * The tester may have added a test to the task file; pick it up. Runs off the UI thread; the result
+     * is taken only if nothing else changed the task meanwhile.
+     */
     private void reloadFromFile() {
-        File file = taskFile(configuration);
+        final Task current = configuration;
+        File file = taskFile(current);
         if (file == null) {
             return;
         }
-        loadConfiguration();
+        if (file.isFile()) {
+            try {
+                final Task loaded = TaskFiles.loadAndRenumber(file);
+                if (loaded != null) {
+                    ApplicationManager.getApplication().invokeLater(() -> {
+                        if (configuration == current) {
+                            configuration = loaded.setTemplate(current.template);
+                        }
+                    });
+                }
+            } catch (IOException ignored) {
+                // whoever needs the task next reads it again and reports
+            }
+        }
         FileUtilities.refresh(file.getParentFile());
     }
 
@@ -128,20 +174,29 @@ public class TaskConfiguration extends ModuleBasedConfiguration<JavaRunConfigura
     /**
      * The task as its files have it now. Tests can be edited as files and are added by stress testing,
      * so whatever is going to change the task starts from this and not from {@link #getConfiguration()}.
+     *
+     * @return the task; null, after telling the user, if its file is there but cannot be read: nothing
+     * may then be saved from what was read earlier
      */
     public Task loadConfiguration() {
         Task current = configuration;
         File file = taskFile(current);
-        if (file != null && file.isFile()) {
-            try {
-                Task loaded = TaskFiles.load(file);
-                if (loaded != null) {
-                    configuration = loaded.setTemplate(current.template);
-                }
-            } catch (IOException ignored) {
-            }
+        if (file == null || !file.isFile()) {
+            return current;
         }
-        return configuration;
+        try {
+            Task loaded = TaskFiles.loadAndRenumber(file);
+            if (loaded == null) {
+                throw new IOException("empty file");
+            }
+            configuration = loaded.setTemplate(current.template);
+            return configuration;
+        } catch (IOException e) {
+            Messenger.publishMessage("Could not read " + Messenger.escape(file.getPath()) + " ("
+                    + Messenger.escape(String.valueOf(e.getMessage())) + "). Nothing was changed; fix or delete "
+                    + "the file first.", NotificationType.ERROR);
+            return null;
+        }
     }
 
     private void refreshFiles() {
@@ -230,15 +285,7 @@ public class TaskConfiguration extends ModuleBasedConfiguration<JavaRunConfigura
                         parameters.getVMParametersList().add("-javaagent:" + path + "=-Cints -Clongs -Ccasts -Cmath -Xb com.fasterxml.jackson.");
                     }
                 }
-                String taskFileName = TaskUtilities.getTaskFileLocation(task.location, task.name);
-                parameters.getProgramParametersList().add(taskFileName);
-                if (stress) {
-                    parameters.getProgramParametersList().add(NewTester.STRESS);
-                } else if (tests != null) {
-                    for (int test : tests) {
-                        parameters.getProgramParametersList().add(Integer.toString(test));
-                    }
-                }
+                parameters.getProgramParametersList().addAll(testerArguments(task, tests, stress));
                 return parameters;
             }
         };
@@ -279,9 +326,10 @@ public class TaskConfiguration extends ModuleBasedConfiguration<JavaRunConfigura
         File file = taskFile(configuration);
         if (task != null && file != null && file.isFile()) {
             Task stored = loadConfiguration();
-            if (stored != null) {
-                task = task.setTests(stored.tests);
+            if (stored == null) {
+                return;
             }
+            task = task.setTests(stored.tests);
         }
         this.configuration = task;
         saveConfiguration(task);
@@ -292,7 +340,7 @@ public class TaskConfiguration extends ModuleBasedConfiguration<JavaRunConfigura
      */
     public void setTests(Test[] tests) {
         Task task = loadConfiguration();
-        if (task != null) {
+        if (task != null && tests != null) {
             this.configuration = task.setTests(tests);
             saveConfiguration(this.configuration);
         }

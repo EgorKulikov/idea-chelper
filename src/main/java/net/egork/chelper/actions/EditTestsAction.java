@@ -28,6 +28,9 @@ public class EditTestsAction extends CHelperAction {
         if (configuration instanceof TaskConfiguration) {
             TaskConfiguration taskConfiguration = (TaskConfiguration) configuration;
             Task task = taskConfiguration.loadConfiguration();
+            if (task == null) {
+                return;
+            }
             taskConfiguration.setTests((EditTestsDialog.editTests(task.tests, project)));
         }
     }

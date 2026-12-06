@@ -420,14 +420,21 @@ class KotlinSolutionGenerator private constructor(
         val alias = directive.aliasName
         val full = fqName.asString()
         val rest = if (packageName.isEmpty()) full else full.removePrefix(packageName).removePrefix(".")
+        // Something nested can only be imported if what it is nested in made it into the file; an import
+        // nothing uses does not bring its target along.
+        val outer = rest.substringBefore('.')
+        val inlined = rest.isEmpty() || (taskFile.declarations + units).any { it.name == outer }
         if (directive.isAllUnder) {
-            return if (rest.isEmpty()) null else "import $rest.*"
+            return if (rest.isEmpty() || !inlined) null else "import $rest.*"
         }
         if (!rest.contains('.')) {
             if (alias != null) {
                 problems.add("'${directive.text.trim()}' renames a declaration that is inlined; import aliases " +
                     "cannot be kept, use the real name")
             }
+            return null
+        }
+        if (!inlined) {
             return null
         }
         return if (alias == null) "import $rest" else "import $rest as $alias"
@@ -443,8 +450,13 @@ class KotlinSolutionGenerator private constructor(
         val facade = JavaPsiFacade.getInstance(project)
         val scope = GlobalSearchScope.projectScope(project)
         while (!name.isRoot) {
+            // The innermost package the name goes through decides: a library package that merely shares
+            // its first parts with the project (net.egork.other next to net.egork.lib) is not the project's.
             val aPackage = facade.findPackage(name.asString())
-            if (aPackage != null && aPackage.getDirectories(scope).isNotEmpty()) {
+            if (aPackage != null) {
+                if (aPackage.getDirectories(scope).isEmpty()) {
+                    return null
+                }
                 val packageName = name.asString()
                 // code of an excluded package is not inlined, so its imports have to stay
                 val excluded = excludedPackages.any { packageName.startsWith(it) || "$packageName.".startsWith(it) }
@@ -539,7 +551,22 @@ class KotlinSolutionGenerator private constructor(
 
     private fun simpleName(fqn: String) = fqn.substringAfterLast('.')
 
-    private fun literal(value: String) = "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"").replace("$", "\\$") + "\""
+    /** A Kotlin string literal with the given value: file names and patterns come from outside. */
+    private fun literal(value: String): String {
+        val result = StringBuilder("\"")
+        for (c in value) {
+            when (c) {
+                '\\' -> result.append("\\\\")
+                '"' -> result.append("\\\"")
+                '$' -> result.append("\\$")
+                '\n' -> result.append("\\n")
+                '\r' -> result.append("\\r")
+                '\t' -> result.append("\\t")
+                else -> if (c < ' ') result.append(String.format("\\u%04x", c.code)) else result.append(c)
+            }
+        }
+        return result.append('"').toString()
+    }
 
     private class Result(val source: String, val problems: List<String>)
 

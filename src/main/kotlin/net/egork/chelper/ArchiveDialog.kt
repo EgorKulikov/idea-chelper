@@ -3,6 +3,7 @@ package net.egork.chelper
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.ComboBox
 import com.intellij.openapi.ui.DialogWrapper
+import com.intellij.ui.SimpleListCellRenderer
 import com.intellij.ui.components.JBLabel
 import com.intellij.ui.components.JBScrollPane
 import com.intellij.util.ui.JBUI
@@ -11,6 +12,7 @@ import java.awt.Dimension
 import java.awt.GridBagConstraints
 import java.awt.GridBagLayout
 import javax.swing.JComponent
+import javax.swing.JList
 import javax.swing.JPanel
 
 /**
@@ -34,6 +36,13 @@ class ArchiveDialog<T>(
 
     init {
         title = "Archive Contest"
+        // contest names come from the browser: text, never markup
+        contest.renderer = object : SimpleListCellRenderer<String>() {
+            override fun customize(list: JList<out String>, value: String?, index: Int, selected: Boolean, hasFocus: Boolean) {
+                putClientProperty("html.disable", true)
+                text = value ?: ""
+            }
+        }
         setOKButtonText("Apply")
         if (initialContest != null && contests.containsKey(initialContest)) {
             contest.selectedItem = initialContest
@@ -109,6 +118,21 @@ class ArchiveDialog<T>(
     }
 
     override fun getPreferredFocusedComponent(): JComponent = contest
+
+    /** Switches to another contest, as picking it in the list does. */
+    fun selectContest(name: String) {
+        contest.selectedItem = name
+    }
+
+    /** Sets the action of every task, as the "All tasks" list does. */
+    fun setAll(action: Int) {
+        all.selectedIndex = action + 1
+    }
+
+    /** Sets the action of one task of the contest shown. */
+    fun setAction(task: T, action: Int) {
+        choices.first { it.first == task }.second.selectedIndex = action
+    }
 
     /** What was chosen for each task of the selected contest, as indices into the actions. */
     fun chosen(): List<Pair<T, Int>> = choices.map { it.first to it.second.selectedIndex }

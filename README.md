@@ -63,7 +63,9 @@ src/main/kotlin/tasks/
 
 The directory is named after the task. Tests can be edited as files or with *Edit Tests*; the files are what
 counts, and a test file deleted by hand makes the later ones move up. A task sent from the browser again, or
-created again under the same name, opens the existing one and changes nothing. Tasks created by
+created again under the same name, opens the existing one and changes nothing; "the same" means the same
+address, or the same name and contest when there is no address. A different task whose folder name is taken
+gets a number added to its folder (`a_sum_2`). Tasks created by
 versions before this layout (one json file per task, tests inside) keep working as they are.
 
 ```kotlin
@@ -190,6 +192,10 @@ The globe button on the CHelper toolbar switches the listener: a green dot on it
 are taken, a grey globe means they are not. The listener is on when a project opens, unless the port is taken
 already, which is what happens with a second CHelper project: switch it off in one project to switch it on in
 the other.
+
+Any program on the machine can send a task to the port, and so could a web page through the browser. Requests
+that carry the origin of a web page, or are addressed to another host name than the local one, are refused;
+the extension's requests are not affected.
 
 ### Submitting
 

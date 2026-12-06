@@ -21,8 +21,14 @@ public class TaskConfigurationEditor extends SettingsEditor<TaskConfiguration> {
         applyTask();
     }
 
+    /** The task as its files have it, or as last read if they cannot be read. */
+    private net.egork.chelper.task.Task currentTask() {
+        net.egork.chelper.task.Task loaded = taskConfiguration.loadConfiguration();
+        return loaded != null ? loaded : taskConfiguration.getConfiguration();
+    }
+
     private void applyTask() {
-        taskConfigurationPanel = new TaskConfigurationPanel(taskConfiguration.loadConfiguration(), false, taskConfiguration.getProject(), null, null);
+        taskConfigurationPanel = new TaskConfigurationPanel(currentTask(), false, taskConfiguration.getProject(), null, null);
         if (wrapper == null) {
             wrapper = new JPanel(new BorderLayout());
         }

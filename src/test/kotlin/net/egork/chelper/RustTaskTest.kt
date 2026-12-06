@@ -178,9 +178,85 @@ class RustTaskTest : JavaCodeInsightFixtureTestCase() {
             "Codeforces - Probe Round", listOf("Skip", "Delete", "Archive", "Archive with tests"), 2)
         try {
             assertEquals(listOf("a_first" to 2, "b_second" to 2), dialog.chosen())
+            // one task changed, then all of them at once
+            dialog.setAction("b_second", 0)
+            assertEquals(listOf("a_first" to 2, "b_second" to 0), dialog.chosen())
+            dialog.setAll(3)
+            assertEquals(listOf("a_first" to 3, "b_second" to 3), dialog.chosen())
+            // another contest: its tasks, with the default again
+            dialog.selectContest("AtCoder - Other Contest")
+            assertEquals(listOf("z_elsewhere" to 2), dialog.chosen())
+            dialog.setAll(1)
+            assertEquals(listOf("z_elsewhere" to 1), dialog.chosen())
         } finally {
             dialog.close(com.intellij.openapi.ui.DialogWrapper.CANCEL_EXIT_CODE)
         }
+    }
+
+    private fun waitFor(what: String, condition: () -> Boolean) {
+        val deadline = System.currentTimeMillis() + 30000
+        while (!condition() && System.currentTimeMillis() < deadline) {
+            PlatformTestUtil.dispatchAllEventsInIdeEventQueue()
+            Thread.sleep(20)
+        }
+        assertTrue(what, condition())
+    }
+
+    fun testRemovingTasksTheWayTheActionsDo() {
+        val workspace = RustWorkspace.of(project)!!
+        for (name in listOf("A. First", "B. Second", "C. Third")) {
+            RustSupport.createAndOpen(workspace, RustTasks.parse(json(name).replace("/problem/B", "/problem/$name")))
+        }
+        waitFor("three run configurations") { RunManager.getInstance(project).allSettings.count { it.configuration is RustTaskConfiguration } == 3 }
+        // a task that cannot be archived keeps its crate and its run configuration
+        File(root, "tasks/c_third/src/main.rs").delete()
+        RustActions.remove(workspace, listOf(
+            "a_first" to RustTasks.Archive.DELETE, "b_second" to RustTasks.Archive.SOLUTION, "c_third" to RustTasks.Archive.SOLUTION))
+        waitFor("the two tasks are gone") {
+            RunManager.getInstance(project).allSettings.mapNotNull { (it.configuration as? RustTaskConfiguration)?.taskName } == listOf("c_third")
+        }
+        assertFalse(File(root, "tasks/a_first").exists())
+        assertFalse(File(root, "tasks/b_second").exists())
+        assertTrue(File(root, "tasks/c_third").exists())
+        assertEquals(listOf("b_second.rs"), File(root, "archive").walkTopDown().filter { it.isFile }.map { it.name }.toList())
+        val manifest = File(root, "Cargo.toml").readText()
+        assertFalse(manifest, manifest.contains("a_first") || manifest.contains("b_second"))
+        assertTrue(manifest, manifest.contains("\"tasks/c_third\""))
+    }
+
+    fun testEverySubmissionGetsAFileOfItsOwn() {
+        val workspace = RustWorkspace.of(project)!!
+        val stale = File(root, "target/chelper/1000")
+        stale.mkdirs()
+        File(stale, "main.rs").writeText("// long ago")
+        val first = RustActions.submissionCopy(workspace, "fn main() { /* first */ }")
+        val second = RustActions.submissionCopy(workspace, "fn main() { /* second */ }")
+        assertTrue(first, first.matches(Regex("target/chelper/\\d+/main\\.rs")))
+        assertFalse(first == second)
+        // a later build cannot change what an earlier submission sends
+        assertEquals("fn main() { /* first */ }", File(root, first).readText())
+        assertEquals("fn main() { /* second */ }", File(root, second).readText())
+        assertFalse("copies of earlier days are cleaned up", stale.exists())
+    }
+
+    fun testANamesakeGetsACrateOfItsOwn() {
+        val workspace = RustWorkspace.of(project)!!
+        assertEquals("b_second", RustTasks.create(workspace, RustTasks.parse(json("B. Second"))).task)
+        // the same name from another contest is another task
+        val other = RustTasks.create(workspace, RustTasks.parse(
+            json("B. Second").replace("contest/1/problem/B", "contest/2/problem/B").replace("Probe Round", "Other Round")))
+        assertEquals("b_second_2", other.task)
+        assertFalse(other.existed)
+        assertTrue(File(root, "tasks/b_second_2/src/main.rs").isFile)
+        val again = RustTasks.create(workspace, RustTasks.parse(json("B. Second")))
+        assertTrue(again.existed)
+        assertEquals("b_second", again.task)
+        // a file name that looks like a placeholder of the templates is still just a file name
+        val tricky = RustTasks.create(workspace, RustTasks.parse("""{"name": "D. Tricky", "group": "X - Y", "tests": [],
+            "input": {"type": "file", "fileName": "${'$'}OUT_FILE"}, "output": {"type": "file", "fileName": "out\").x(\".txt"}}"""))
+        val main = File(root, "tasks/${tricky.task}/src/main.rs").readText()
+        assertTrue(main, main.contains("file(\"${'$'}OUT_FILE\")"))
+        assertTrue(main, main.contains("file(\"out\\\").x(\\\".txt\")"))
     }
 
     fun testOrdinaryProjectIsNotAWorkspace() {

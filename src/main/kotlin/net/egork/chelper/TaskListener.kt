@@ -41,6 +41,10 @@ class TaskListener(private val project: Project) : Disposable {
     private var server: ServerSocket? = null
     private var thread: Thread? = null
 
+    /** The connection being read, so that switching off can cut it short. */
+    @Volatile
+    private var active: Socket? = null
+
     /** Whether the project takes tasks from the browser at all, i.e. is a CHelper project. */
     val isAvailable: Boolean
         get() = receiver != null
@@ -80,12 +84,17 @@ class TaskListener(private val project: Project) : Disposable {
         } catch (ignored: Exception) {
         }
         server = null
-        // the port is free once the thread that was waiting on it has let go
+        try {
+            active?.close()
+        } catch (ignored: Exception) {
+        }
+        // The port is free once the thread that was waiting on it has let go. With its sockets closed
+        // that takes a moment; it is not waited for longer than that, this may be the UI thread.
         val serving = thread
         thread = null
         if (serving != null && serving !== Thread.currentThread()) {
             try {
-                serving.join(2000)
+                serving.join(STOP_WAIT)
             } catch (e: InterruptedException) {
                 Thread.currentThread().interrupt()
             }
@@ -97,79 +106,121 @@ class TaskListener(private val project: Project) : Disposable {
     private fun serve(socket: ServerSocket) {
         while (!socket.isClosed) {
             val body = try {
-                socket.accept().use { connection -> read(connection) }
+                socket.accept().use { connection ->
+                    active = connection
+                    try {
+                        read(connection)
+                    } finally {
+                        active = null
+                    }
+                }
             } catch (e: Throwable) {
                 // closed, or a client that did not speak HTTP in time
                 null
             }
-            if (body != null && !project.isDisposed) {
+            // switched off while the request was coming in: it is not taken
+            if (body != null && server === socket && !project.isDisposed) {
                 try {
                     receiver?.receive(body)
                 } catch (e: Throwable) {
-                    Messenger.publishMessage("Could not take the task sent by the browser: ${e.message}",
-                        NotificationType.ERROR)
+                    Messenger.publishMessage("Could not take the task sent by the browser: " +
+                        Messenger.escape(e.message), NotificationType.ERROR)
                 }
             }
         }
     }
 
     /**
-     * Reads one request and answers it. A client that sends a Content-Length gets its answer as soon as
-     * the body is in; one that does not is read until it closes its side.
+     * Reads one request and answers it; null if it is not one to take.
+     *
+     * The port is open to every program on this machine and, through the browser, to every web page. A
+     * page is told apart by the Origin its requests carry: an http(s) origin is a page, while the
+     * extension sends its own kind of origin or none. Requests have to be addressed to this machine by
+     * its loopback name, are limited in size and have to arrive within [REQUEST_TIMEOUT].
      */
     private fun read(connection: Socket): String? {
+        val deadline = System.currentTimeMillis() + REQUEST_TIMEOUT
         connection.soTimeout = READ_TIMEOUT
         val input = connection.getInputStream()
         val head = ByteArrayOutputStream()
+        var tail = 0
         // headers end with an empty line
-        while (!endsWithEmptyLine(head)) {
+        while (tail and 0xFFFF != 0x0A0A && tail != 0x0D0A0D0A) {
             val c = input.read()
-            if (c == -1 || head.size() > MAX_HEAD) {
+            if (c == -1 || head.size() > MAX_HEAD || System.currentTimeMillis() > deadline) {
                 return null
             }
             head.write(c)
+            tail = (tail shl 8) or c
         }
         var length = -1
+        var badLength = false
         for (line in head.toString(StandardCharsets.ISO_8859_1).lines()) {
             val at = line.indexOf(':')
-            if (at != -1 && line.substring(0, at).trim().equals("Content-Length", true)) {
-                length = line.substring(at + 1).trim().toIntOrNull() ?: -1
+            if (at == -1) {
+                continue
             }
+            val name = line.substring(0, at).trim()
+            val value = line.substring(at + 1).trim()
+            when {
+                name.equals("Content-Length", true) -> {
+                    length = value.toIntOrNull() ?: -1
+                    badLength = length < 0
+                }
+                name.equals("Origin", true) -> if (value.startsWith("http://", true) || value.startsWith("https://", true)) {
+                    respond(connection, "403 Forbidden")
+                    return null
+                }
+                name.equals("Host", true) -> if (!isLoopback(value)) {
+                    respond(connection, "403 Forbidden")
+                    return null
+                }
+            }
+        }
+        if (badLength) {
+            respond(connection, "400 Bad Request")
+            return null
         }
         if (length > MAX_BODY) {
             respond(connection, "413 Payload Too Large")
             return null
         }
-        val body = if (length >= 0) input.readNBytes(length) else readLimited(input)
+        val body = readBody(input, length, deadline)
         if (body == null) {
-            respond(connection, "413 Payload Too Large")
+            respond(connection, if (length >= 0) "400 Bad Request" else "413 Payload Too Large")
             return null
         }
         respond(connection, "200 OK")
         return String(body, StandardCharsets.UTF_8)
     }
 
-    private fun endsWithEmptyLine(head: ByteArrayOutputStream): Boolean {
-        val bytes = head.toByteArray()
-        val n = bytes.size
-        return n >= 4 && bytes[n - 4] == '\r'.code.toByte() && bytes[n - 3] == '\n'.code.toByte() &&
-            bytes[n - 2] == '\r'.code.toByte() && bytes[n - 1] == '\n'.code.toByte() ||
-            n >= 2 && bytes[n - 2] == '\n'.code.toByte() && bytes[n - 1] == '\n'.code.toByte()
+    private fun isLoopback(host: String): Boolean {
+        val name = if (host.startsWith("[")) host.substringBefore(']') + "]" else host.substringBefore(':')
+        return name.equals("localhost", true) || name == "127.0.0.1" || name == "[::1]"
     }
 
-    private fun readLimited(input: InputStream): ByteArray? {
+    /**
+     * The body: exactly `length` bytes when the client said how many, otherwise everything until it
+     * closes its side. Null if it is cut short, too big or too slow.
+     */
+    private fun readBody(input: InputStream, length: Int, deadline: Long): ByteArray? {
         val body = ByteArrayOutputStream()
         val buffer = ByteArray(8192)
-        while (true) {
-            val read = input.read(buffer)
+        while (length < 0 || body.size() < length) {
+            if (System.currentTimeMillis() > deadline) {
+                return null
+            }
+            val wanted = if (length < 0) buffer.size else minOf(buffer.size, length - body.size())
+            val read = input.read(buffer, 0, wanted)
             if (read == -1) {
-                return body.toByteArray()
+                return if (length < 0) body.toByteArray() else null
             }
             body.write(buffer, 0, read)
             if (body.size() > MAX_BODY) {
                 return null
             }
         }
+        return body.toByteArray()
     }
 
     private fun respond(connection: Socket, status: String) {
@@ -185,6 +236,12 @@ class TaskListener(private val project: Project) : Disposable {
         /** The port Competitive Companion sends to for CHelper; a system property overrides it for tests. */
         val PORT: Int = Integer.getInteger("chelper.port", 4243)
         private const val READ_TIMEOUT = 5000
+
+        /** A whole request has to arrive within this time, ms. */
+        private const val REQUEST_TIMEOUT = 15000
+
+        /** How long switching off waits for the listening thread to let go of the port, ms. */
+        private const val STOP_WAIT = 500L
         private const val MAX_HEAD = 64 * 1024
         private const val MAX_BODY = 8 * 1024 * 1024
 

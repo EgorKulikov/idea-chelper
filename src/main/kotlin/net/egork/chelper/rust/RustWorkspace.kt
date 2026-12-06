@@ -33,7 +33,7 @@ class RustWorkspace private constructor(val project: Project, val rootPath: Stri
     val tasksLock = Any()
 
     /** Held while a task is built and the submission its build script wrote is read. */
-    val buildLock = Any()
+    val buildLock = java.util.concurrent.locks.ReentrantLock()
 
     fun taskDirectory(task: String): Path = root.resolve("tasks").resolve(task)
 

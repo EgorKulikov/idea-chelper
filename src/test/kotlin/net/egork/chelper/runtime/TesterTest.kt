@@ -418,9 +418,17 @@ class TesterTest : TestCase() {
             return
         }
         // the interactor has rejected the answer and exited; the solution never finishes on its own
+        // in a thread of its own: if the wait were unbounded again, this test fails instead of hanging
         val started = System.currentTimeMillis()
-        assertFalse(run(StubbornTask::class.java, TestType.SINGLE, ShellInteractor::class.java, Test("21\n", null)))
-        assertTrue("took ${System.currentTimeMillis() - started} ms", System.currentTimeMillis() - started < 15000)
+        var result: Boolean? = null
+        val thread = Thread { result = run(StubbornTask::class.java, TestType.SINGLE, ShellInteractor::class.java, Test("21\n", null)) }
+        thread.isDaemon = true
+        thread.start()
+        thread.join(30000)
+        assertFalse("the tester is still waiting", thread.isAlive)
+        assertEquals(false, result)
+        // two seconds for the copying threads and two for the solution, plus slack
+        assertTrue("took ${System.currentTimeMillis() - started} ms", System.currentTimeMillis() - started < 8000)
     }
 
     fun testExternalTestingTool() {

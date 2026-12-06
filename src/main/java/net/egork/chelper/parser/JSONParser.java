@@ -69,7 +69,7 @@ public class JSONParser {
 
             String url = obj.optString("url", null);
             if (TaskUtilities.isWebAddress(url)) {
-                task = task.setUrl(url);
+                task = task.setUrl(url.trim());
             }
 
             return Collections.singleton(task);

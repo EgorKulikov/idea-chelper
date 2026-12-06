@@ -321,8 +321,13 @@ public final class SolutionRunner {
             Collector toolOutput = new Collector(process.getInputStream());
             Collector toolErrors = new Collector(process.getErrorStream());
             // wait for the relay to call back, unless the tool dies first
-            server.setSoTimeout(20);
             Socket socket = null;
+            try {
+                server.setSoTimeout(20);
+            } catch (IOException e) {
+                process.destroyForcibly();
+                throw e;
+            }
             while (socket == null) {
                 if (Thread.interrupted()) {
                     process.destroyForcibly();
@@ -330,7 +335,11 @@ public final class SolutionRunner {
                 }
                 try {
                     socket = server.accept();
-                } catch (SocketTimeoutException e) {
+                } catch (IOException failed) {
+                    if (!(failed instanceof SocketTimeoutException)) {
+                        process.destroyForcibly();
+                        throw failed;
+                    }
                     if (!process.isAlive()) {
                         Verdict early = verdict("testing tool (before running the solution)", process.exitValue(),
                                 toolOutput.text(), toolErrors.text());
@@ -348,6 +357,11 @@ public final class SolutionRunner {
                 toSolution.join(PUMP_TIMEOUT);
                 interaction.toSolution.close();
                 toTool.join(PUMP_TIMEOUT);
+                // the relay holds the tool's streams open until its socket goes
+                try {
+                    socket.close();
+                } catch (IOException ignored) {
+                }
                 return verdict("testing tool", status, toolOutput.text(), toolErrors.text());
             } finally {
                 try {
@@ -544,8 +558,9 @@ public final class SolutionRunner {
             thread.start();
         }
 
+        /** What was collected; if whoever writes it never closes it, what there is after a short wait. */
         String text() throws InterruptedException {
-            thread.join();
+            thread.join(PUMP_TIMEOUT);
             synchronized (data) {
                 return new String(data.toByteArray(), StandardCharsets.UTF_8);
             }
@@ -592,6 +607,11 @@ public final class SolutionRunner {
                 }
             }
             if (end == 0) {
+                return;
+            }
+            if (interactorDone) {
+                // whatever a solution that is still running prints now belongs to no test
+                echo.reset();
                 return;
             }
             echo.reset();

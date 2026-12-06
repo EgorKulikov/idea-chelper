@@ -29,6 +29,9 @@ public class EditTask extends CHelperAction {
         if (configuration instanceof TaskConfiguration) {
             TaskConfiguration taskConfiguration = (TaskConfiguration) configuration;
             Task task = taskConfiguration.loadConfiguration();
+            if (task == null) {
+                return;
+            }
             task = CreateTaskDialog.showDialog(
                     FileUtilities.getPsiDirectory(project, task.location), task.name, task, false);
             if (task != null) {

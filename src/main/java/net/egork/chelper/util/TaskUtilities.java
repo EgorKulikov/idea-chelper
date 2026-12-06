@@ -139,11 +139,31 @@ public class TaskUtilities {
      * a directory and keep everything in one json file each.
      */
     public static boolean hasOwnDirectory(String location, String name) {
-        return location != null && name != null && location.endsWith("/" + TaskFiles.directoryName(name));
+        if (location == null || name == null) {
+            return false;
+        }
+        // the directory is named after the task, with a number added when that name was taken
+        String directory = location.substring(location.lastIndexOf('/') + 1);
+        String expected = TaskFiles.directoryName(name);
+        return location.indexOf('/') != -1 && directory.startsWith(expected)
+                && directory.substring(expected.length()).matches("(_\\d+)?");
     }
 
     public static boolean hasOwnDirectory(Task task) {
         return task != null && hasOwnDirectory(task.location, task.name);
+    }
+
+    /**
+     * The check to make before a whole directory is moved or deleted as "the task": besides being named
+     * after the task, the directory has to hold the task file of a task of the new layout. A task from
+     * before that shares its directory with others.
+     */
+    public static boolean ownsItsDirectory(Project project, Task task) {
+        if (!hasOwnDirectory(task)) {
+            return false;
+        }
+        java.io.File file = FileUtilities.ioFile(project, task.location + "/" + TaskFiles.TASK_FILE);
+        return file != null && file.isFile() && TaskFiles.hasOwnDirectory(file);
     }
 
     public static String getTaskFileName(String name) {
@@ -367,7 +387,22 @@ public class TaskUtilities {
         return filename;
     }
 
+    /**
+     * @return a class name made of the letters and digits of the task name; always a valid identifier,
+     * whatever the name is
+     */
     public static String createClassName(String name) {
-        return canonize(name).replace(" ", "");
+        String source = replaceCyrillics(name == null ? "" : name);
+        StringBuilder result = new StringBuilder();
+        for (int i = 0; i < source.length(); i++) {
+            char c = source.charAt(i);
+            if (c < 128 && (Character.isLetterOrDigit(c) || c == '_')) {
+                result.append(c);
+            }
+        }
+        if (result.length() == 0 || Character.isDigit(result.charAt(0))) {
+            result.insert(0, "Task");
+        }
+        return result.toString();
     }
 }

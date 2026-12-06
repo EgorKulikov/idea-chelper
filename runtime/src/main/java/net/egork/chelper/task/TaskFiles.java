@@ -98,24 +98,25 @@ public class TaskFiles {
     }
 
     /**
-     * Reads the task with its tests. Tests are the numbered input files of the tests directory in the
-     * order of their numbers; if the numbers have gaps (a test file was deleted by hand), the files are
-     * renumbered first so that every other place can rely on test k being in file k.
+     * Reads the task with its tests, changing nothing on disk. Tests are the numbered input files of the
+     * tests directory in the order of their numbers. This is what the tester uses: it only ever reads.
      */
     public static Task load(File taskFile) throws IOException {
-        if (!hasOwnDirectory(taskFile)) {
-            return MAPPER.readValue(taskFile, Task.class);
+        return load(taskFile, false);
+    }
+
+    /**
+     * Reads the task, first closing gaps in the numbers of its test files (a test file was deleted by
+     * hand), so that test k is in file k. Only the IDE does this, one caller at a time: before a run,
+     * and before anything that edits the task.
+     */
+    public static Task loadAndRenumber(File taskFile) throws IOException {
+        synchronized (TaskFiles.class) {
+            return load(taskFile, true);
         }
-        JsonNode tree = MAPPER.readTree(taskFile);
-        List<Integer> disabled = new ArrayList<Integer>();
-        JsonNode disabledNode = tree.get(DISABLED_TESTS);
-        if (disabledNode != null && disabledNode.isArray()) {
-            for (JsonNode node : disabledNode) {
-                disabled.add(node.asInt());
-            }
-        }
-        Task task = MAPPER.treeToValue(tree, Task.class);
-        File testsDirectory = new File(taskFile.getParentFile(), TESTS_DIRECTORY);
+    }
+
+    private static List<Integer> testNumbers(File testsDirectory) {
         List<Integer> numbers = new ArrayList<Integer>();
         String[] names = testsDirectory.list();
         if (names != null) {
@@ -133,32 +134,74 @@ public class TaskFiles {
             }
         }
         Collections.sort(numbers);
-        boolean renumbered = false;
-        List<Test> tests = new ArrayList<Test>();
+        return numbers;
+    }
+
+    private static Task load(File taskFile, boolean renumber) throws IOException {
+        if (!hasOwnDirectory(taskFile)) {
+            return MAPPER.readValue(taskFile, Task.class);
+        }
+        ObjectNode tree = (ObjectNode) MAPPER.readTree(taskFile);
+        List<Integer> disabled = new ArrayList<Integer>();
+        JsonNode disabledNode = tree.get(DISABLED_TESTS);
+        if (disabledNode != null && disabledNode.isArray()) {
+            for (JsonNode node : disabledNode) {
+                disabled.add(node.asInt());
+            }
+        }
+        Task task = MAPPER.treeToValue(tree, Task.class);
+        File testsDirectory = new File(taskFile.getParentFile(), TESTS_DIRECTORY);
+        List<Integer> numbers = testNumbers(testsDirectory);
+        boolean gaps = false;
         for (int index = 0; index < numbers.size(); index++) {
-            int number = numbers.get(index);
-            if (number != index + 1) {
-                renumbered = true;
+            gaps |= numbers.get(index) != index + 1;
+        }
+        if (gaps && renumber) {
+            // The list of switched off tests refers to the numbers. It is rewritten first: if the moving
+            // of files is cut short, the worst outcome is a test that is on when it was off.
+            ArrayNode remapped = MAPPER.createArrayNode();
+            for (int index = 0; index < numbers.size(); index++) {
+                if (disabled.contains(numbers.get(index))) {
+                    remapped.add(index + 1);
+                }
+            }
+            if (remapped.size() != 0) {
+                tree.set(DISABLED_TESTS, remapped);
+            } else {
+                tree.remove(DISABLED_TESTS);
+            }
+            write(taskFile, MAPPER.writeValueAsString(tree));
+            for (int index = 0; index < numbers.size(); index++) {
+                int number = numbers.get(index);
+                if (number == index + 1) {
+                    continue;
+                }
+                File input = new File(testsDirectory, number + INPUT_EXTENSION);
+                if (!input.isFile()) {
+                    // the directory changed under our hands: leave it, the next load sees what is there
+                    throw new IOException("Test files of " + taskFile.getParentFile().getName() + " changed while they were read");
+                }
                 for (String extension : TEST_EXTENSIONS) {
                     File from = new File(testsDirectory, number + extension);
                     File to = new File(testsDirectory, (index + 1) + extension);
                     if (from.isFile()) {
                         Files.move(from.toPath(), to.toPath(), StandardCopyOption.REPLACE_EXISTING);
-                    } else {
+                    } else if (!INPUT_EXTENSION.equals(extension)) {
+                        // what is left of a deleted test under this number
                         Files.deleteIfExists(to.toPath());
                     }
                 }
             }
-            File answer = testFile(taskFile, index, ANSWER_EXTENSION);
-            tests.add(new Test(read(testFile(taskFile, index, INPUT_EXTENSION)), answer.isFile() ? read(answer) : null,
-                    index, !disabled.contains(number)));
+            return load(taskFile, false);
         }
-        task = task.setTests(tests.toArray(new Test[0]));
-        if (renumbered) {
-            // the list of switched off tests refers to the numbers
-            save(taskFile, task);
+        List<Test> tests = new ArrayList<Test>();
+        for (int index = 0; index < numbers.size(); index++) {
+            int number = numbers.get(index);
+            File input = new File(testsDirectory, number + INPUT_EXTENSION);
+            File answer = new File(testsDirectory, number + ANSWER_EXTENSION);
+            tests.add(new Test(read(input), answer.isFile() ? read(answer) : null, index, !disabled.contains(number)));
         }
-        return task;
+        return task.setTests(tests.toArray(new Test[0]));
     }
 
     /**

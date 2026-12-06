@@ -111,21 +111,48 @@ public class CreateTaskDialog extends JDialog {
         if (result != null) {
             if (isNewTask) {
                 // every task gets a directory, and so a package, of its own
-                String ownDirectory = result.location + "/" + TaskFiles.directoryName(result.name);
                 // A task that is there already (sent from the browser again, or the same name typed
-                // again) is opened as it is: its source, settings and tests are not touched.
-                Task existing = FileUtilities.readTask(ownDirectory + "/" + TaskFiles.TASK_FILE, project);
-                if (existing != null && existing.taskClass != null) {
-                    Messenger.publishMessage("Task " + existing.name + " exists already, opened it",
-                            NotificationType.INFORMATION);
-                    return existing;
+                // again) is opened as it is: its source, settings and tests are not touched. A directory
+                // taken by another task (names that differ only in characters a directory name drops, the
+                // same letter in another contest) is not that: the new task gets a directory of its own.
+                String base = result.location + "/" + TaskFiles.directoryName(result.name);
+                String ownDirectory = base;
+                for (int suffix = 2; ; suffix++) {
+                    Task existing = FileUtilities.readTask(ownDirectory + "/" + TaskFiles.TASK_FILE, project);
+                    if (existing == null) {
+                        if (FileUtilities.getFile(project, ownDirectory + "/" + TaskFiles.TASK_FILE) == null) {
+                            break;
+                        }
+                    } else if (isSameTask(existing, result)) {
+                        if (existing.taskClass != null) {
+                            Messenger.publishMessage("Task " + Messenger.escape(existing.name) + " exists already, "
+                                    + "opened it", NotificationType.INFORMATION);
+                            return existing;
+                        }
+                        break;
+                    }
+                    ownDirectory = base + "_" + suffix;
                 }
                 FileUtilities.createDirectoryIfMissing(project, ownDirectory);
                 result = result.setLocation(ownDirectory);
             }
-            result = result.setTaskClass(FileUtilities.createIfNeeded(result, result.taskClass, project, result.location));
+            // a class name that is not yet a class becomes a file name and part of the generated source
+            String taskClass = result.taskClass;
+            if (taskClass.indexOf('.') == -1 && !FileUtilities.isValidClassName(taskClass)) {
+                taskClass = TaskUtilities.createClassName(taskClass);
+            }
+            result = result.setTaskClass(FileUtilities.createIfNeeded(result, taskClass, project, result.location));
         }
         return result;
+    }
+
+    private static boolean isSameTask(Task existing, Task created) {
+        if (existing.url != null && created.url != null) {
+            return existing.url.equals(created.url);
+        }
+        return existing.name != null && existing.name.equals(created.name)
+                && (existing.contestName == null || created.contestName == null
+                || existing.contestName.equals(created.contestName));
     }
 
     @Override

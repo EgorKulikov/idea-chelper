@@ -66,7 +66,7 @@ public class DeleteTaskAction extends CHelperAction {
         ApplicationManager.getApplication().runWriteAction(new Runnable() {
             public void run() {
                 try {
-                    if (TaskUtilities.hasOwnDirectory(task)) {
+                    if (TaskUtilities.ownsItsDirectory(project, task)) {
                         VirtualFile taskDirectory = FileUtilities.getFile(project, task.location);
                         if (taskDirectory != null) {
                             taskDirectory.delete(this);
@@ -104,7 +104,7 @@ public class DeleteTaskAction extends CHelperAction {
                     manager.removeConfiguration(settings);
                     done[0] = true;
                 } catch (IOException e) {
-                    Messenger.publishMessage("Could not delete task " + task.name + ": " + e.getMessage(),
+                    Messenger.publishMessage("Could not delete task " + Messenger.escape(task.name) + ": " + Messenger.escape(e.getMessage()),
                             NotificationType.ERROR);
                 }
             }

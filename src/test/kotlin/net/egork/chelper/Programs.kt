@@ -58,6 +58,70 @@ object Programs {
         }
     }
 
+    /** What a moved task needs to compile and run: the tester with its libraries, and JUnit. */
+    private val classPath: String = System.getProperty("java.class.path").split(File.pathSeparator)
+        .filter { entry ->
+            // the whole class path of the test run is too long to pass on to another process
+            val name = entry.replace('\\', '/').lowercase()
+            name.contains("/runtime/") || listOf("chelper-runtime", "junit", "hamcrest", "jackson").any { File(entry).name.lowercase().contains(it) }
+        }.joinToString(File.pathSeparator)
+
+    /**
+     * Compiles Java sources against the class path of the tests and runs a main class with the given
+     * arguments in the given directory; returns what it printed.
+     */
+    fun javaProject(sources: List<File>, mainClass: String, arguments: List<String>, directory: File): String {
+        val classes = Files.createTempDirectory("chelper-classes").toFile()
+        try {
+            val errors = java.io.ByteArrayOutputStream()
+            val status = ToolProvider.getSystemJavaCompiler().run(null, errors, errors,
+                *(listOf("-nowarn", "-proc:none", "-cp", classPath, "-d", classes.path) + sources.map { it.path }).toTypedArray())
+            if (status != 0) {
+                throw AssertionError("The sources do not compile:\n$errors")
+            }
+            return runIn(listOf(javaBinary, "-cp", classes.path + File.pathSeparator + classPath, mainClass) + arguments,
+                directory)
+        } finally {
+            classes.deleteRecursively()
+        }
+    }
+
+    /** The same for Kotlin sources. */
+    fun kotlinProject(sources: List<File>, mainClass: String, arguments: List<String>, directory: File): String {
+        val classes = Files.createTempDirectory("chelper-classes").toFile()
+        try {
+            val lib = kotlinc()
+            val libraries = listOf("kotlin-stdlib.jar", "kotlin-test.jar", "kotlin-test-junit.jar").map { File(lib, it) }.filter { it.isFile }
+                .joinToString(File.pathSeparator) { it.path }
+            run(listOf(javaBinary, "-cp", File(lib, "kotlin-compiler.jar").path, "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler",
+                "-no-reflect", "-nowarn", "-cp", classPath + File.pathSeparator + libraries, "-d", classes.path) +
+                sources.map { it.path }, "", "Compiling Kotlin sources")
+            return runIn(listOf(javaBinary, "-cp", listOf(classes.path, libraries, classPath).joinToString(File.pathSeparator),
+                mainClass) + arguments, directory)
+        } finally {
+            classes.deleteRecursively()
+        }
+    }
+
+    /** Whether the Kotlin compiler of the test IDE comes with kotlin.test. */
+    fun hasKotlinTest(): Boolean = File(kotlinc(), "kotlin-test.jar").isFile && File(kotlinc(), "kotlin-test-junit.jar").isFile
+
+    private fun runIn(command: List<String>, directory: File): String {
+        val output = Files.createTempFile("chelper-out", ".txt").toFile()
+        try {
+            val process = ProcessBuilder(command).directory(directory).redirectErrorStream(true)
+                .redirectInput(ProcessBuilder.Redirect.from(File(if (File("/dev/null").exists()) "/dev/null" else "NUL")))
+                .redirectOutput(output).start()
+            if (!process.waitFor(300, TimeUnit.SECONDS)) {
+                process.destroyForcibly()
+                throw AssertionError("${command.last()} timed out")
+            }
+            return output.readText() + "\nexit status ${process.exitValue()}\n"
+        } finally {
+            output.delete()
+        }
+    }
+
     /** Compiles a Java submission whose public class is `mainClass`, runs it and returns what it printed. */
     fun java(source: String, mainClass: String, input: String): String {
         val directory = Files.createTempDirectory("chelper-java").toFile()

@@ -78,12 +78,20 @@ object RustActions {
         FileDocumentManager.getInstance().saveAllDocuments()
         ProgressManager.getInstance().run(object : Task.Backgroundable(project, "Building $task", true) {
             override fun run(indicator: ProgressIndicator) {
-                val source = synchronized(workspace.buildLock) {
+                // another build may be running: wait for it, but let Cancel work meanwhile
+                indicator.text = "Waiting for another build"
+                while (!workspace.buildLock.tryLock(200, java.util.concurrent.TimeUnit.MILLISECONDS)) {
+                    if (indicator.isCanceled) {
+                        return
+                    }
+                }
+                val source = try {
+                    indicator.text = "Building $task"
                     val output = try {
                         CapturingProcessHandler(workspace.commandLine(listOf("cargo", "build", "--package", task)))
                             .runProcessWithProgressIndicator(indicator)
                     } catch (e: Exception) {
-                        Messenger.publishMessage("Could not run cargo: ${e.message}", NotificationType.ERROR)
+                        Messenger.publishMessage("Could not run cargo: ${Messenger.escape(e.message)}", NotificationType.ERROR)
                         return
                     }
                     if (output.isCancelled) {
@@ -96,6 +104,8 @@ object RustActions {
                         return
                     }
                     RustWorkspace.readOrNull(workspace.submissionFile)
+                } finally {
+                    workspace.buildLock.unlock()
                 }
                 workspace.virtualFile(workspace.root.resolve("main"))?.let { VfsUtil.markDirtyAndRefresh(true, true, true, it) }
                 if (source == null) {
@@ -122,7 +132,7 @@ object RustActions {
      * Puts the submission into a file of its own, target/chelper/<time>/main.rs, and returns its path
      * relative to the workspace. Files of earlier days are removed.
      */
-    private fun submissionCopy(workspace: RustWorkspace, source: String): String {
+    internal fun submissionCopy(workspace: RustWorkspace, source: String): String {
         val holder = workspace.root.resolve("target").resolve("chelper")
         Files.createDirectories(holder)
         val now = System.currentTimeMillis()
@@ -235,7 +245,7 @@ object RustActions {
         }
     }
 
-    private fun remove(workspace: RustWorkspace, tasks: List<Pair<String, RustTasks.Archive>>) {
+    internal fun remove(workspace: RustWorkspace, tasks: List<Pair<String, RustTasks.Archive>>) {
         if (tasks.isEmpty()) {
             return
         }

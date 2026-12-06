@@ -79,6 +79,17 @@ public class ArchiveAction extends CHelperAction {
         if (chosen == null || chosen.isEmpty()) {
             return;
         }
+        apply(project, chosen);
+    }
+
+    /**
+     * Carries out what the dialog was told: for each task the index of its action, 1 delete, 2 archive,
+     * 3 archive and keep as a test.
+     *
+     * @return how many tasks it worked for
+     */
+    public static int apply(Project project, List<kotlin.Pair<RunnerAndConfigurationSettings, Integer>> chosen) {
+        final RunManager manager = RunManager.getInstance(project);
         int done = 0;
         Task last = null;
         for (kotlin.Pair<RunnerAndConfigurationSettings, Integer> choice : chosen) {
@@ -103,9 +114,10 @@ public class ArchiveAction extends CHelperAction {
         }
         if (last != null) {
             setOtherConfiguration(manager, last);
-            Messenger.publishMessage(done == 1 ? "Task " + last.name + " is done with" : done + " tasks are done with",
+            Messenger.publishMessage(done == 1 ? "Task " + Messenger.escape(last.name) + " is done with" : done + " tasks are done with",
                     NotificationType.INFORMATION);
         }
+        return done;
     }
 
     /**
@@ -132,6 +144,10 @@ public class ArchiveAction extends CHelperAction {
         final boolean[] done = new boolean[1];
         // what is archived, and what becomes a test, is the task as its files have it now
         final Task task = ((TaskConfiguration) configuration).loadConfiguration();
+        if (task == null) {
+            return false;
+        }
+        final boolean ownDirectory = TaskUtilities.ownsItsDirectory(project, task);
         String archiveDir = Utilities.getData(project).archiveDirectory;
         String dateAndContest = getDateAndContest(task);
         final VirtualFile directory = FileUtilities.createDirectoryIfMissing(project, archiveDir + "/" + dateAndContest);
@@ -140,14 +156,21 @@ public class ArchiveAction extends CHelperAction {
                     NotificationType.ERROR);
             return false;
         }
+        // the test made of the task, if any: taken back if the task then cannot be archived
+        java.io.File test = null;
         if (withTests) {
             com.intellij.openapi.fileEditor.FileDocumentManager.getInstance().saveAllDocuments();
-            if (TaskUtilities.hasOwnDirectory(task)) {
-                if (!CodeGenerationUtilities.createUnitTestFromDirectory(task, project)) {
+            if (ownDirectory) {
+                test = CodeGenerationUtilities.createUnitTestFromDirectory(task, project);
+                if (test == null) {
                     return false;
                 }
             } else if (!TaskUtilities.isKotlinTask(project, task)) {
                 CodeGenerationUtilities.createUnitTest(task, project);
+            } else {
+                Messenger.publishMessage("Task " + Messenger.escape(task.name) + " is from before tasks had "
+                        + "directories of their own; it is archived without becoming a test",
+                        NotificationType.WARNING);
             }
         }
         // the tester and the task files are written behind the IDE's back: look at the directory again,
@@ -159,7 +182,7 @@ public class ArchiveAction extends CHelperAction {
         ApplicationManager.getApplication().runWriteAction(new Runnable() {
             public void run() {
                 try {
-                    if (TaskUtilities.hasOwnDirectory(task)) {
+                    if (ownDirectory) {
                         VirtualFile taskDirectory = FileUtilities.getFile(project, task.location);
                         if (taskDirectory != null) {
                             VirtualFile existing = directory.findChild(taskDirectory.getName());
@@ -211,6 +234,10 @@ public class ArchiveAction extends CHelperAction {
                 }
             }
         });
+        if (!done[0] && test != null) {
+            com.intellij.openapi.util.io.FileUtil.delete(test);
+            FileUtilities.refresh(test.getParentFile());
+        }
         return done[0];
     }
 

@@ -112,11 +112,15 @@ class Submissions(private val project: Project) : PersistentStateComponent<Submi
 
     /** The project is closing: the submitters still running go with it. */
     override fun dispose() {
-        disposed = true
-        for (entry in running.values) {
+        val entries = synchronized(lock) {
+            disposed = true
+            val all = ArrayList(running.values)
+            running.clear()
+            all
+        }
+        for (entry in entries) {
             entry.handler.destroyProcess()
         }
-        running.clear()
         listeners.clear()
     }
 
@@ -143,10 +147,11 @@ class Submissions(private val project: Project) : PersistentStateComponent<Submi
 
     /** Takes the submission out of the history; if it is still being followed, that stops, silently. */
     fun remove(submission: Submission) {
-        running.remove(submission)?.handler?.destroyProcess()
-        synchronized(lock) {
+        val entry = synchronized(lock) {
             saved.submissions.remove(submission)
+            running.remove(submission)
         }
+        entry?.handler?.destroyProcess()
         changed()
     }
 
@@ -160,19 +165,32 @@ class Submissions(private val project: Project) : PersistentStateComponent<Submi
         submission.problemUrl = problemUrl
         submission.time = System.currentTimeMillis()
         submission.status = "Submitting"
-        val dropped = ArrayList<Submission>()
+        val dropped = ArrayList<Running>()
         synchronized(lock) {
+            // a build that finishes after the project was closed submits nothing
+            if (disposed) {
+                return
+            }
             saved.submissions.add(0, submission)
             while (saved.submissions.size > LIMIT) {
-                dropped.add(saved.submissions.removeAt(saved.submissions.size - 1))
+                running.remove(saved.submissions.removeAt(saved.submissions.size - 1))?.let { dropped.add(it) }
             }
         }
         for (old in dropped) {
-            running.remove(old)?.handler?.destroyProcess()
+            old.handler.destroyProcess()
         }
         try {
             val entry = Running(OSProcessHandler(commandLine))
-            running[submission] = entry
+            val late = synchronized(lock) {
+                if (!disposed) {
+                    running[submission] = entry
+                }
+                disposed
+            }
+            if (late) {
+                entry.handler.destroyProcess()
+                return
+            }
             entry.handler.addProcessListener(object : ProcessListener {
                 override fun onTextAvailable(event: ProcessEvent, outputType: Key<*>) {
                     follow(submission, entry) { output ->
@@ -189,7 +207,9 @@ class Submissions(private val project: Project) : PersistentStateComponent<Submi
                         output.finished(event.exitCode)
                         true
                     }
-                    running.remove(submission, entry)
+                    synchronized(lock) {
+                        running.remove(submission, entry)
+                    }
                 }
             })
             entry.handler.startNotify()

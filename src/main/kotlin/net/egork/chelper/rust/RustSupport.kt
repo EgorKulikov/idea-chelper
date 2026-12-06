@@ -32,7 +32,8 @@ object RustSupport {
             // Competitive Companion puts a line saying "json" before the task
             val start = body.indexOf('{')
             if (start != -1) {
-                receive(project, body.substring(start))
+                // creating the crate takes a while; the listener goes back to listening
+                ApplicationManager.getApplication().executeOnPooledThread { receive(project, body.substring(start)) }
             }
         }
     }

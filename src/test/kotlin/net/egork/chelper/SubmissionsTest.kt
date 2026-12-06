@@ -134,6 +134,27 @@ class SubmissionsTest : BasePlatformTestCase() {
         assertEquals("Login failed: bad password", output.status)
     }
 
+    fun testSubmittersEndWithTheProject() {
+        if (!File("/bin/sh").exists()) {
+            return
+        }
+        // not the project's own instance: that one has to live on for the other tests
+        val submissions = Submissions(project)
+        submissions.sound = false
+        val marker = File.createTempFile("chelper-submitter", ".txt")
+        marker.delete()
+        submissions.submit("A. Slow", "", GeneralCommandLine("sh", "-c", "sleep 3; echo done > '${marker.path}'"))
+        assertEquals(Outcome.PENDING, submissions.submissions.single().outcome())
+        submissions.dispose()
+        Thread.sleep(4000)
+        assertFalse("the submitter was stopped with the project", marker.exists())
+        // and nothing is started for a project that is gone
+        submissions.submit("B. Late", "", GeneralCommandLine("sh", "-c", "echo done > '${marker.path}'"))
+        Thread.sleep(500)
+        assertFalse(marker.exists())
+        assertEquals(1, submissions.submissions.size)
+    }
+
     fun testHistory() {
         val submissions = Submissions.of(project)
         submissions.sound = false

@@ -36,11 +36,9 @@ class TaskListenerTest : BasePlatformTestCase() {
         val action = ToggleListenerAction()
 
         // a project that is not a CHelper project has no switch
-        if (!listener.isAvailable) {
-            val before = event(action)
-            action.update(before)
-            assertFalse(before.presentation.isVisible)
-        }
+        val bare = TaskListener(project)
+        assertFalse(bare.isAvailable)
+        assertFalse(bare.isListening)
 
         listener.install { received.add(it) }
         assertTrue("on by default when the port is free", listener.isListening)
@@ -58,11 +56,29 @@ class TaskListenerTest : BasePlatformTestCase() {
 
         // a client that sends no length and just closes its side
         Socket(InetAddress.getLoopbackAddress(), TaskListener.PORT).use { socket ->
-            socket.getOutputStream().write("POST / HTTP/1.0\r\nHost: x\r\n\r\njson\n{}".toByteArray())
+            socket.getOutputStream().write("POST / HTTP/1.0\r\nHost: 127.0.0.1:${TaskListener.PORT}\r\n\r\njson\n{}".toByteArray())
             socket.shutdownOutput()
             assertTrue(String(socket.getInputStream().readAllBytes()).startsWith("HTTP/1.1 200"))
         }
         assertEquals("json\n{}", received.poll(10, TimeUnit.SECONDS))
+
+        // What a web page can send is refused: its requests carry the page's origin. So is a request
+        // addressed to another name, one that is too big, and one that ends before it said it would.
+        fun raw(request: String): String = Socket(InetAddress.getLoopbackAddress(), TaskListener.PORT).use { socket ->
+            socket.getOutputStream().write(request.toByteArray())
+            socket.shutdownOutput()
+            String(socket.getInputStream().readAllBytes()).lineSequence().firstOrNull() ?: ""
+        }
+        val host = "Host: 127.0.0.1:${TaskListener.PORT}\r\n"
+        assertEquals("HTTP/1.1 403 Forbidden", raw("POST / HTTP/1.1\r\n${host}Origin: https://evil.example\r\nContent-Length: 2\r\n\r\n{}"))
+        assertEquals("HTTP/1.1 403 Forbidden", raw("POST / HTTP/1.1\r\nHost: evil.example\r\nContent-Length: 2\r\n\r\n{}"))
+        assertEquals("HTTP/1.1 413 Payload Too Large", raw("POST / HTTP/1.1\r\n${host}Content-Length: 999999999\r\n\r\n{}"))
+        assertEquals("HTTP/1.1 400 Bad Request", raw("POST / HTTP/1.1\r\n${host}Content-Length: 50\r\n\r\n{}"))
+        assertEquals("HTTP/1.1 400 Bad Request", raw("POST / HTTP/1.1\r\n${host}Content-Length: many\r\n\r\n{}"))
+        // the extension's own origin is fine
+        assertEquals("HTTP/1.1 200 OK", raw("POST / HTTP/1.1\r\n${host}Origin: chrome-extension://abcdef\r\nContent-Length: 2\r\n\r\n{}"))
+        assertEquals("{}", received.poll(10, TimeUnit.SECONDS))
+        assertNull("nothing refused was handed on", received.poll(300, TimeUnit.MILLISECONDS))
 
         // a second project cannot have the port: its listener stays off, and says so
         val other = TaskListener(project)

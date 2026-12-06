@@ -154,7 +154,7 @@ public class TaskConfiguration extends ModuleBasedConfiguration<JavaRunConfigura
             public ExecutionResult execute(@NotNull Executor executor, @NotNull ProgramRunner<?> runner)
                     throws ExecutionException {
                 ProcessHandler handler = startProcess();
-                if (stress || hasGenerator(task)) {
+                if (stress) {
                     handler.addProcessListener(new ProcessListener() {
                         @Override
                         public void processTerminated(@NotNull ProcessEvent event) {
@@ -216,18 +216,11 @@ public class TaskConfiguration extends ModuleBasedConfiguration<JavaRunConfigura
                     for (int test : tests) {
                         parameters.getProgramParametersList().add(Integer.toString(test));
                     }
-                } else if (hasGenerator(task)) {
-                    // a full run continues with generated tests once the stored ones pass
-                    parameters.getProgramParametersList().add(NewTester.THEN_STRESS);
                 }
                 return parameters;
             }
         };
         return state;
-    }
-
-    private static boolean hasGenerator(Task task) {
-        return task.generator != null && !task.generator.isEmpty();
     }
 
     public int[] getOnlyTests() {

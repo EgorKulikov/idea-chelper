@@ -62,6 +62,8 @@ intellijPlatform {
     pluginVerification {
         ides {
             create(org.jetbrains.intellij.platform.gradle.IntelliJPlatformType.IntellijIdea, "2026.3")
+            // no Java plugin there: the Rust side has to work on the platform alone
+            create(org.jetbrains.intellij.platform.gradle.IntelliJPlatformType.RustRover, "2026.3")
         }
     }
 }
@@ -70,5 +72,8 @@ tasks.test {
     // the Kotlin library the inliner test runs against; see KotlinInlinerTest
     systemProperty("chelper.test.library", providers.gradleProperty("chelperTestLibrary").getOrElse("../kotlin/src/main/kotlin"))
     systemProperty("chelper.test.output", layout.buildDirectory.dir("inlined").get().asFile.path)
+    // RustTaskTest: a real rust-competitive-helper workspace to take templates from, and where to copy the result
+    providers.gradleProperty("chelperTestRustWorkspace").orNull?.let { systemProperty("chelper.test.rustWorkspace", it) }
+    providers.gradleProperty("chelperTestRustOutput").orNull?.let { systemProperty("chelper.test.rustOutput", it) }
     outputs.upToDateWhen { false }
 }

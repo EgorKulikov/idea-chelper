@@ -1,0 +1,203 @@
+package net.egork.chelper.rust
+
+import com.google.gson.JsonObject
+import com.intellij.execution.RunManager
+import com.intellij.execution.RunManagerListener
+import com.intellij.execution.RunnerAndConfigurationSettings
+import com.intellij.notification.NotificationType
+import com.intellij.openapi.Disposable
+import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.fileEditor.FileEditorManager
+import com.intellij.openapi.fileEditor.FileEditorManagerEvent
+import com.intellij.openapi.fileEditor.FileEditorManagerListener
+import com.intellij.openapi.fileEditor.OpenFileDescriptor
+import com.intellij.openapi.project.Project
+import com.intellij.openapi.util.Disposer
+import com.intellij.openapi.vfs.VfsUtil
+import com.intellij.openapi.vfs.VirtualFile
+import com.intellij.openapi.wm.WindowManager
+import net.egork.chelper.CHelperProjectService
+import net.egork.chelper.util.Messenger
+import java.awt.Frame
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.nio.charset.StandardCharsets
+
+/** What CHelper runs for a project that is a rust-competitive-helper workspace. */
+object RustSupport {
+    private const val PORT = 4243
+
+    fun activate(project: Project) {
+        val service = project.getService(CHelperProjectService::class.java)
+        if (!service.markActivated()) {
+            return
+        }
+        Switcher(project).install(service)
+        listen(project, service)
+    }
+
+    /** Competitive Companion posts the task as json to the CHelper port. */
+    private fun listen(project: Project, parent: Disposable) {
+        val server = try {
+            ServerSocket(PORT, 50, InetAddress.getLoopbackAddress())
+        } catch (e: Exception) {
+            Messenger.publishMessage("Could not open port $PORT for tasks from the browser, probably another " +
+                "CHelper project is open. Tasks sent from the browser go to that project.", NotificationType.WARNING)
+            return
+        }
+        Disposer.register(parent) {
+            try {
+                server.close()
+            } catch (ignored: Exception) {
+            }
+        }
+        val thread = Thread({
+            while (!server.isClosed) {
+                try {
+                    val request = server.accept().use { String(it.getInputStream().readAllBytes(), StandardCharsets.UTF_8) }
+                    val headersEnd = request.indexOf("\r\n\r\n").coerceAtLeast(0)
+                    val start = request.indexOf('{', headersEnd)
+                    if (start != -1) {
+                        receive(project, request.substring(start))
+                    }
+                } catch (ignored: Throwable) {
+                }
+            }
+        }, "CHelper task parser")
+        thread.isDaemon = true
+        thread.start()
+    }
+
+    private fun receive(project: Project, json: String) {
+        val workspace = RustWorkspace.of(project) ?: return
+        val task = try {
+            RustTasks.parse(json)
+        } catch (e: Exception) {
+            Messenger.publishMessage("Unable to parse the task sent by the browser", NotificationType.WARNING)
+            return
+        }
+        createAndOpen(workspace, task)
+        ApplicationManager.getApplication().invokeLater({
+            val frame = WindowManager.getInstance().getFrame(project)
+            if (frame != null && frame.state == Frame.ICONIFIED) {
+                frame.state = Frame.NORMAL
+            }
+        }, project.disposed)
+    }
+
+    /** Creates the crate (off the UI thread is fine), then opens its source and selects its configuration. */
+    fun createAndOpen(workspace: RustWorkspace, task: JsonObject) {
+        val project = workspace.project
+        val created = try {
+            RustTasks.create(workspace, task)
+        } catch (e: Exception) {
+            Messenger.publishMessage("Could not create the task: ${e.message}", NotificationType.ERROR)
+            return
+        }
+        ApplicationManager.getApplication().invokeLater({
+            workspace.virtualFile(workspace.root.resolve("Cargo.toml"))?.let { VfsUtil.markDirtyAndRefresh(false, false, false, it) }
+            workspace.virtualFile(workspace.taskDirectory(created.task))?.let { VfsUtil.markDirtyAndRefresh(false, true, true, it) }
+            val file = workspace.virtualFile(workspace.mainFile(created.task))
+            if (file == null) {
+                Messenger.publishMessage("Task ${created.task} was created but its source was not found",
+                    NotificationType.ERROR)
+                return@invokeLater
+            }
+            configuration(project, created.task, true)
+            if (created.existed) {
+                FileEditorManager.getInstance(project).openFile(file, true)
+            } else {
+                OpenFileDescriptor(project, file, created.line - 1, created.column - 1).navigate(true)
+            }
+        }, project.disposed)
+    }
+
+    /** The run configuration of a task, created if needed. */
+    fun configuration(project: Project, task: String, select: Boolean): RunnerAndConfigurationSettings {
+        val manager = RunManager.getInstance(project)
+        var settings = find(project, task)
+        if (settings == null) {
+            settings = manager.createConfiguration(task, RustTaskConfigurationType.instance().factory)
+            (settings.configuration as RustTaskConfiguration).taskName = task
+            manager.addConfiguration(settings)
+        }
+        if (select && manager.selectedConfiguration != settings) {
+            manager.selectedConfiguration = settings
+        }
+        return settings
+    }
+
+    fun find(project: Project, task: String): RunnerAndConfigurationSettings? =
+        RunManager.getInstance(project).allSettings.firstOrNull {
+            val configuration = it.configuration
+            configuration is RustTaskConfiguration && configuration.taskName == task && configuration.tests == null
+        }
+
+    /** Removes every run configuration of a task that is gone. */
+    fun removeConfigurations(project: Project, task: String) {
+        val manager = RunManager.getInstance(project)
+        for (settings in manager.allSettings) {
+            val configuration = settings.configuration
+            if (configuration is RustTaskConfiguration && configuration.taskName == task) {
+                manager.removeConfiguration(settings)
+            }
+        }
+    }
+
+    /** Keeps the selected run configuration and the open task in step with each other. */
+    private class Switcher(private val project: Project) {
+        private var busy = false
+
+        fun install(parent: Disposable) {
+            val connection = project.messageBus.connect(parent)
+            connection.subscribe(FileEditorManagerListener.FILE_EDITOR_MANAGER, object : FileEditorManagerListener {
+                override fun fileOpened(source: FileEditorManager, file: VirtualFile) = selectTask(file)
+
+                override fun selectionChanged(event: FileEditorManagerEvent) = selectTask(event.newFile)
+            })
+            connection.subscribe(RunManagerListener.TOPIC, object : RunManagerListener {
+                override fun runConfigurationSelected(settings: RunnerAndConfigurationSettings?) = openTask(settings)
+            })
+        }
+
+        private fun selectTask(file: VirtualFile?) {
+            val workspace = RustWorkspace.of(project) ?: return
+            val task = file?.let { workspace.taskOf(it) } ?: return
+            ApplicationManager.getApplication().invokeLater({
+                if (!busy && workspace.hasTask(task)) {
+                    busy = true
+                    try {
+                        configuration(project, task, true)
+                    } finally {
+                        busy = false
+                    }
+                }
+            }, project.disposed)
+        }
+
+        private fun openTask(settings: RunnerAndConfigurationSettings?) {
+            val configuration = settings?.configuration as? RustTaskConfiguration ?: return
+            if (busy || configuration.tests != null) {
+                return
+            }
+            val workspace = RustWorkspace.of(project) ?: return
+            ApplicationManager.getApplication().invokeLater({
+                if (busy) {
+                    return@invokeLater
+                }
+                // any file of the task counts as the task being open
+                val current = FileEditorManager.getInstance(project).selectedFiles.firstOrNull()
+                if (current != null && workspace.taskOf(current) == configuration.taskName) {
+                    return@invokeLater
+                }
+                val file = workspace.virtualFile(workspace.mainFile(configuration.taskName)) ?: return@invokeLater
+                busy = true
+                try {
+                    FileEditorManager.getInstance(project).openFile(file, true)
+                } finally {
+                    busy = false
+                }
+            }, project.disposed)
+        }
+    }
+}

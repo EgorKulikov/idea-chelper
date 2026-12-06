@@ -1,0 +1,342 @@
+package net.egork.chelper.rust
+
+import com.google.gson.GsonBuilder
+import com.google.gson.JsonArray
+import com.google.gson.JsonElement
+import com.google.gson.JsonNull
+import com.google.gson.JsonObject
+import com.google.gson.JsonParser
+import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.Path
+import java.time.LocalDate
+import java.time.format.DateTimeFormatter
+import kotlin.random.Random
+
+/**
+ * Creating and archiving task crates, done the way the rust-competitive-helper command line tool does it,
+ * so that the tool and the plugin can be used on the same workspace.
+ */
+object RustTasks {
+    private val GSON = GsonBuilder().setPrettyPrinting().serializeNulls().disableHtmlEscaping().create()
+
+    class Created(val task: String, val line: Int, val column: Int, val existed: Boolean)
+
+    /** Crate name for a task: lower case letters, digits and underscores. */
+    fun taskName(name: String): String {
+        val res = StringBuilder()
+        for (c in name) {
+            if (c in 'a'..'z' || c in 'A'..'Z') {
+                res.append(c.lowercaseChar())
+            } else if (c in '0'..'9') {
+                if (res.isEmpty()) {
+                    res.append("task_")
+                }
+                res.append(c)
+            } else if (res.isNotEmpty() && !res.endsWith("_")) {
+                res.append('_')
+            }
+        }
+        if (res.isEmpty()) {
+            res.append("task_").append(Random.nextInt(65536))
+        }
+        return res.toString()
+    }
+
+    /** A task description in the format Competitive Companion sends. */
+    fun manualTask(name: String, testType: String, interactive: Boolean, tests: Int): JsonObject {
+        val task = JsonObject()
+        task.addProperty("name", name)
+        task.addProperty("group", "Manual")
+        task.addProperty("url", "")
+        task.addProperty("interactive", interactive)
+        task.addProperty("timeLimit", 2000)
+        val array = JsonArray()
+        repeat(tests) {
+            val test = JsonObject()
+            test.addProperty("input", "")
+            test.addProperty("output", "")
+            array.add(test)
+        }
+        task.add("tests", array)
+        task.addProperty("testType", testType)
+        return task
+    }
+
+    fun parse(json: String): JsonObject = JsonParser.parseString(json).asJsonObject
+
+    fun load(workspace: RustWorkspace, task: String): JsonObject? {
+        val content = RustWorkspace.readOrNull(workspace.taskDirectory(task).resolve("task.json")) ?: return null
+        return try {
+            parse(content)
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    fun save(workspace: RustWorkspace, task: String, description: JsonObject) {
+        Files.writeString(workspace.taskDirectory(task).resolve("task.json"), GSON.toJson(description))
+    }
+
+    private fun JsonObject.string(key: String, default: String = ""): String {
+        val value = get(key)
+        return if (value == null || value.isJsonNull) default else value.asString
+    }
+
+    private fun JsonObject.child(key: String): JsonObject? {
+        val value = get(key)
+        return if (value != null && value.isJsonObject) value.asJsonObject else null
+    }
+
+    private fun stream(source: JsonObject?, default: String): JsonObject {
+        val res = JsonObject()
+        res.addProperty("type", source?.string("type", default) ?: default)
+        res.add("fileName", source?.get("fileName") ?: JsonNull.INSTANCE)
+        res.add("pattern", source?.get("pattern") ?: JsonNull.INSTANCE)
+        return res
+    }
+
+    /** Keeps the fields the Rust tooling knows about, in its order. */
+    private fun normalize(source: JsonObject): JsonObject {
+        val task = JsonObject()
+        task.addProperty("name", source.string("name"))
+        task.addProperty("group", source.string("group"))
+        task.addProperty("url", source.string("url"))
+        task.addProperty("interactive", source.get("interactive")?.takeIf { !it.isJsonNull }?.asBoolean ?: false)
+        task.addProperty("timeLimit", source.get("timeLimit")?.takeIf { !it.isJsonNull }?.asLong ?: 2000L)
+        val tests = JsonArray()
+        val given: JsonElement? = source.get("tests")
+        if (given != null && given.isJsonArray) {
+            for (element in given.asJsonArray) {
+                val test = JsonObject()
+                test.addProperty("input", element.asJsonObject.string("input"))
+                test.addProperty("output", element.asJsonObject.string("output"))
+                tests.add(test)
+            }
+        }
+        task.add("tests", tests)
+        val testType = source.string("testType", "single")
+        task.addProperty("testType", if (testType == "multiNumber" || testType == "multiEof") testType else "single")
+        task.add("input", stream(source.child("input"), "stdin"))
+        task.add("output", stream(source.child("output"), "stdout"))
+        task.addProperty("date", source.string("date", LocalDate.now().format(DateTimeFormatter.ISO_LOCAL_DATE)))
+        return task
+    }
+
+    private fun lines(path: Path): MutableList<String> =
+        Files.readString(path).split('\n').map { it.trimEnd('\r') }.toMutableList().also {
+            if (it.isNotEmpty() && it.last().isEmpty()) {
+                it.removeAt(it.size - 1)
+            }
+        }
+
+    private fun writeLines(path: Path, lines: List<String>) {
+        Files.writeString(path, lines.joinToString("") { it + "\n" })
+    }
+
+    /**
+     * Creates the crate of a task from the templates of the workspace and adds it to the workspace members.
+     * If the task is there already, nothing changes.
+     */
+    @Throws(IOException::class)
+    fun create(workspace: RustWorkspace, source: JsonObject): Created {
+        val task = normalize(source)
+        val name = taskName(task.string("name"))
+        val root = workspace.root
+        val templates = root.resolve("templates")
+        fun template(path: String): String? = RustWorkspace.readOrNull(templates.resolve(path))
+        fun required(path: String): String = template(path) ?: throw IOException("templates/$path not found")
+
+        val manifest = lines(root.resolve("Cargo.toml"))
+        if (manifest.any { it.contains("\"tasks/$name\"") }) {
+            return Created(name, 0, 0, true)
+        }
+        val members = manifest.indexOf("members = [")
+        if (members == -1) {
+            throw IOException("No 'members = [' line in Cargo.toml")
+        }
+        manifest.add(members + 1, "    \"tasks/$name\",")
+
+        val directory = workspace.taskDirectory(name)
+        Files.createDirectories(directory.resolve("src"))
+        Files.createDirectories(directory.resolve("tests"))
+        task.getAsJsonArray("tests").forEachIndexed { i, test ->
+            Files.writeString(directory.resolve("tests").resolve("${i + 1}${workspace.inputExtension}"),
+                test.asJsonObject.string("input"))
+            Files.writeString(directory.resolve("tests").resolve("${i + 1}${workspace.answerExtension}"),
+                test.asJsonObject.string("output"))
+        }
+        Files.writeString(directory.resolve("build.rs"), required("build.rs"))
+
+        val interactive = task.get("interactive").asBoolean
+        val interactiveText = template(if (interactive) "interactive.rs" else "classic.rs")
+        val site = task.string("group").split(' ').firstOrNull()?.lowercase() ?: "default"
+        var solve = (if (site.matches(Regex("[a-z0-9_-]+"))) template("sites/$site.rs") else null)
+            ?: required("sites/default.rs")
+        val invoke = template(when (task.string("testType")) {
+            "multiNumber" -> "multi_number.rs"
+            "multiEof" -> "multi_eof.rs"
+            else -> "single.rs"
+        })
+        if (invoke != null) {
+            solve = solve.replace("\$INVOKE", invoke)
+        }
+        if (interactiveText != null) {
+            solve = solve.replace("\$INTERACTIVE", interactiveText)
+        }
+        val input = task.getAsJsonObject("input")
+        val output = task.getAsJsonObject("output")
+        var main = required("main.rs")
+        main = main.replace("\$SOLVE", solve)
+        main = main.replace("//\$JSON\r\n", "").replace("//\$JSON\n", "").replace("\$JSON", "")
+        main = main.replace("\$IO_SETTINGS", ioSettings(interactive, input, output))
+        var line = 1
+        var column = 1
+        val caret = main.indexOf("\$CARET")
+        if (caret != -1) {
+            for (c in main.substring(0, caret)) {
+                if (c == '\n') {
+                    line++
+                    column = 0
+                }
+                column++
+            }
+        }
+        main = main.replace("\$CARET", "")
+        main = main.replace("\$TASK", name)
+        when (input.string("type")) {
+            "regex" -> {
+                main = main.replace("\$INPUT", required("main/regex.rs"))
+                if (!input.string("pattern").isEmpty()) {
+                    main = main.replace("\$PATTERN", input.string("pattern"))
+                }
+            }
+            "file" -> {
+                main = main.replace("\$INPUT", required("main/file_in.rs"))
+                main = main.replace("\$IN_FILE", input.string("fileName"))
+            }
+            else -> main = main.replace("\$INPUT", required("main/stdin.rs"))
+        }
+        if (output.string("type") == "file") {
+            main = main.replace("\$OUTPUT", required("main/file_out.rs"))
+            main = main.replace("\$OUT_FILE", output.string("fileName"))
+        } else {
+            main = main.replace("\$OUTPUT", required("main/stdout.rs"))
+        }
+        Files.writeString(workspace.mainFile(name), main)
+        save(workspace, name, task)
+        var tester = template("tester.rs")
+        if (tester != null) {
+            tester = tester.replace("\$TIME_LIMIT", task.get("timeLimit").asLong.toString())
+            tester = tester.replace("\$TASK", name)
+            if (interactiveText != null) {
+                tester = tester.replace("\$INTERACTIVE", interactiveText)
+            }
+            Files.writeString(directory.resolve("src").resolve("tester.rs"), tester)
+        }
+        Files.writeString(directory.resolve("Cargo.toml"), required("Cargo.toml").replace("\$TASK", name))
+        writeLines(root.resolve("Cargo.toml"), manifest)
+        return Created(name, line, column, false)
+    }
+
+    private fun ioSettings(interactive: Boolean, input: JsonObject, output: JsonObject): String {
+        fun type(stream: JsonObject) = if (stream.string("type") == "file") {
+            "TaskIoType::File(\"${stream.string("fileName")}\".to_string())"
+        } else {
+            "TaskIoType::Std"
+        }
+        return "TaskIoSettings {\n        is_interactive: $interactive,\n        input: ${type(input)},\n" +
+            "        output: ${type(output)},\n    }"
+    }
+
+    /** "Codeforces - Round 1 (Codeforces)" style groups are reduced to the contest name. */
+    fun contestName(group: String): String {
+        val at = group.indexOf('-')
+        if (at == -1) {
+            return group
+        }
+        val before = group.substring(0, at).trim()
+        val after = group.substring(at + 1).trim()
+        return if (before.isNotEmpty() && after.contains(before)) after else group
+    }
+
+    enum class Archive { DELETE, SOLUTION, SOLUTION_AND_TESTS }
+
+    /**
+     * Removes the crate of a task. Unless it is just deleted, the solution is kept in
+     * `archive/<year>/<month>/<date> - <contest>/`; with tests, they become a test of the library under
+     * `algo_lib/tests`.
+     */
+    @Throws(IOException::class)
+    fun archive(workspace: RustWorkspace, name: String, mode: Archive) {
+        val root = workspace.root
+        val directory = workspace.taskDirectory(name)
+        if (mode != Archive.DELETE) {
+            val main = lines(workspace.mainFile(name))
+            val task = load(workspace, name)
+            val date = try {
+                LocalDate.parse(task?.string("date") ?: "")
+            } catch (e: Exception) {
+                LocalDate.now()
+            }
+            val contest = contestName(task?.string("group") ?: "").replace(Regex("[:/\\\\*?\"<>|]"), "_")
+            val folder = String.format("%d.%02d.%02d - %s", date.year, date.monthValue, date.dayOfMonth, contest)
+            val path = root.resolve("archive").resolve(date.year.toString())
+                .resolve(String.format("%02d", date.monthValue)).resolve(folder.trimEnd(' ', '.'))
+            Files.createDirectories(path)
+            writeLines(path.resolve("$name.rs"), main)
+            Files.newDirectoryStream(directory.resolve("src")).use { files ->
+                for (file in files) {
+                    val fileName = file.fileName.toString()
+                    if (fileName.endsWith("rs") && fileName != "main.rs" && fileName != "tester.rs") {
+                        writeLines(path.resolve("$fileName.rs"), lines(file))
+                    }
+                }
+            }
+            if (mode == Archive.SOLUTION_AND_TESTS) {
+                val all = ArrayList(main)
+                all.add("mod tester {")
+                all.addAll(lines(directory.resolve("src").resolve("tester.rs")))
+                all.add("}")
+                val test = ArrayList<String>()
+                test.add("#![allow(unexpected_cfgs)]")
+                var inMain = false
+                for (original in all) {
+                    var line = original
+                    if (line.trim().startsWith("let mut paths = std::fs::read_dir(")) {
+                        line = "    let mut paths = std::fs::read_dir(\"./tests/$name/\")"
+                    }
+                    if (line == "//START MAIN") {
+                        inMain = true
+                    }
+                    if (!inMain) {
+                        test.add(line)
+                    }
+                    if (line == "//END MAIN") {
+                        inMain = false
+                    }
+                }
+                test.add("#[test]")
+                test.add("fn $name() {")
+                test.add("    assert!(tester::run_tests());")
+                test.add("}")
+                val tests = root.resolve("algo_lib").resolve("tests")
+                Files.createDirectories(tests)
+                writeLines(tests.resolve("$name.rs"), test)
+                Files.move(directory.resolve("tests"), tests.resolve(name))
+            }
+        }
+        deleteRecursively(directory)
+        val manifest = root.resolve("Cargo.toml")
+        writeLines(manifest, lines(manifest).filter { it != "    \"tasks/$name\"," })
+    }
+
+    private fun deleteRecursively(path: Path) {
+        if (!Files.exists(path)) {
+            return
+        }
+        Files.walk(path).use { stream ->
+            stream.sorted(Comparator.reverseOrder()).forEach { Files.delete(it) }
+        }
+    }
+}

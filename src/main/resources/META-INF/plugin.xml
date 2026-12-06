@@ -3,86 +3,59 @@
     <name>CHelper</name>
     <vendor>Egor Kulikov</vendor>
     <description><![CDATA[
-        Competitive programming helper for Java and Kotlin. Creates tasks from samples (parsed from the browser
+        Competitive programming helper for Java, Kotlin and Rust. Creates tasks from samples (parsed from the browser
         or entered by hand), runs the solution against the tests, and inlines the library code a solution uses
-        into a single source file ready for submission.
+        into a single source file ready for submission. Rust tasks live in a
+        rust-competitive-helper workspace and are built and tested with cargo.
     ]]></description>
 
     <depends>com.intellij.modules.platform</depends>
-    <depends>com.intellij.modules.java</depends>
-    <depends>org.jetbrains.kotlin</depends>
+    <!-- Java and Kotlin tasks need the Java plugin; Rust tasks work without it (RustRover) -->
+    <depends optional="true" config-file="chelper-java.xml">com.intellij.modules.java</depends>
+    <depends optional="true" config-file="chelper-kotlin.xml">org.jetbrains.kotlin</depends>
 
+    <!-- also declared in chelper-kotlin.xml; here for checks that only read this file. Without the Kotlin
+         plugin nothing reads it -->
     <extensions defaultExtensionNs="org.jetbrains.kotlin">
         <supportsKotlinPluginMode supportsK1="true" supportsK2="true"/>
     </extensions>
 
     <extensions defaultExtensionNs="com.intellij">
-        <configurationType implementation="net.egork.chelper.configurations.TaskConfigurationType"/>
-        <runConfigurationProducer implementation="net.egork.chelper.configurations.SingleTestConfigurationProducer"/>
+        <configurationType implementation="net.egork.chelper.rust.RustTaskConfigurationType"/>
+        <runConfigurationProducer implementation="net.egork.chelper.rust.RustSingleTestProducer"/>
         <postStartupActivity implementation="net.egork.chelper.CHelperStartup"/>
         <notificationGroup id="chelper" displayType="BALLOON"/>
     </extensions>
 
     <actions>
-        <action id="newTaskCustom" class="net.egork.chelper.actions.NewTaskAction" text="Task"
-                icon="/icons/taskIcon.png" description="New task creation">
-            <add-to-group group-id="NewGroup" anchor="first"/>
-        </action>
-        <action id="editTests" class="net.egork.chelper.actions.EditTestsAction" text="Edit Tests"
-                description="Edit tests for current task" icon="/icons/editTests.png">
-            <keyboard-shortcut keymap="$default" first-keystroke="alt F5"/>
-        </action>
-        <action id="archiveTask" class="net.egork.chelper.actions.ArchiveAction" text="Archive Task"
+        <action id="archiveTask" class="net.egork.chelper.ArchiveDispatch" text="Archive Task"
                 description="Archives current task" icon="/icons/archive.png">
             <keyboard-shortcut keymap="$default" first-keystroke="alt F6"/>
         </action>
-        <action id="deleteTask" class="net.egork.chelper.actions.DeleteTaskAction" text="Delete Task"
+        <action id="deleteTask" class="net.egork.chelper.DeleteTaskDispatch" text="Delete Task"
                 icon="/icons/delete.png"
                 description="Deletes current task and all associated files"/>
-        <action id="newTask" class="net.egork.chelper.actions.NewTaskDefaultAction" text="New Task"
+        <action id="newTask" class="net.egork.chelper.NewTaskDispatch" text="New Task"
                 icon="/icons/newTask.png" description="Creating new task in default directory">
             <keyboard-shortcut keymap="$default" first-keystroke="alt F2"/>
         </action>
-        <action id="codeforces" class="net.egork.chelper.actions.ParseContestAction" text="Parse Contest"
-                icon="/icons/parseContest.png"
-                description="Parse contest"/>
-        <action id="copySource" class="net.egork.chelper.actions.CopyAction" text="Copy Source"
+        <action id="copySource" class="net.egork.chelper.CopySourceDispatch" text="Copy Source"
                 icon="/icons/copy.png" description="Copies source to clipboard">
             <keyboard-shortcut keymap="$default" first-keystroke="alt F8"/>
         </action>
-        <action id="submitTask" class="net.egork.chelper.actions.SubmitAction" text="Submit Solution"
+        <action id="submitTask" class="net.egork.chelper.SubmitDispatch" text="Submit Solution"
                 icon="AllIcons.Actions.Upload"
                 description="Builds the submission file and sends it to the judge with the submitter tool">
             <keyboard-shortcut keymap="$default" first-keystroke="alt F9"/>
         </action>
-        <action id="stressTest" class="net.egork.chelper.actions.StressTestAction" text="Stress Test"
-                icon="AllIcons.Actions.Lightning"
-                description="Runs the solution on generated tests until one fails and adds that test to the task"/>
-        <action id="editProjectProperties" class="net.egork.chelper.actions.EditProjectProperties"
-                icon="/icons/settings.png"
-                text="Edit CHelper Project Settings"/>
-        <action id="unarchiveTask" class="net.egork.chelper.actions.UnarchiveTaskAction" text="Restore Task"
-                icon="/icons/unarchive.png"
-                description="Restores previously archived task"/>
-        <action id="editTask" class="net.egork.chelper.actions.EditTask" text="Edit Task" icon="/icons/check.png"
-                description="Edit current task"/>
-        <action id="bulkAdd" class="net.egork.chelper.actions.BulkAddTests" text="Bulk Add Tests"
-                icon="/icons/editTests.png"/>
 
         <group id="CHelper.Group" text="CHelper" popup="false">
             <separator/>
             <reference ref="newTask"/>
-            <reference ref="editTests"/>
-            <reference ref="stressTest"/>
             <reference ref="copySource"/>
             <reference ref="submitTask"/>
-            <reference ref="editTask"/>
-            <reference ref="editProjectProperties"/>
             <reference ref="archiveTask"/>
             <reference ref="deleteTask"/>
-            <reference ref="unarchiveTask"/>
-            <reference ref="codeforces"/>
-            <reference ref="bulkAdd"/>
             <!-- classic UI toolbar and new UI toolbar -->
             <add-to-group group-id="MainToolBar" anchor="last"/>
             <add-to-group group-id="MainToolbarRight" anchor="first"/>

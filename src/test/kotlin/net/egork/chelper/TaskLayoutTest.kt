@@ -118,6 +118,32 @@ class TaskLayoutTest : JavaCodeInsightFixtureTestCase() {
         assertEquals("https://codeforces.com/contest/1/problem/B", TaskFiles.load(File(directory, "task.json")).url)
     }
 
+    fun testTemplatesLiveInTheirDirectory() {
+        val root = File(project.guessProjectDir()!!.path)
+        // a project from before: its own task template in the root
+        File(root, "TaskClass.template").writeText("package %package%;\n// mine\npublic class %TaskClass% {}\n")
+        File(root, "notes.template").writeText("not one of ours")
+        project.guessProjectDir()!!.refresh(false, true)
+        Utilities.addProjectData(
+            project,
+            ProjectData(
+                "lib.Reader", "lib.Writer", arrayOf("java."), "output", "", "archive", "src/tasks", "test", false,
+                false, ProjectData.CURRENT_LIBRARY_VERSION, false, true, "java"
+            )
+        )
+        net.egork.chelper.codegeneration.CodeGenerationUtilities.moveTemplatesToTheirDirectory(project)
+        assertFalse(File(root, "TaskClass.template").exists())
+        assertTrue(File(root, "templates/TaskClass.template").readText().contains("// mine"))
+        assertTrue("other files are left alone", File(root, "notes.template").exists())
+        // it is the one that is used, and templates that are missing are created next to it
+        val used = net.egork.chelper.codegeneration.CodeGenerationUtilities.createTaskClassTemplateIfNeeded(project, null)
+        assertTrue(used, used.contains("// mine"))
+        net.egork.chelper.codegeneration.CodeGenerationUtilities.createCheckerClassTemplateIfNeeded(project)
+        com.intellij.openapi.fileEditor.FileDocumentManager.getInstance().saveAllDocuments()
+        assertTrue(File(root, "templates/CheckerClass.template").isFile)
+        assertFalse(File(root, "CheckerClass.template").exists())
+    }
+
     fun testGapsInTestNumbersAreClosed() {
         val directory = java.nio.file.Files.createTempDirectory("chelper-gaps").toFile()
         try {

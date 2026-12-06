@@ -11,6 +11,7 @@ import com.intellij.psi.search.GlobalSearchScope;
 import net.egork.chelper.task.Task;
 import net.egork.chelper.task.TestType;
 import net.egork.chelper.task.Test;
+import net.egork.chelper.util.ExecuteUtils;
 import net.egork.chelper.util.FileUtilities;
 import net.egork.chelper.util.TaskUtilities;
 import net.egork.chelper.util.Utilities;
@@ -92,13 +93,13 @@ public class CodeGenerationUtilities {
     }
 
     public static String createTaskClassTemplateIfNeeded(Project project, String templateName) {
-        VirtualFile file = FileUtilities.getFile(project, templateName == null ? "TaskClass.template" : templateName);
+        VirtualFile file = templateFile(project, templateName == null ? "TaskClass.template" : templateName);
         String result = null;
         if (file != null) {
             result = FileUtilities.readTextFile(file);
         }
         if (result == null && templateName != null) {
-            file = FileUtilities.getFile(project, "TaskClass.template");
+            file = templateFile(project, "TaskClass.template");
             if (file != null) {
                 result = FileUtilities.readTextFile(file);
             }
@@ -119,7 +120,7 @@ public class CodeGenerationUtilities {
                 "        %Run%\n" +
                 "    }\n" +
                 "}\n";
-        FileUtilities.writeTextFile(ProjectUtil.guessProjectDir(project), "TaskClass.template", template);
+        writeTemplate(project, "TaskClass.template", template);
         return template;
     }
 
@@ -133,7 +134,7 @@ public class CodeGenerationUtilities {
             template = kotlinTemplate(project, "TestGeneratorClassKotlin.template", defaultTemplate("TestGeneratorClassKotlin.template"));
         } else {
             String fileName = "TestGeneratorClass.template";
-            VirtualFile file = FileUtilities.getFile(project, fileName);
+            VirtualFile file = templateFile(project, fileName);
             template = file == null ? null : FileUtilities.readTextFile(file);
             if (template == null) {
                 template = "package %package%;\n" +
@@ -153,7 +154,7 @@ public class CodeGenerationUtilities {
                         "        return new Test(input.toString(), null);\n" +
                         "    }\n" +
                         "}\n";
-                FileUtilities.writeTextFile(ProjectUtil.guessProjectDir(project), fileName, template);
+                writeTemplate(project, fileName, template);
             }
         }
         String inputClass = Utilities.getData(project).inputClass;
@@ -170,6 +171,70 @@ public class CodeGenerationUtilities {
     /**
      * @return a template shipped with the plugin
      */
+    /** Where the templates of a project live, next to chelper.properties. */
+    public static final String TEMPLATES_DIRECTORY = "templates";
+
+    private static final String[] TEMPLATE_NAMES = {
+            "TaskClass.template", "TaskClassKotlin.template", "CheckerClass.template", "CheckerClassKotlin.template",
+            "TestCaseClass.template", "TestCaseClassKotlin.template", "TestGeneratorClass.template",
+            "TestGeneratorClassKotlin.template", "InteractorClass.template", "InteractorClassKotlin.template"
+    };
+
+    /**
+     * @return the template with the given name: from the templates directory, or, for a name that is a
+     * path or a project that still has its templates in the root, as the name says
+     */
+    public static VirtualFile templateFile(Project project, String name) {
+        if (name == null) {
+            return null;
+        }
+        VirtualFile file = FileUtilities.getFile(project, TEMPLATES_DIRECTORY + "/" + name);
+        return file != null ? file : FileUtilities.getFile(project, name);
+    }
+
+    private static void writeTemplate(Project project, String name, String text) {
+        VirtualFile directory = FileUtilities.createDirectoryIfMissing(project, TEMPLATES_DIRECTORY);
+        if (directory != null) {
+            FileUtilities.writeTextFile(directory, name, text);
+        }
+    }
+
+    /**
+     * Templates used to sit in the root of the project; they are moved to the templates directory once.
+     */
+    public static void moveTemplatesToTheirDirectory(final Project project) {
+        final VirtualFile root = ProjectUtil.guessProjectDir(project);
+        if (root == null) {
+            return;
+        }
+        boolean any = false;
+        for (String name : TEMPLATE_NAMES) {
+            any |= root.findChild(name) != null;
+        }
+        if (!any) {
+            return;
+        }
+        final VirtualFile directory = FileUtilities.createDirectoryIfMissing(project, TEMPLATES_DIRECTORY);
+        if (directory == null) {
+            return;
+        }
+        ExecuteUtils.executeStrictWriteActionAndWait(new Runnable() {
+            public void run() {
+                for (String name : TEMPLATE_NAMES) {
+                    VirtualFile file = root.findChild(name);
+                    if (file == null || directory.findChild(name) != null) {
+                        continue;
+                    }
+                    try {
+                        file.move(this, directory);
+                    } catch (java.io.IOException ignored) {
+                        // stays where it is and is still found there
+                    }
+                }
+            }
+        });
+    }
+
     private static String defaultTemplate(String name) {
         try (java.io.InputStream stream = CodeGenerationUtilities.class.getResourceAsStream("/templates/" + name)) {
             if (stream == null) {
@@ -182,20 +247,20 @@ public class CodeGenerationUtilities {
     }
 
     private static String kotlinTemplate(Project project, String fileName, String defaultText) {
-        VirtualFile file = FileUtilities.getFile(project, fileName);
+        VirtualFile file = templateFile(project, fileName);
         String text = file == null ? null : FileUtilities.readTextFile(file);
         if (text != null) {
             return text;
         }
-        FileUtilities.writeTextFile(ProjectUtil.guessProjectDir(project), fileName, defaultText);
+        writeTemplate(project, fileName, defaultText);
         return defaultText;
     }
 
     public static String createKotlinTaskClassTemplateIfNeeded(Project project, String templateName) {
-        VirtualFile file = FileUtilities.getFile(project, templateName);
+        VirtualFile file = templateFile(project, templateName);
         String result = file == null ? null : FileUtilities.readTextFile(file);
         if (result == null && !KOTLIN_TEMPLATE.equals(templateName)) {
-            file = FileUtilities.getFile(project, KOTLIN_TEMPLATE);
+            file = templateFile(project, KOTLIN_TEMPLATE);
             result = file == null ? null : FileUtilities.readTextFile(file);
         }
         if (result != null) {
@@ -214,7 +279,7 @@ public class CodeGenerationUtilities {
                 "        %Run%\n" +
                 "    }\n" +
                 "}\n";
-        FileUtilities.writeTextFile(ProjectUtil.guessProjectDir(project), KOTLIN_TEMPLATE, template);
+        writeTemplate(project, KOTLIN_TEMPLATE, template);
         return template;
     }
 
@@ -222,7 +287,7 @@ public class CodeGenerationUtilities {
         if (isKotlin(project)) {
             return kotlinTemplate(project, "CheckerClassKotlin.template", defaultTemplate("CheckerClassKotlin.template"));
         }
-        VirtualFile file = FileUtilities.getFile(project, "CheckerClass.template");
+        VirtualFile file = templateFile(project, "CheckerClass.template");
         if (file != null) {
             return FileUtilities.readTextFile(file);
         }
@@ -239,7 +304,7 @@ public class CodeGenerationUtilities {
                 "        return Verdict.UNDECIDED;\n" +
                 "    }\n" +
                 "}\n";
-        FileUtilities.writeTextFile(ProjectUtil.guessProjectDir(project), "CheckerClass.template", template);
+        writeTemplate(project, "CheckerClass.template", template);
         return template;
     }
 
@@ -247,12 +312,12 @@ public class CodeGenerationUtilities {
         if (isKotlin(project)) {
             return kotlinTemplate(project, "InteractorClassKotlin.template", defaultTemplate("InteractorClassKotlin.template"));
         }
-        VirtualFile file = FileUtilities.getFile(project, "InteractorClass.template");
+        VirtualFile file = templateFile(project, "InteractorClass.template");
         if (file != null) {
             return FileUtilities.readTextFile(file);
         }
         String template = defaultTemplate("InteractorClass.template");
-        FileUtilities.writeTextFile(ProjectUtil.guessProjectDir(project), "InteractorClass.template", template);
+        writeTemplate(project, "InteractorClass.template", template);
         return template;
     }
 
@@ -260,7 +325,7 @@ public class CodeGenerationUtilities {
         if (isKotlin(project)) {
             return kotlinTemplate(project, "TestCaseClassKotlin.template", defaultTemplate("TestCaseClassKotlin.template"));
         }
-        VirtualFile file = FileUtilities.getFile(project, "TestCaseClass.template");
+        VirtualFile file = templateFile(project, "TestCaseClass.template");
         if (file != null) {
             return FileUtilities.readTextFile(file);
         }
@@ -278,7 +343,7 @@ public class CodeGenerationUtilities {
                 "        return Collections.emptyList();\n" +
                 "    }\n" +
                 "}\n";
-        FileUtilities.writeTextFile(ProjectUtil.guessProjectDir(project), "TestCaseClass.template", template);
+        writeTemplate(project, "TestCaseClass.template", template);
         return template;
     }
 

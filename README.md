@@ -85,8 +85,10 @@ of a task (single test, number of tests first, until the end of input) only deci
 when the task is created; to change it afterwards, edit `run`. A task class without `run` is treated as
 before: `solve` is called according to the test type stored with the task.
 
-New task files come from `TaskClass.template` (Java) or `TaskClassKotlin.template` (Kotlin) in the project
-root; edit them to taste. Besides the class and package names, a template can use `%Run%`, the body of `run`
+Templates live in the `templates` directory of the project: `TaskClass.template` (Java) or
+`TaskClassKotlin.template` (Kotlin) for new task files, and the checker, test case, test generator and
+interactor templates next to them. They are created with defaults when first needed; edit them to taste.
+Templates a project still has in its root are moved there when the project is opened. Besides the class and package names, a template can use `%Run%`, the body of `run`
 for the test type of the new task, and `%TestType%`, its name (`SINGLE`, `MULTI_NUMBER`, `MULTI_EOF`), for
 templates that keep the type in a constant and dispatch on it themselves.
 

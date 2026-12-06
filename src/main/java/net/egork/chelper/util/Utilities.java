@@ -77,6 +77,7 @@ public class Utilities {
             ChromeParser.start(project, service);
         }
         ensureLibrary(project);
+        CodeGenerationUtilities.moveTemplatesToTheirDirectory(project);
         if (configuration.isKotlin()) {
             CodeGenerationUtilities.createKotlinTaskClassTemplateIfNeeded(project, CodeGenerationUtilities.KOTLIN_TEMPLATE);
         } else {

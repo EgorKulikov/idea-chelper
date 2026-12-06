@@ -28,6 +28,72 @@ public class NewTester {
     private static boolean ok;
     private static long maximalTime;
     private static volatile Throwable lastException;
+    private static String lastOutput;
+
+    // same scheme as the tester of rust_algo: labels in cyan, good news in green, bad news in red
+    private static final boolean COLORS = Boolean.getBoolean("chelper.colors");
+    private static final String CYAN = "\u001B[36m";
+    private static final String RED = "\u001B[31m";
+    private static final String GREEN = "\u001B[32m";
+    private static final String DEFAULT = "\u001B[0m";
+
+    private static String paint(String color, String s) {
+        return COLORS ? color + s + DEFAULT : s;
+    }
+
+    private static String label(String s) {
+        return paint(CYAN, s);
+    }
+
+    private static String good(String s) {
+        return paint(GREEN, s);
+    }
+
+    private static String bad(String s) {
+        return paint(RED, s);
+    }
+
+    private static String colored(Verdict verdict) {
+        boolean fine = verdict.type == Verdict.VerdictType.OK || verdict.type == Verdict.VerdictType.UNDECIDED
+                || verdict.type == Verdict.VerdictType.SKIPPED;
+        return fine ? good(verdict.toString()) : bad(verdict.toString());
+    }
+
+    /**
+     * Reports progress in the TeamCity format, which the test runner window of the IDE understands. Outside
+     * the IDE these are just lines in the output.
+     */
+    private static void serviceMessage(String name, String... attributes) {
+        StringBuilder message = new StringBuilder("##teamcity[").append(name);
+        for (int i = 0; i < attributes.length; i += 2) {
+            message.append(' ').append(attributes[i]).append("='");
+            String value = attributes[i + 1];
+            for (int j = 0; j < value.length(); j++) {
+                char c = value.charAt(j);
+                switch (c) {
+                    case '\n':
+                        message.append("|n");
+                        break;
+                    case '\r':
+                        message.append("|r");
+                        break;
+                    case '|':
+                    case '\'':
+                    case '[':
+                    case ']':
+                        message.append('|').append(c);
+                        break;
+                    default:
+                        message.append(c);
+                }
+            }
+            message.append('\'');
+        }
+        message.append(']');
+        System.out.println();
+        System.out.println(message);
+        System.out.flush();
+    }
 
     public static void main(String[] args) throws InterruptedException, InvocationTargetException,
             ClassNotFoundException, NoSuchMethodException, InstantiationException, IllegalAccessException, IOException {
@@ -41,9 +107,13 @@ public class NewTester {
         maximalTime = 0;
         ok = true;
         String taskFileName = args[0];
-        int singleTest = -1;
+        // the rest of the arguments, if any, are the indices of the tests to run
+        Set<Integer> selected = null;
         if (args.length > 1) {
-            singleTest = Integer.parseInt(args[1]);
+            selected = new HashSet<Integer>();
+            for (int i = 1; i < args.length; i++) {
+                selected.add(Integer.parseInt(args[i]));
+            }
         }
         Task task;
         if (taskFileName.endsWith(".task")) {
@@ -84,54 +154,53 @@ public class NewTester {
         TestType testType = task.testType;
         boolean truncate = task.truncate;
         if (task.contestName.isEmpty()) {
-            System.out.println(task.name);
+            System.out.println(label(task.name));
         } else {
-            System.out.println(task.contestName + " - " + task.name);
+            System.out.println(label(task.contestName + " - " + task.name));
         }
         System.out.println("------------------------------------------------------------------");
-        int testNumber = 0;
         for (Test test : tests) {
-            if (singleTest != -1 && testNumber++ != singleTest || !test.active) {
+            if (selected != null && !selected.contains(test.index)) {
                 verdicts.add(Verdict.SKIPPED);
-                System.out.println("Test #" + test.index + ": SKIPPED");
-                System.out.println("------------------------------------------------------------------");
                 continue;
             }
-            System.out.println("Test #" + test.index + ":");
+            String testName = "Test #" + test.index;
+            if (!test.active) {
+                verdicts.add(Verdict.SKIPPED);
+                serviceMessage("testIgnored", "name", testName, "message", "Test is switched off");
+                continue;
+            }
+            serviceMessage("testStarted", "name", testName, "captureStandardOutput", "true",
+                    "locationHint", "chelper://" + test.index);
+            lastOutput = null;
+            long start = System.currentTimeMillis();
             if (task.interactive) {
                 runInteractiveTask(verdicts, task, readerClass, writerClass, taskClass, interactorClass, test, truncate);
             } else {
                 runClassicTask(verdicts, task, readerClass, writerClass, taskClass, checkerClass, testType, truncate, test);
             }
-            System.out.println("------------------------------------------------------------------");
-        }
-        System.out.println("==================================================================");
-        System.out.println("Test results:");
-        if (ok) {
-            System.out.printf("All test passed input %.3f s.\n", maximalTime / 1000.);
-            if (singleTest != -1) {
-                return test(args[0]);
-            }
-        } else {
-            if (singleTest == -1) {
-                for (int i = 0; i < verdicts.size(); i++)
-                    System.out.println("Test #" + i + ": " + verdicts.get(i));
-            }
-        }
-        try {
-            OutputWriter report = new OutputWriter(new FileOutputStream("CHelperReport.txt"));
-            report.printString(args[0]);
-            List<Integer> failed = new ArrayList<Integer>();
-            for (int i = 0; i < verdicts.size(); i++) {
-                if (verdicts.get(i).type != Verdict.VerdictType.OK && verdicts.get(i).type != Verdict.VerdictType.UNDECIDED && verdicts.get(i).type != Verdict.VerdictType.SKIPPED) {
-                    failed.add(i);
+            long duration = System.currentTimeMillis() - start;
+            System.out.flush();
+            Verdict verdict = verdicts.get(verdicts.size() - 1);
+            if (verdict.type != Verdict.VerdictType.OK && verdict.type != Verdict.VerdictType.UNDECIDED) {
+                if (lastOutput != null && test.output != null) {
+                    serviceMessage("testFailed", "name", testName, "message", verdict.toString(),
+                            "type", "comparisonFailure", "expected", test.output, "actual", lastOutput);
+                } else {
+                    serviceMessage("testFailed", "name", testName, "message", verdict.toString());
                 }
             }
-            report.printLine(failed.size());
-            for (int i : failed)
-                report.printLine(i);
-        } catch (FileNotFoundException e) {
-            System.err.println("Can't write report");
+            serviceMessage("testFinished", "name", testName, "duration", Long.toString(duration));
+        }
+        System.out.println("==================================================================");
+        if (ok) {
+            System.out.println(good(String.format("All tests passed in %.3f s.", maximalTime / 1000.)));
+        } else {
+            for (int i = 0; i < verdicts.size(); i++) {
+                if (verdicts.get(i).type != Verdict.VerdictType.SKIPPED) {
+                    System.out.println(label("Test #" + i + ": ") + colored(verdicts.get(i)));
+                }
+            }
         }
         Thread.currentThread().join(100L);
         return ok;
@@ -177,11 +246,11 @@ public class NewTester {
         Object interactor = interactorClass.newInstance();
         Object solution = taskClass.newInstance();
         InputStream input = new StringInputStream(test.input);
-        System.out.println("Input:");
+        System.out.println(label("Input:"));
         print(test.input, truncate);
-        System.out.println("Expected output:");
+        System.out.println(label("Expected output:"));
         print(test.output, truncate);
-        System.out.println("Interaction:");
+        System.out.println(label("Interaction:"));
         State<Boolean> state = new State<>(true);
         long time = System.currentTimeMillis();
         new Thread(new Runnable() {
@@ -199,7 +268,7 @@ public class NewTester {
                 State.class).invoke(interactor, input, solutionToInteractorInputStream,
                 interactorToSolutionOutputStream, state);
         if (lastException != null) {
-            System.out.println("Exception thrown:");
+            System.out.println(bad("Exception thrown:"));
             lastException.printStackTrace(System.out);
             verdict = new Verdict(Verdict.VerdictType.RTE, lastException.getMessage());
             lastException = null;
@@ -207,8 +276,8 @@ public class NewTester {
         verdicts.add(verdict);
         time = System.currentTimeMillis() - time;
         maximalTime = Math.max(time, maximalTime);
-        System.out.print("Verdict: ");
-        System.out.print(verdict);
+        System.out.print(label("Verdict: "));
+        System.out.print(colored(verdict));
         System.out.printf(" in %.3f s.\n", time / 1000.);
         if (verdict.type != Verdict.VerdictType.OK && verdict.type != Verdict.VerdictType.UNDECIDED) {
             ok = false;
@@ -219,11 +288,11 @@ public class NewTester {
         Object in = readerClass.getConstructor(InputStream.class).newInstance(new StringInputStream(test.input));
         StringWriter writer = new StringWriter(test.output == null ? 16 : test.output.length());
         Object out = writerClass.getConstructor(Writer.class).newInstance(writer);
-        System.out.println("Input:");
+        System.out.println(label("Input:"));
         print(test.input, truncate);
-        System.out.println("Expected output:");
+        System.out.println(label("Expected output:"));
         print(test.output, truncate);
-        System.out.println("Execution result:");
+        System.out.println(label("Execution result:"));
         long time = System.currentTimeMillis();
         try {
             run(in, out, taskClass, readerClass, writerClass, testType);
@@ -231,11 +300,12 @@ public class NewTester {
             time = System.currentTimeMillis() - time;
             maximalTime = Math.max(time, maximalTime);
             String result = writer.getBuffer().toString();
+            lastOutput = result;
             print(result, truncate);
-            System.out.print("Verdict: ");
+            System.out.print(label("Verdict: "));
             Verdict checkResult = check(checkerClass, test.input, test.output, result, task.checkerParameters);
             verdicts.add(checkResult);
-            System.out.print(checkResult);
+            System.out.print(colored(checkResult));
             System.out.printf(" in %.3f s.\n", time / 1000.);
             if (checkResult.type != Verdict.VerdictType.OK && checkResult.type != Verdict.VerdictType.UNDECIDED) {
                 ok = false;
@@ -244,7 +314,7 @@ public class NewTester {
             if (e instanceof InvocationTargetException) {
                 e = e.getCause();
             }
-            System.out.println("Exception thrown:");
+            System.out.println(bad("Exception thrown:"));
             e.printStackTrace(System.out);
             verdicts.add(new Verdict(Verdict.VerdictType.RTE, e.getClass().getSimpleName()));
             ok = false;

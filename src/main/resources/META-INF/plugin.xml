@@ -18,6 +18,7 @@
 
     <extensions defaultExtensionNs="com.intellij">
         <configurationType implementation="net.egork.chelper.configurations.TaskConfigurationType"/>
+        <runConfigurationProducer implementation="net.egork.chelper.configurations.SingleTestConfigurationProducer"/>
         <postStartupActivity implementation="net.egork.chelper.CHelperStartup"/>
         <notificationGroup id="chelper" displayType="BALLOON"/>
     </extensions>

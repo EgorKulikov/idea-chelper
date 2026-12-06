@@ -2,10 +2,17 @@ package net.egork.chelper.configurations;
 
 import com.intellij.compiler.options.MakeProjectStepBeforeRun;
 import com.intellij.execution.BeforeRunTask;
+import com.intellij.execution.DefaultExecutionResult;
+import com.intellij.execution.ExecutionResult;
+import com.intellij.execution.process.ProcessHandler;
+import com.intellij.execution.runners.ProgramRunner;
+import com.intellij.execution.testframework.actions.AbstractRerunFailedTestsAction;
+import com.intellij.execution.testframework.sm.SMTestRunnerConnectionUtil;
+import com.intellij.execution.testframework.sm.runner.ui.SMTRunnerConsoleView;
+import com.intellij.execution.ui.ConsoleView;
 import com.intellij.execution.ExecutionException;
 import com.intellij.execution.Executor;
 import com.intellij.execution.configurations.*;
-import com.intellij.execution.filters.TextConsoleBuilderImpl;
 import com.intellij.execution.runners.ExecutionEnvironment;
 import com.intellij.openapi.application.ApplicationManager;
 import com.intellij.openapi.application.PathManager;
@@ -23,16 +30,11 @@ import net.egork.chelper.task.Task;
 import net.egork.chelper.ui.TaskConfigurationEditor;
 import net.egork.chelper.util.ExecuteUtils;
 import net.egork.chelper.util.FileUtilities;
-import net.egork.chelper.util.InputReader;
 import net.egork.chelper.util.TaskUtilities;
 import net.egork.chelper.util.Utilities;
 import org.jdom.Element;
 import org.jetbrains.annotations.NotNull;
 
-import java.io.File;
-import java.io.FileInputStream;
-import java.io.IOException;
-import java.io.InputStream;
 import java.util.*;
 
 /**
@@ -40,6 +42,7 @@ import java.util.*;
  */
 public class TaskConfiguration extends ModuleBasedConfiguration<JavaRunConfigurationModule, Element> {
     private Task configuration;
+    private int[] onlyTests;
 
     public TaskConfiguration(String name, Project project, Task configuration, ConfigurationFactory factory) {
         super(name, new JavaRunConfigurationModule(project, true), factory);
@@ -67,7 +70,9 @@ public class TaskConfiguration extends ModuleBasedConfiguration<JavaRunConfigura
 
     @Override
     protected ModuleBasedConfiguration createInstance() {
-        return new TaskConfiguration(getName(), getProject(), configuration, getFactory());
+        TaskConfiguration copy = new TaskConfiguration(getName(), getProject(), configuration, getFactory());
+        copy.onlyTests = onlyTests;
+        return copy;
     }
 
     @NotNull
@@ -77,13 +82,45 @@ public class TaskConfiguration extends ModuleBasedConfiguration<JavaRunConfigura
 
     public RunProfileState getState(@NotNull Executor executor, @NotNull ExecutionEnvironment env)
             throws ExecutionException {
-        final Project project = getProject();
         final Task task = configuration;
         if (task == null || task.location == null || task.taskClass == null) {
             throw new ExecutionException("Task is not configured");
         }
-        ExecuteUtils.allowSlowOperations(() -> TaskUtilities.createSourceFile(task, project));
+        ExecuteUtils.allowSlowOperations(() -> TaskUtilities.createSourceFile(task, getProject()));
+        return createState(executor, env, onlyTests);
+    }
+
+    /**
+     * @param tests indices of the tests to run, null for all of them
+     */
+    RunProfileState createState(@NotNull final Executor executor, @NotNull ExecutionEnvironment env, final int[] tests) {
+        final Project project = getProject();
+        final Task task = configuration;
+        final TaskConfiguration self = this;
         JavaCommandLineState state = new JavaCommandLineState(env) {
+            @Override
+            protected boolean ansiColoringEnabled() {
+                return true;
+            }
+
+            @NotNull
+            @Override
+            public ExecutionResult execute(@NotNull Executor executor, @NotNull ProgramRunner<?> runner)
+                    throws ExecutionException {
+                ProcessHandler handler = startProcess();
+                TaskTestConsoleProperties properties = new TaskTestConsoleProperties(self, executor);
+                ConsoleView console = SMTestRunnerConnectionUtil.createAndAttachConsole("CHelper", handler, properties);
+                DefaultExecutionResult result = new DefaultExecutionResult(console, handler,
+                        createActions(console, handler, executor));
+                AbstractRerunFailedTestsAction rerunFailed = properties.createRerunFailedTestsAction(console);
+                if (rerunFailed != null && console instanceof SMTRunnerConsoleView) {
+                    final SMTRunnerConsoleView view = (SMTRunnerConsoleView) console;
+                    rerunFailed.setModelProvider(view::getResultsViewer);
+                    result.setRestartActions(rerunFailed);
+                }
+                return result;
+            }
+
             @Override
             protected JavaParameters createJavaParameters() throws ExecutionException {
                 final JavaParameters parameters = new JavaParameters();
@@ -105,6 +142,7 @@ public class TaskConfiguration extends ModuleBasedConfiguration<JavaRunConfigura
                 }
                 parameters.setWorkingDirectory(project.getBasePath());
                 parameters.setMainClass("net.egork.chelper.tester.NewTester");
+                parameters.getVMParametersList().add("-Dchelper.colors=true");
                 for (String parameter : task.vmArgs.split(" ")) {
                     if (!parameter.isEmpty()) {
                         parameters.getVMParametersList().add(parameter);
@@ -118,27 +156,26 @@ public class TaskConfiguration extends ModuleBasedConfiguration<JavaRunConfigura
                 }
                 String taskFileName = TaskUtilities.getTaskFileLocation(task.location, task.name);
                 parameters.getProgramParametersList().add(taskFileName);
-                if (Utilities.getData(project) != null && Utilities.getData(project).smartTesting) {
-                    File report = new File(project.getBasePath(), "CHelperReport.txt");
-                    if (report.isFile()) {
-                        try (InputStream stream = new FileInputStream(report)) {
-                            InputReader reader = new InputReader(stream);
-                            if (reader.readString().equals(taskFileName)) {
-                                int failedTestCount = reader.readInt();
-                                if (failedTestCount != 0) {
-                                    int firstFailed = reader.readInt();
-                                    parameters.getProgramParametersList().add(Integer.toString(firstFailed));
-                                }
-                            }
-                        } catch (IOException | InputMismatchException ignored) {
-                        }
+                if (tests != null) {
+                    for (int test : tests) {
+                        parameters.getProgramParametersList().add(Integer.toString(test));
                     }
                 }
                 return parameters;
             }
         };
-        state.setConsoleBuilder(new TextConsoleBuilderImpl(project));
         return state;
+    }
+
+    public int[] getOnlyTests() {
+        return onlyTests;
+    }
+
+    /**
+     * @param onlyTests indices of the tests this configuration runs, null for all of them
+     */
+    public void setOnlyTests(int[] onlyTests) {
+        this.onlyTests = onlyTests;
     }
 
     public Task getConfiguration() {
@@ -159,6 +196,19 @@ public class TaskConfiguration extends ModuleBasedConfiguration<JavaRunConfigura
     @Override
     public void readExternal(@NotNull Element element) throws InvalidDataException {
         super.readExternal(element);
+        String only = element.getChildText("onlyTests");
+        onlyTests = null;
+        if (only != null && !only.trim().isEmpty()) {
+            try {
+                String[] tokens = only.trim().split(",");
+                int[] parsed = new int[tokens.length];
+                for (int i = 0; i < tokens.length; i++) {
+                    parsed[i] = Integer.parseInt(tokens[i].trim());
+                }
+                onlyTests = parsed;
+            } catch (NumberFormatException ignored) {
+            }
+        }
         final String fileName = element.getChildText("taskConf");
         if (fileName != null && fileName.trim().length() != 0) {
             try {
@@ -182,6 +232,16 @@ public class TaskConfiguration extends ModuleBasedConfiguration<JavaRunConfigura
     @Override
     public void writeExternal(@NotNull Element element) throws WriteExternalException {
         super.writeExternal(element);
+        if (onlyTests != null) {
+            StringBuilder only = new StringBuilder();
+            for (int test : onlyTests) {
+                if (only.length() > 0) {
+                    only.append(',');
+                }
+                only.append(test);
+            }
+            element.addContent(new Element("onlyTests").setText(only.toString()));
+        }
         Element configurationElement = new Element("taskConf");
         element.addContent(configurationElement);
         if (configuration != null && configuration.name != null) {

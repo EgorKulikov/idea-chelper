@@ -64,7 +64,7 @@ public class AutoSwitcher {
             RunManager runManager = RunManager.getInstance(project);
             for (RunnerAndConfigurationSettings settings : runManager.getAllSettings()) {
                 RunConfiguration configuration = settings.getConfiguration();
-                if (!(configuration instanceof TaskConfiguration)) {
+                if (!(configuration instanceof TaskConfiguration) || ((TaskConfiguration) configuration).getOnlyTests() != null) {
                     continue;
                 }
                 Task task = ((TaskConfiguration) configuration).getConfiguration();

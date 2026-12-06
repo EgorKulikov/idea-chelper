@@ -122,6 +122,49 @@ class PluginTest : LightJavaCodeInsightFixtureTestCase() {
         assertTrue(written, written.contains("solver.solve(1, in, out);"))
     }
 
+    fun testRunIsShownAsTests() {
+        val file = myFixture.addFileToProject("main/TaskA.java", "package main;\npublic class TaskA {}\n")
+        val factory = ConfigurationTypeUtil.findConfigurationType(TaskConfigurationType::class.java).configurationFactories.single()
+        val configuration = net.egork.chelper.configurations.TaskConfiguration("TaskA", project, sampleTask("TaskA", "main.TaskA"), factory)
+        val properties = net.egork.chelper.configurations.TaskTestConsoleProperties(
+            configuration, com.intellij.execution.executors.DefaultRunExecutor.getRunExecutorInstance()
+        )
+        val handler = com.intellij.execution.process.NopProcessHandler()
+        val console = com.intellij.execution.testframework.sm.SMTestRunnerConnectionUtil
+            .createAndAttachConsole("CHelper", handler, properties) as com.intellij.execution.testframework.sm.runner.ui.SMTRunnerConsoleView
+        handler.startNotify()
+        val output = listOf(
+            "Test - TaskA",
+            "##teamcity[testStarted name='Test #0' captureStandardOutput='true' locationHint='chelper://0']",
+            "Verdict: OK in 0.009 s.",
+            "##teamcity[testFinished name='Test #0' duration='14']",
+            "##teamcity[testStarted name='Test #1' captureStandardOutput='true' locationHint='chelper://1']",
+            "##teamcity[testFailed name='Test #1' message='Wrong Answer (Difference in token #0)' type='comparisonFailure' expected='wrong' actual='6 6 30|n']",
+            "##teamcity[testFinished name='Test #1' duration='1']",
+            "##teamcity[testIgnored name='Test #2' message='Test is switched off']",
+        )
+        for (line in output) {
+            handler.notifyTextAvailable(line + "\n", com.intellij.execution.process.ProcessOutputTypes.STDOUT)
+        }
+        handler.destroyProcess()
+        com.intellij.testFramework.PlatformTestUtil.dispatchAllEventsInIdeEventQueue()
+        val root = console.resultsViewer.testsRootNode
+        val tests = root.allTests.filter { it.isLeaf && it !== root }
+        assertEquals(listOf("Test #0", "Test #1", "Test #2"), tests.map { it.name })
+        assertTrue(tests[0].isPassed)
+        assertTrue(tests[1].isDefect)
+        val failed = tests.filter { it.isDefect && !it.isIgnored }
+        assertEquals(listOf("Test #1"), failed.map { it.name })
+
+        val location = tests[1].getLocation(project, com.intellij.psi.search.GlobalSearchScope.allScope(project))
+        assertTrue(location is net.egork.chelper.configurations.TaskTestConsoleProperties.TestLocation)
+        location as net.egork.chelper.configurations.TaskTestConsoleProperties.TestLocation
+        assertEquals(1, location.index)
+        assertEquals(file.virtualFile, location.psiElement.virtualFile)
+        assertNotNull(properties.createRerunFailedTestsAction(console))
+        com.intellij.openapi.util.Disposer.dispose(console)
+    }
+
     private fun sampleTask(name: String, taskClass: String) = Task(
         name, TestType.SINGLE, StreamConfiguration.STANDARD, StreamConfiguration.STANDARD, arrayOfNulls<Test>(0),
         "main", "", "Main", taskClass, TokenChecker::class.java.canonicalName, "", arrayOfNulls<String>(0),

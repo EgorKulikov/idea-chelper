@@ -31,6 +31,7 @@ public class ProjectData {
     public final boolean enableUnitTests;
     public final boolean failOnIntegerOverflowForNewTasks;
     public final int libraryVersion;
+    // no longer used: failed tests are rerun from the test runner window
     public final boolean smartTesting;
     public final boolean extensionProposed;
     public final String language;
@@ -144,7 +145,6 @@ public class ProjectData {
                     properties.setProperty("enableUnitTests", Boolean.toString(enableUnitTests));
                     properties.setProperty("failOnIntegerOverflowForNewTasks", Boolean.toString(failOnIntegerOverflowForNewTasks));
                     properties.setProperty("libraryVersion", Integer.toString(libraryVersion));
-                    properties.setProperty("smartTesting", Boolean.toString(smartTesting));
                     properties.setProperty("extensionProposed", Boolean.toString(extensionProposed));
                     properties.setProperty("language", language);
                     properties.setProperty("submitterCommand", submitterCommand);

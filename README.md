@@ -161,10 +161,20 @@ such as the test type afterwards. The problem URL is stored with the task.
 ### Submitting
 
 *Submit Solution* (Alt+F9) builds the submission file and runs
-[submitter](https://github.com/EgorKulikov/submitter) on it, showing the output and the verdict in the Run
-tool window. `submitter` has to be on the `PATH`; otherwise set `submitterCommand` in `chelper.properties`.
-The language names passed to it are `kotlinSubmitLanguage` (default `Kotlin`) and `javaSubmitLanguage`
-(default `Java`). Log in beforehand with `submitter login <site>`.
+[submitter](https://github.com/EgorKulikov/submitter) on it. The submission appears in the *Submissions* tool
+window (right side): one card per submission, newest on top, with the problem name, the time and the current
+status, tinted yellow while it is judged and then green or red by the verdict. A sound is played when the
+verdict arrives (the toolbar of the window mutes it). A card links to the submission and the problem and can
+show what submitter printed. The history is kept with the project.
+
+`submitter` has to be on the `PATH`; otherwise set `submitterCommand` in `chelper.properties`. The language
+names passed to it are `kotlinSubmitLanguage` (default `Kotlin`) and `javaSubmitLanguage` (default `Java`).
+Log in beforehand with `submitter login <site>`.
+
+The plugin sets `SUBMITTER_EVENTS` for submitter. A submitter that knows the variable reports the submission
+address, the progress and the verdict as `##submitter {json}` lines on standard error, and the window follows
+those. With an older submitter the window reads its ordinary output instead: the verdict is then told from the
+colour of the line, or from its wording when the output has no colours.
 
 ## Rust
 
@@ -189,8 +199,9 @@ it is: the `build.rs` of a task crate writes the submission to `main/src/main.rs
   This needs a `tester` crate that reports to the IDE when `CHELPER_TEAMCITY` is set and honours
   `CHELPER_TESTS`, as the one in [rust_algo](https://github.com/EgorKulikov/rust_algo) does.
 - **Copy Source** builds the task and copies `main/src/main.rs`.
-- **Submit Solution** builds the task and runs `submitter <url> rust main/src/main.rs`; for sites the
-  submitter does not know, the source is copied to the clipboard instead.
+- **Submit Solution** builds the task and runs `submitter <url> rust main/src/main.rs`, showing the
+  submission in the *Submissions* tool window (see [Submitting](#submitting)); for sites the submitter does
+  not know, the source is copied to the clipboard instead.
 - **Archive Task** moves the solution to `archive/<year>/<month>/<date> - <contest>/`, optionally turning the
   task with its tests into a test of the library under `algo_lib/tests`; **Delete Task** just removes it.
 

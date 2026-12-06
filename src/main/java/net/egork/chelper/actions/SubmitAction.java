@@ -19,6 +19,7 @@ import com.intellij.openapi.vfs.VfsUtilCore;
 import com.intellij.openapi.vfs.VirtualFile;
 import net.egork.chelper.ProjectData;
 import net.egork.chelper.configurations.TaskConfiguration;
+import net.egork.chelper.submit.Submissions;
 import net.egork.chelper.task.Task;
 import net.egork.chelper.util.FileUtilities;
 import net.egork.chelper.util.Messenger;
@@ -30,7 +31,7 @@ import java.nio.charset.StandardCharsets;
 
 /**
  * Builds the single-file solution of the selected task and hands it to the "submitter" command line tool
- * (https://github.com/EgorKulikov/submitter), showing its output, including the verdict, in the Run window.
+ * (https://github.com/EgorKulikov/submitter); the submission shows up in the Submissions tool window.
  */
 public class SubmitAction extends CHelperAction {
     @Override
@@ -74,19 +75,8 @@ public class SubmitAction extends CHelperAction {
         GeneralCommandLine commandLine = new GeneralCommandLine(data.submitterCommand, task.url, language,
                 VfsUtilCore.virtualToIoFile(source).getPath())
                 .withWorkDirectory(project.getBasePath())
-                .withCharset(StandardCharsets.UTF_8);
-        try {
-            ProcessHandler handler = new ColoredProcessHandler(commandLine);
-            ConsoleView console = TextConsoleBuilderFactory.getInstance().createBuilder(project).getConsole();
-            console.attachToProcess(handler);
-            RunContentDescriptor descriptor = new RunContentDescriptor(console, handler, console.getComponent(),
-                    "Submit " + task.name);
-            RunContentManager.getInstance(project).showRunContent(DefaultRunExecutor.getRunExecutorInstance(), descriptor);
-            handler.startNotify();
-        } catch (ExecutionException ex) {
-            Messenger.publishMessage("Could not start '" + data.submitterCommand + "': " + ex.getMessage() +
-                    ". Install it from https://github.com/EgorKulikov/submitter or set submitterCommand in " +
-                    "chelper.properties", NotificationType.ERROR);
-        }
+                .withCharset(StandardCharsets.UTF_8)
+                .withEnvironment("SUBMITTER_EVENTS", "1");
+        Submissions.Companion.of(project).submit(task.name, task.url, commandLine);
     }
 }

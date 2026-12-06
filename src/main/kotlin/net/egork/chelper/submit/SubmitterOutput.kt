@@ -1,0 +1,245 @@
+package net.egork.chelper.submit
+
+import com.google.gson.JsonParser
+
+enum class Outcome {
+    /** Not judged yet. */
+    PENDING,
+    ACCEPTED,
+    PARTIAL,
+    REJECTED,
+
+    /** The submission did not go through, or its verdict could not be read. */
+    FAILED,
+
+    /** Judged, but what the verdict means could not be told. */
+    UNKNOWN;
+
+    val isFinal: Boolean
+        get() = this != PENDING
+}
+
+/**
+ * Follows a run of the submitter tool. A submitter that knows SUBMITTER_EVENTS reports the address of the
+ * submission, the progress and the verdict as "##submitter {json}" lines on standard error, and those are
+ * what counts. For one that does not, the same is read off what it shows to a person: a status line
+ * redrawn in place and a final line, coloured when the output has colours.
+ */
+class SubmitterOutput {
+    /** What the tool printed, as a person would see it at the end: redrawn status lines collapsed. */
+    val log = StringBuilder()
+    var submissionUrl: String? = null
+        private set
+    var status: String = "Submitting"
+        private set
+    var outcome: Outcome = Outcome.PENDING
+        private set
+
+    private var sawEvents = false
+    private val errorPending = StringBuilder()
+    private val line = StringBuilder()
+    private var escape: StringBuilder? = null
+    private var color = 0
+    private var lineColor = 0
+    private var lastErrorLine: String? = null
+    private var guessedVerdict: Pair<String, Outcome>? = null
+    private var lastLine: String? = null
+
+    /** @return true if what is shown about the submission changed */
+    fun standardError(text: String): Boolean {
+        errorPending.append(text)
+        var changed = false
+        while (true) {
+            val end = errorPending.indexOf("\n")
+            if (end == -1) {
+                break
+            }
+            val current = errorPending.substring(0, end).trimEnd('\r')
+            errorPending.delete(0, end + 1)
+            if (current.startsWith(PREFIX)) {
+                changed = event(current.substring(PREFIX.length)) || changed
+            } else if (current.isNotBlank()) {
+                lastErrorLine = strip(current)
+                log.append(lastErrorLine).append('\n')
+                changed = true
+            }
+        }
+        return changed
+    }
+
+    private fun event(json: String): Boolean {
+        val event = try {
+            JsonParser.parseString(json).asJsonObject
+        } catch (e: Exception) {
+            return false
+        }
+        sawEvents = true
+        fun string(key: String) = event.get(key)?.takeIf { it.isJsonPrimitive }?.asString
+        when (string("event")) {
+            "submitted" -> submissionUrl = string("url") ?: submissionUrl
+            "progress" -> if (!outcome.isFinal) {
+                status = string("text") ?: status
+            }
+            "verdict" -> {
+                status = string("text") ?: status
+                outcome = when (string("outcome")) {
+                    "accepted" -> Outcome.ACCEPTED
+                    "partial" -> Outcome.PARTIAL
+                    "rejected" -> Outcome.REJECTED
+                    else -> Outcome.UNKNOWN
+                }
+            }
+            else -> return false
+        }
+        return true
+    }
+
+    /** @return true if what is shown about the submission changed */
+    fun standardOutput(text: String): Boolean {
+        var changed = false
+        for (c in text) {
+            val sequence = escape
+            if (sequence != null) {
+                sequence.append(c)
+                if (sequence.length == 2 && c != '[') {
+                    escape = null
+                } else if (sequence.length > 2 && c in '@'..'~') {
+                    escape = null
+                    if (c == 'm') {
+                        color = colorOf(sequence.substring(2, sequence.length - 1))
+                    }
+                }
+                continue
+            }
+            when (c) {
+                '\u001B' -> escape = StringBuilder().append(c)
+                '\b' -> if (line.isNotEmpty()) {
+                    line.setLength(line.length - 1)
+                }
+                '\r' -> {
+                }
+                '\n' -> {
+                    finishLine()
+                    changed = true
+                }
+                else -> {
+                    if (line.isBlank()) {
+                        lineColor = color
+                    }
+                    line.append(c)
+                }
+            }
+        }
+        if (!sawEvents && !outcome.isFinal && line.isNotBlank() && line.toString().trim() != status) {
+            // a status line being redrawn in place
+            status = line.toString().trim()
+            changed = true
+        }
+        return changed
+    }
+
+    private fun finishLine() {
+        val text = line.toString().trimEnd()
+        line.setLength(0)
+        if (text.isBlank()) {
+            return
+        }
+        log.append(text).append('\n')
+        val url = URL.find(text)
+        if (url != null) {
+            if (!sawEvents) {
+                submissionUrl = url.groupValues[1]
+            }
+            return
+        }
+        lastLine = text.trim()
+        if (guessedVerdict == null) {
+            val guess = when (lineColor) {
+                GREEN -> Outcome.ACCEPTED
+                RED -> Outcome.REJECTED
+                DARK_YELLOW -> Outcome.PARTIAL
+                else -> when {
+                    lineColor != 0 -> null
+                    ACCEPTED_WORDS.containsMatchIn(text) -> Outcome.ACCEPTED
+                    PARTIAL_WORDS.containsMatchIn(text) -> Outcome.PARTIAL
+                    REJECTED_WORDS.containsMatchIn(text) -> Outcome.REJECTED
+                    else -> null
+                }
+            }
+            if (guess != null) {
+                guessedVerdict = text.trim() to guess
+            }
+        }
+    }
+
+    /** The tool has exited. */
+    fun finished(exitCode: Int) {
+        standardError("\n")
+        if (line.isNotBlank()) {
+            finishLine()
+        }
+        if (outcome.isFinal) {
+            return
+        }
+        val guess = guessedVerdict
+        when {
+            exitCode != 0 -> {
+                outcome = Outcome.FAILED
+                status = lastErrorLine ?: lastLine ?: "submitter exited with status $exitCode"
+            }
+            guess != null && !sawEvents -> {
+                status = guess.first
+                outcome = guess.second
+            }
+            else -> {
+                outcome = Outcome.UNKNOWN
+                status = lastLine ?: "No verdict"
+            }
+        }
+    }
+
+    /** The tool could not be started or was stopped. */
+    fun failed(message: String) {
+        if (!outcome.isFinal) {
+            outcome = Outcome.FAILED
+            status = message
+        }
+    }
+
+    companion object {
+        const val PREFIX = "##submitter "
+        private const val GREEN = 1
+        private const val RED = 2
+        private const val DARK_YELLOW = 3
+        private const val OTHER = 4
+        private val URL = Regex("^\\s*Submission url:\\s*(\\S+)", RegexOption.IGNORE_CASE)
+        private val ANSI = Regex("\u001B\\[[0-9;?]*[@-~]")
+        private val ACCEPTED_WORDS = Regex("^\\s*(accepted|ok\\b|ac\\b|correct|passed)", RegexOption.IGNORE_CASE)
+        private val PARTIAL_WORDS = Regex("^\\s*partial", RegexOption.IGNORE_CASE)
+        private val REJECTED_WORDS = Regex(
+            "^\\s*(wrong|time limit|memory limit|runtime|run-time|compil|fail|reject|idle|presentation|output limit|" +
+                "crash|skipp|challeng|hack|security|incorrect|tle\\b|mle\\b|wa\\b|re\\b|ce\\b)", RegexOption.IGNORE_CASE)
+
+        fun strip(text: String): String = ANSI.replace(text, "")
+
+        /** Colour of a "select graphic rendition" sequence: 3x/9x and 38;5;n forms. */
+        private fun colorOf(parameters: String): Int {
+            val numbers = parameters.split(';').mapNotNull { it.toIntOrNull() }
+            if (numbers.isEmpty() || numbers == listOf(0) || numbers == listOf(39)) {
+                return 0
+            }
+            val index = when {
+                numbers.size >= 3 && numbers[0] == 38 && numbers[1] == 5 -> numbers[2]
+                else -> numbers.firstOrNull { it in 30..37 }?.minus(30)
+                    ?: numbers.firstOrNull { it in 90..97 }?.minus(82)
+                    ?: return OTHER
+            }
+            return when (index) {
+                2, 10 -> GREEN
+                1, 9 -> RED
+                3 -> DARK_YELLOW
+                else -> OTHER
+            }
+        }
+    }
+}

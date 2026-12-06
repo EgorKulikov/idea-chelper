@@ -25,6 +25,8 @@
         <runConfigurationProducer implementation="net.egork.chelper.rust.RustSingleTestProducer"/>
         <postStartupActivity implementation="net.egork.chelper.CHelperStartup"/>
         <notificationGroup id="chelper" displayType="BALLOON"/>
+        <toolWindow id="Submissions" anchor="right" secondary="false" icon="AllIcons.Actions.Upload"
+                    factoryClass="net.egork.chelper.submit.SubmissionsToolWindowFactory"/>
     </extensions>
 
     <actions>

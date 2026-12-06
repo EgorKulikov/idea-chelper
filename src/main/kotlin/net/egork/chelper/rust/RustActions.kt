@@ -1,12 +1,7 @@
 package net.egork.chelper.rust
 
 import com.intellij.execution.RunManager
-import com.intellij.execution.executors.DefaultRunExecutor
-import com.intellij.execution.filters.TextConsoleBuilderFactory
 import com.intellij.execution.process.CapturingProcessHandler
-import com.intellij.execution.process.ColoredProcessHandler
-import com.intellij.execution.ui.RunContentDescriptor
-import com.intellij.execution.ui.RunContentManager
 import com.intellij.notification.NotificationType
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.fileEditor.FileDocumentManager
@@ -23,6 +18,7 @@ import com.intellij.openapi.vfs.VfsUtil
 import com.intellij.ui.components.JBCheckBox
 import com.intellij.ui.components.JBTextField
 import com.intellij.util.ui.FormBuilder
+import net.egork.chelper.submit.Submissions
 import net.egork.chelper.util.Messenger
 import java.awt.Toolkit
 import java.awt.datatransfer.StringSelection
@@ -127,6 +123,7 @@ object RustActions {
         val task = requireTask(workspace) ?: return
         val description = RustTasks.load(workspace, task)
         var url = description?.get("url")?.takeIf { !it.isJsonNull }?.asString ?: ""
+        val name = description?.get("name")?.takeIf { !it.isJsonNull }?.asString ?: ""
         if (url.isEmpty()) {
             url = Messages.showInputDialog(project, "The task has no URL yet. Problem page:", "Submit Solution", null)
                 ?.trim() ?: ""
@@ -145,19 +142,8 @@ object RustActions {
                     "was copied to the clipboard", NotificationType.WARNING)
                 return@build
             }
-            try {
-                val handler = ColoredProcessHandler(
-                    workspace.commandLine(listOf("submitter", url, "rust", "main/src/main.rs")))
-                val console = TextConsoleBuilderFactory.getInstance().createBuilder(project).console
-                console.attachToProcess(handler)
-                val descriptor = RunContentDescriptor(console, handler, console.component, "Submit $task")
-                RunContentManager.getInstance(project)
-                    .showRunContent(DefaultRunExecutor.getRunExecutorInstance(), descriptor)
-                handler.startNotify()
-            } catch (e: Exception) {
-                Messenger.publishMessage("Could not start submitter: ${e.message}. Install it from " +
-                    "https://github.com/EgorKulikov/submitter", NotificationType.ERROR)
-            }
+            Submissions.of(project).submit(name.ifEmpty { task }, url, workspace.commandLine(
+                listOf("submitter", url, "rust", "main/src/main.rs"), mapOf("SUBMITTER_EVENTS" to "1")))
         }
     }
 

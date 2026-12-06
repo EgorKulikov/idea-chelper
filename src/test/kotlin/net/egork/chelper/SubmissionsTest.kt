@@ -39,6 +39,17 @@ class SubmissionsTest : BasePlatformTestCase() {
             output.log.toString())
     }
 
+    fun testSubmissionWithoutAPage() {
+        val output = SubmitterOutput()
+        assertTrue(output.standardError("##submitter {\"event\":\"submitted\",\"id\":\"abc\"}\n"))
+        assertNull(output.submissionUrl)
+        assertEquals("Submitted", output.status)
+        output.standardError("##submitter {\"event\":\"verdict\",\"outcome\":\"partial\",\"text\":\"Wrong Answer (75/475)\"}\n")
+        output.finished(0)
+        assertEquals(Outcome.PARTIAL, output.outcome)
+        assertEquals("Wrong Answer (75/475)", output.status)
+    }
+
     fun testPlainOutputWithColours() {
         val output = SubmitterOutput()
         output.standardOutput("Submission url: https://judge/s/2\n$esc[38;5;11mTesting$esc[0m")

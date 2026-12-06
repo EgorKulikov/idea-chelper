@@ -76,7 +76,13 @@ class SubmitterOutput {
         sawEvents = true
         fun string(key: String) = event.get(key)?.takeIf { it.isJsonPrimitive }?.asString
         when (string("event")) {
-            "submitted" -> submissionUrl = string("url") ?: submissionUrl
+            "submitted" -> {
+                // a judge without a page per submission gives only an id
+                submissionUrl = string("url") ?: submissionUrl
+                if (!outcome.isFinal && status == "Submitting") {
+                    status = "Submitted"
+                }
+            }
             "progress" -> if (!outcome.isFinal) {
                 status = string("text") ?: status
             }

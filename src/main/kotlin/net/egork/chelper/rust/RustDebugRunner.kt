@@ -2,6 +2,7 @@ package net.egork.chelper.rust
 
 import com.intellij.execution.CommonProgramRunConfigurationParameters
 import com.intellij.execution.ExecutionException
+import com.intellij.execution.ExecutionTargetManager
 import com.intellij.execution.ProgramRunnerUtil
 import com.intellij.execution.RunManager
 import com.intellij.execution.configurations.ConfigurationType
@@ -10,6 +11,7 @@ import com.intellij.execution.configurations.RunProfile
 import com.intellij.execution.configurations.RunnerSettings
 import com.intellij.execution.executors.DefaultDebugExecutor
 import com.intellij.execution.runners.ExecutionEnvironment
+import com.intellij.execution.runners.ExecutionEnvironmentBuilder
 import com.intellij.execution.runners.ProgramRunner
 
 /**
@@ -40,7 +42,17 @@ class RustDebugRunner : ProgramRunner<RunnerSettings> {
         cargo.workingDirectory = workspace.rootPath
         cargo.envs = debugEnvironment(configuration, workspace, environment.getUserData(RustTaskConfiguration.STRESS) == true)
         settings.isTemporary = true
-        ProgramRunnerUtil.executeConfiguration(settings, DefaultDebugExecutor.getDebugExecutorInstance())
+        // The cargo configuration runs on targets of its own (its build profiles), not on the one that is
+        // selected for the task, so it is given the first of its targets it accepts.
+        val executor = DefaultDebugExecutor.getDebugExecutorInstance()
+        val builder = ExecutionEnvironmentBuilder.createOrNull(executor, settings)
+            ?: throw ExecutionException("The Rust plugin has no debugger for a cargo configuration here")
+        val target = ExecutionTargetManager.getInstance(project).getTargetsFor(settings.configuration)
+            .firstOrNull { ExecutionTargetManager.canRun(settings.configuration, it) }
+        if (target != null) {
+            builder.target(target)
+        }
+        ProgramRunnerUtil.executeConfiguration(builder.build(), false, true)
     }
 
     companion object {

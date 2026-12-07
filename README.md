@@ -255,6 +255,8 @@ from the workspace's templates, and what the plugin expects of a workspace is li
   shows the tests in the test runner window: a node per test with its output and a diff for wrong answers,
   *Rerun Failed Tests*, and *Run* on a single test in the tree or on a `tests/<name>.in` file. The selected
   configuration follows the task whose file is open, and the other way round.
+- **Rust Build** on the toolbar switches runs between the debug build and the release build
+  (`cargo run --release`), and shows which one is on. Debugging always takes the debug build.
 - **Edit Tests** shows the tests of the task (the `tests/<name>.in` and `.ans` files) in a dialog: change,
   add, remove, switch off. A test switched off is listed in `task.json` and skipped by runs from the IDE.
 - **Edit Task** changes the name, contest, problem page and time limit in `task.json`, and creates the parts

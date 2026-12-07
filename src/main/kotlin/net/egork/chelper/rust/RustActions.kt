@@ -417,3 +417,44 @@ object RustActions {
             .panel
     }
 }
+
+/**
+ * Toolbar switch between running Rust tasks optimized (`cargo run --release`) and not. It is a choice of the
+ * moment, kept with the project in the IDE, not in chelper.properties. Debugging always takes the
+ * unoptimized build.
+ */
+class RustReleaseAction : com.intellij.openapi.actionSystem.ToggleAction(), com.intellij.openapi.project.DumbAware {
+    override fun isSelected(e: com.intellij.openapi.actionSystem.AnActionEvent): Boolean = e.project?.let { isRelease(it) } ?: false
+
+    override fun setSelected(e: com.intellij.openapi.actionSystem.AnActionEvent, state: Boolean) {
+        com.intellij.ide.util.PropertiesComponent.getInstance(e.project ?: return).setValue(KEY, state)
+    }
+
+    override fun update(e: com.intellij.openapi.actionSystem.AnActionEvent) {
+        super.update(e)
+        val project = e.project?.takeIf { !it.isDisposed }
+        val presentation = e.presentation
+        presentation.isEnabledAndVisible = project != null && RustWorkspace.of(project) != null
+        if (project != null && isRelease(project)) {
+            presentation.icon = ON
+            presentation.text = "Rust Build: Release"
+            presentation.description = "Tasks are run optimized (cargo run --release). Click for the debug build."
+        } else {
+            presentation.icon = OFF
+            presentation.text = "Rust Build: Debug"
+            presentation.description = "Tasks are run unoptimized, with overflow checks. Click for the release build."
+        }
+    }
+
+    override fun getActionUpdateThread() = com.intellij.openapi.actionSystem.ActionUpdateThread.BGT
+
+    companion object {
+        private const val KEY = "chelper.rust.release"
+        private val ON: javax.swing.Icon = com.intellij.icons.AllIcons.Actions.Lightning
+        private val OFF: javax.swing.Icon = com.intellij.openapi.util.IconLoader.getDisabledIcon(com.intellij.icons.AllIcons.Actions.Lightning)
+
+        fun isRelease(project: Project): Boolean = com.intellij.ide.util.PropertiesComponent.getInstance(project).getBoolean(KEY, false)
+
+        fun setRelease(project: Project, release: Boolean) = com.intellij.ide.util.PropertiesComponent.getInstance(project).setValue(KEY, release)
+    }
+}

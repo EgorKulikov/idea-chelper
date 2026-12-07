@@ -438,6 +438,13 @@ class RustTaskTest : JavaCodeInsightFixtureTestCase() {
             net.egork.chelper.rust.RustDebugRunner.debugEnvironment(configuration, workspace, false))
         assertEquals(mapOf("RUST_BACKTRACE" to "1", "CHELPER_STRESS" to "1"),
             net.egork.chelper.rust.RustDebugRunner.debugEnvironment(configuration, workspace, true))
+        // the toolbar switch between the debug and the release build, off to begin with
+        assertFalse(net.egork.chelper.rust.RustReleaseAction.isRelease(project))
+        assertEquals(listOf("cargo", "run", "--package", "b_second", "--bin", "b_second"), configuration.cargoCommand(false))
+        net.egork.chelper.rust.RustReleaseAction.setRelease(project, true)
+        assertTrue(net.egork.chelper.rust.RustReleaseAction.isRelease(project))
+        assertEquals(listOf("cargo", "run", "--release", "--package", "b_second", "--bin", "b_second"), configuration.cargoCommand(true))
+        net.egork.chelper.rust.RustReleaseAction.setRelease(project, false)
         // no Rust plugin here: nothing to debug with, so Debug is not offered
         assertFalse(net.egork.chelper.rust.RustDebugRunner().canRun("Debug", configuration))
         assertFalse(net.egork.chelper.rust.RustDebugRunner().canRun("Run", configuration))

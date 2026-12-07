@@ -112,6 +112,10 @@ class RustTaskConfiguration(project: Project, factory: ConfigurationFactory, nam
     fun createState(environment: ExecutionEnvironment, tests: String?): RunProfileState =
         State(environment, tests, false)
 
+    /** The command that runs the task: optimized if the toolbar switch says so. */
+    fun cargoCommand(release: Boolean): List<String> =
+        listOf("cargo", "run") + (if (release) listOf("--release") else emptyList()) + listOf("--package", taskName, "--bin", taskName)
+
     /**
      * What the tester of the task is told through its environment: to report to the IDE, and then either
      * that this is a stress run, or which tests to run, or which tests are switched off.
@@ -145,7 +149,7 @@ class RustTaskConfiguration(project: Project, factory: ConfigurationFactory, nam
             }
             val variables = testerEnvironment(workspace, tests, stress)
             val handler = ColoredProcessHandler(
-                workspace.commandLine(listOf("cargo", "run", "--package", taskName, "--bin", taskName), variables))
+                workspace.commandLine(cargoCommand(RustReleaseAction.isRelease(project)), variables))
             ProcessTerminatedListener.attach(handler)
             handler.addProcessListener(object : ProcessListener {
                 override fun processTerminated(event: ProcessEvent) {

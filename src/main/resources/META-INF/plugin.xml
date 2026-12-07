@@ -65,6 +65,8 @@
         </action>
         <action id="editProjectProperties" class="net.egork.chelper.EditProjectDispatch"
                 icon="/icons/settings.png" text="Edit CHelper Project Settings"/>
+        <action id="chelperRustRelease" class="net.egork.chelper.rust.RustReleaseAction" text="Rust Build"
+                description="Switches between running Rust tasks optimized and not"/>
         <action id="chelperListener" class="net.egork.chelper.ToggleListenerAction" text="Tasks from Browser"
                 description="Switches taking tasks sent by the browser on and off"/>
 
@@ -79,6 +81,7 @@
             <reference ref="editProjectProperties"/>
             <reference ref="archiveTask"/>
             <reference ref="deleteTask"/>
+            <reference ref="chelperRustRelease"/>
             <reference ref="chelperListener"/>
             <!-- classic UI toolbar and new UI toolbar -->
             <add-to-group group-id="MainToolBar" anchor="last"/>

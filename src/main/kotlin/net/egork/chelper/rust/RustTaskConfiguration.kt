@@ -120,6 +120,8 @@ class RustTaskConfiguration(project: Project, factory: ConfigurationFactory, nam
         val variables = LinkedHashMap<String, String>()
         variables["CHELPER_TEAMCITY"] = "1"
         variables["CARGO_TERM_COLOR"] = "always"
+        // a panic in the solution is reported with its stack trace
+        variables["RUST_BACKTRACE"] = "1"
         if (stress) {
             variables["CHELPER_STRESS"] = "1"
         } else if (tests != null) {

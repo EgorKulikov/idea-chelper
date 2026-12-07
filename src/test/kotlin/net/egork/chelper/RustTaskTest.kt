@@ -434,9 +434,9 @@ class RustTaskTest : JavaCodeInsightFixtureTestCase() {
         configuration.tests = "2"
         assertEquals("run --package b_second --bin b_second", net.egork.chelper.rust.RustDebugRunner.cargoCommand("b_second"))
         // the tests a run would take, reported as plain text
-        assertEquals(mapOf("CHELPER_TESTS" to "2"),
+        assertEquals(mapOf("RUST_BACKTRACE" to "1", "CHELPER_TESTS" to "2"),
             net.egork.chelper.rust.RustDebugRunner.debugEnvironment(configuration, workspace, false))
-        assertEquals(mapOf("CHELPER_STRESS" to "1"),
+        assertEquals(mapOf("RUST_BACKTRACE" to "1", "CHELPER_STRESS" to "1"),
             net.egork.chelper.rust.RustDebugRunner.debugEnvironment(configuration, workspace, true))
         // no Rust plugin here: nothing to debug with, so Debug is not offered
         assertFalse(net.egork.chelper.rust.RustDebugRunner().canRun("Debug", configuration))

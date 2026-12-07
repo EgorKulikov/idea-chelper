@@ -5,6 +5,7 @@ import com.intellij.ide.util.PropertiesComponent
 import com.intellij.openapi.actionSystem.ActionUpdateThread
 import com.intellij.openapi.actionSystem.AnActionEvent
 import com.intellij.openapi.actionSystem.ToggleAction
+import com.intellij.openapi.actionSystem.ex.ActionUtil
 import com.intellij.openapi.project.DumbAware
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.IconLoader
@@ -43,15 +44,17 @@ class BuildModeAction : ToggleAction(), DumbAware {
         super.update(e)
         val project = e.project?.takeIf { !it.isDisposed }
         val presentation = e.presentation
+        // the name of the build is on the button itself: an icon alone does not say which one is on
+        presentation.putClientProperty(ActionUtil.SHOW_TEXT_IN_TOOLBAR, true)
         presentation.isEnabledAndVisible = project != null && (RustWorkspace.of(project) != null ||
             Jvm.available && project.basePath?.let { File(it, "chelper.properties").isFile } == true)
         if (project != null && BuildMode.isRelease(project)) {
             presentation.icon = ON
-            presentation.text = "Build: Release"
+            presentation.text = "Release"
             presentation.description = "Tasks are run as the judge runs them: optimized, without extra checks. Click for the debug build."
         } else {
             presentation.icon = OFF
-            presentation.text = "Build: Debug"
+            presentation.text = "Debug"
             presentation.description = "Tasks are run with the checks that help find a bug. Click for the release build."
         }
     }

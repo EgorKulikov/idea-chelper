@@ -102,10 +102,12 @@ test type, a `next(): String` method. The output class needs constructors taking
 
 ### Debug and release builds
 
-**Build** on the toolbar switches how tasks are run and shows which build is on. The debug build, the
-default, runs with assertions on (`-ea`) and, for a Java task that asks for it, with integer overflow
-detection. The release build runs as the judge does, with neither. Other options for the JVM are the *VM
-arguments* of a task (Edit Task, advanced).
+A task is run in the debug build or in the release build. The debug build, the default, runs with
+assertions on (`-ea`) and, for a Java task that asks for it, with integer overflow detection. The release
+build runs as the judge does, with neither. It is a setting of the task: the **Debug / Release** button on
+the toolbar switches it for the current task and shows which build is on, and it is among the task's
+settings (Edit Task and the run configuration, advanced). Other options for the JVM are the *VM arguments*
+there.
 
 ### Kotlin inlining
 
@@ -263,13 +265,13 @@ from the workspace's templates, and what the plugin expects of a workspace is li
   shows the tests in the test runner window: a node per test with its output and a diff for wrong answers,
   *Rerun Failed Tests*, and *Run* on a single test in the tree or on a `tests/<name>.in` file. The selected
   configuration follows the task whose file is open, and the other way round.
-- **Build** on the toolbar switches runs between the debug build and the release build
-  (`cargo run --release`), and shows which one is on. Debugging always takes the debug build. Other
-  arguments for `cargo run` are the `cargoArguments` of the project settings.
+- **Debug / Release** on the toolbar switches the current task between the debug build and the release
+  build (`cargo run --release`), and shows which one is on. Debugging always takes the debug build.
+- **Task settings.** Edit Task and the task's run configuration show the same settings: name, contest,
+  problem page, time limit, the release build, arguments for `cargo run` of this task (added after the
+  `cargoArguments` of the project settings), and the parts to create. They are kept in `task.json`.
 - **Edit Tests** shows the tests of the task (the `tests/<name>.in` and `.ans` files) in a dialog: change,
   add, remove, switch off. A test switched off is listed in `task.json` and skipped by runs from the IDE.
-- **Edit Task** changes the name, contest, problem page and time limit in `task.json`, and creates the parts
-  of the task you tick.
 - **Parts.** A part is an optional source file of a task: a checker, an interactor, a stress set, whatever
   the workspace offers. Each file in `templates/parts` is the template of a part, and creating the part
   copies it to `src/` of the task. A part that is there is left as it is; to drop one, delete its file.

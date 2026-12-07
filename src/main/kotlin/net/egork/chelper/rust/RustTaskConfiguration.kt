@@ -113,12 +113,18 @@ class RustTaskConfiguration(project: Project, factory: ConfigurationFactory, nam
         State(environment, tests, false)
 
     /**
-     * The command that runs the task: optimized if the toolbar switch says so, with the arguments for cargo
-     * the project settings give.
+     * The command that runs the task: optimized if the task says so, with the arguments for cargo of the
+     * project settings and then of the task.
      */
     fun cargoCommand(release: Boolean, arguments: String = ""): List<String> =
         listOf("cargo", "run") + (if (release) listOf("--release") else emptyList()) +
             arguments.split(' ').filter { it.isNotEmpty() } + listOf("--package", taskName, "--bin", taskName)
+
+    /** The command for the task as its settings are now; debugging takes the debug build whatever they say. */
+    fun cargoCommand(workspace: RustWorkspace, mayBeRelease: Boolean): List<String> {
+        val settings = RustTaskSettings.read(workspace, taskName)
+        return cargoCommand(mayBeRelease && settings.release, workspace.settings.cargoArguments + " " + settings.cargoArguments)
+    }
 
     /**
      * What the tester of the task is told through its environment: to report to the IDE, and then either
@@ -153,7 +159,7 @@ class RustTaskConfiguration(project: Project, factory: ConfigurationFactory, nam
             }
             val variables = testerEnvironment(workspace, tests, stress)
             val handler = ColoredProcessHandler(
-                workspace.commandLine(cargoCommand(net.egork.chelper.BuildMode.isRelease(project), workspace.settings.cargoArguments), variables))
+                workspace.commandLine(cargoCommand(workspace, true), variables))
             ProcessTerminatedListener.attach(handler)
             handler.addProcessListener(object : ProcessListener {
                 override fun processTerminated(event: ProcessEvent) {
@@ -223,23 +229,55 @@ class RustTaskConfiguration(project: Project, factory: ConfigurationFactory, nam
                 .joinToString(",") { it.name.removePrefix("Test ") }
     }
 
-    private class Editor : SettingsEditor<RustTaskConfiguration>() {
+    /**
+     * The task and all its settings, the same ones Edit Task shows. As with a Java or Kotlin task, the
+     * settings belong to the task and are saved to it as they are applied.
+     */
+    private inner class Editor : SettingsEditor<RustTaskConfiguration>() {
         private val task = JBTextField()
         private val tests = JBTextField()
+        private val holder = javax.swing.JPanel(java.awt.BorderLayout())
+        private var form: RustTaskForm? = null
+        private var shown: String? = null
+
+        private fun show(name: String) {
+            val workspace = RustWorkspace.of(project)
+            holder.removeAll()
+            form = null
+            shown = name
+            if (workspace != null && workspace.hasTask(name)) {
+                form = RustTaskForm(RustTaskSettings.read(workspace, name)).also { holder.add(it.panel, java.awt.BorderLayout.CENTER) }
+            }
+            holder.revalidate()
+            holder.repaint()
+        }
 
         override fun resetEditorFrom(configuration: RustTaskConfiguration) {
             task.text = configuration.taskName
             tests.text = configuration.tests ?: ""
+            show(configuration.taskName)
         }
 
         override fun applyEditorTo(configuration: RustTaskConfiguration) {
             configuration.taskName = task.text.trim()
             configuration.tests = tests.text.trim().ifEmpty { null }
+            val workspace = RustWorkspace.of(project) ?: return
+            val name = configuration.taskName
+            val form = form ?: return
+            if (name != shown || !workspace.hasTask(name) || !form.isValid()) {
+                return
+            }
+            val edited = form.result()
+            if (!RustTaskSettings.same(edited, RustTaskSettings.read(workspace, name))) {
+                RustTaskSettings.write(workspace, name, edited)
+                workspace.virtualFile(workspace.taskDirectory(name))?.let { VfsUtil.markDirtyAndRefresh(true, true, true, it) }
+            }
         }
 
         override fun createEditor(): JComponent = FormBuilder.createFormBuilder()
             .addLabeledComponent("Task (its directory):", task)
             .addLabeledComponent("Only tests (comma separated, empty for all):", tests)
+            .addComponent(holder)
             .panel
     }
 

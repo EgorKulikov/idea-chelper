@@ -437,15 +437,24 @@ class RustTaskTest : JavaCodeInsightFixtureTestCase() {
             net.egork.chelper.rust.RustDebugRunner.debugEnvironment(configuration, workspace, false))
         assertEquals(mapOf("RUST_BACKTRACE" to "1", "CHELPER_STRESS" to "1"),
             net.egork.chelper.rust.RustDebugRunner.debugEnvironment(configuration, workspace, true))
-        // the toolbar switch between the debug and the release build, off to begin with
-        assertFalse(BuildMode.isRelease(project))
-        assertEquals(listOf("cargo", "run", "--package", "b_second", "--bin", "b_second"), configuration.cargoCommand(false))
-        BuildMode.setRelease(project, true)
-        assertTrue(BuildMode.isRelease(project))
-        BuildMode.setRelease(project, false)
-        // and the arguments for cargo of the project settings
-        assertEquals(listOf("cargo", "run", "--release", "--features", "x", "--package", "b_second", "--bin", "b_second"),
-            configuration.cargoCommand(true, " --features  x "))
+        // the build is a setting of the task: debug to begin with, switched by the toolbar button or in
+        // the settings of the task, where the task's own arguments for cargo are too
+        assertEquals(listOf("cargo", "run", "--package", "b_second", "--bin", "b_second"), configuration.cargoCommand(workspace, true))
+        assertFalse(RustTaskSettings.isRelease(workspace, "b_second"))
+        RustTaskSettings.setRelease(workspace, "b_second", true)
+        assertTrue(RustTaskSettings.read(workspace, "b_second").release)
+        assertEquals(3000L, RustTaskSettings.read(workspace, "b_second").timeLimit)
+        val form = net.egork.chelper.rust.RustTaskForm(RustTaskSettings.read(workspace, "b_second"))
+        form.build(true, "--features  x")
+        RustTaskSettings.write(workspace, "b_second", form.result())
+        workspace.settings.cargoArguments = "--locked"
+        assertEquals(listOf("cargo", "run", "--release", "--locked", "--features", "x", "--package", "b_second", "--bin", "b_second"),
+            configuration.cargoCommand(workspace, true))
+        // debugging takes the debug build
+        assertEquals(listOf("cargo", "run", "--locked", "--features", "x", "--package", "b_second", "--bin", "b_second"),
+            configuration.cargoCommand(workspace, false))
+        workspace.settings.cargoArguments = ""
+        assertTrue(RustTaskSettings.same(RustTaskSettings.read(workspace, "b_second"), RustTaskSettings.read(workspace, "b_second")))
         // no Rust plugin here: nothing to debug with, so Debug is not offered
         assertFalse(net.egork.chelper.rust.RustDebugRunner().canRun("Debug", configuration))
         assertFalse(net.egork.chelper.rust.RustDebugRunner().canRun("Run", configuration))

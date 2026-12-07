@@ -25,6 +25,12 @@ object RustTaskSettings {
         var url = ""
         var timeLimit = 2000L
 
+        /** Whether the task is run with `cargo run --release`. */
+        var release = false
+
+        /** Arguments for `cargo run` of this task, after the ones of the project settings. */
+        var cargoArguments = ""
+
         /** The parts the workspace has templates for. */
         var available: List<String> = emptyList()
 
@@ -105,6 +111,15 @@ object RustTaskSettings {
 
     // ---- description ----
 
+    fun isRelease(workspace: RustWorkspace, task: String): Boolean =
+        RustTasks.load(workspace, task)?.text("release") == "true"
+
+    fun setRelease(workspace: RustWorkspace, task: String, release: Boolean) {
+        val description = RustTasks.load(workspace, task) ?: return
+        description.addProperty("release", release)
+        RustTasks.save(workspace, task, description)
+    }
+
     fun read(workspace: RustWorkspace, task: String): Settings {
         val settings = Settings()
         val description = RustTasks.load(workspace, task)
@@ -113,11 +128,19 @@ object RustTaskSettings {
             settings.group = description.text("group")
             settings.url = description.text("url")
             settings.timeLimit = description.text("timeLimit").toDoubleOrNull()?.toLong() ?: 2000L
+            settings.release = description.text("release") == "true"
+            settings.cargoArguments = description.text("cargoArguments")
         }
         settings.available = parts(workspace)
         settings.parts = settings.available.filter { hasPart(workspace, task, it) }.toSet()
         return settings
     }
+
+    /** Whether writing the edited settings would change nothing. */
+    fun same(edited: Settings, stored: Settings): Boolean =
+        edited.name == stored.name && edited.group == stored.group && edited.url == stored.url &&
+            edited.timeLimit == stored.timeLimit && edited.release == stored.release &&
+            edited.cargoArguments == stored.cargoArguments && stored.parts.containsAll(edited.create)
 
     /**
      * Writes the description to task.json and creates the parts asked for.
@@ -131,6 +154,8 @@ object RustTaskSettings {
         description.addProperty("group", settings.group)
         description.addProperty("url", settings.url)
         description.addProperty("timeLimit", settings.timeLimit)
+        description.addProperty("release", settings.release)
+        description.addProperty("cargoArguments", settings.cargoArguments)
         RustTasks.save(workspace, task, description)
         for (part in settings.create) {
             try {

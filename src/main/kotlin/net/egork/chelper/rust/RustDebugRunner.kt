@@ -38,7 +38,7 @@ class RustDebugRunner : ProgramRunner<RunnerSettings> {
             .createConfiguration("${configuration.name} (debug)", type.configurationFactories[0])
         val cargo = settings.configuration as? CommonProgramRunConfigurationParameters
             ?: throw ExecutionException("The Rust plugin's cargo configuration is not what it used to be")
-        cargo.programParameters = configuration.cargoCommand(false, workspace.settings.cargoArguments).drop(1).joinToString(" ")
+        cargo.programParameters = configuration.cargoCommand(workspace, false).drop(1).joinToString(" ")
         cargo.workingDirectory = workspace.rootPath
         cargo.envs = debugEnvironment(configuration, workspace, environment.getUserData(RustTaskConfiguration.STRESS) == true)
         settings.isTemporary = true

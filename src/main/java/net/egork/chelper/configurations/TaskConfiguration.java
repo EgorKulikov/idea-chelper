@@ -282,7 +282,7 @@ public class TaskConfiguration extends ModuleBasedConfiguration<JavaRunConfigura
                     }
                 }
                 // the debug build checks more than the judge does; the release build runs as the judge does
-                boolean release = net.egork.chelper.BuildMode.isRelease(project);
+                boolean release = task.release;
                 if (!release) {
                     parameters.getVMParametersList().add("-ea");
                 }

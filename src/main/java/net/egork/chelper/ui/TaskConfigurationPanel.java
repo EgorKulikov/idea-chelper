@@ -37,6 +37,7 @@ public class TaskConfigurationPanel extends JPanel {
     //advanced
     private DirectorySelector location;
     private JTextField vmArgs;
+    private JCheckBox release;
     private JCheckBox failOnOverflow;
     private JTextField mainClass;
     private SelectOrCreateClass taskClass;
@@ -242,6 +243,8 @@ public class TaskConfigurationPanel extends JPanel {
         rightAdvanced.add(new JLabel("VM arguments:"));
         vmArgs = new JTextField(task.vmArgs);
         rightAdvanced.add(vmArgs);
+        release = new JCheckBox("Release build (no assertions, no overflow detection)", task.release);
+        rightAdvanced.add(release);
         failOnOverflow = new JCheckBox("Fail on integer overflow");
         failOnOverflow.setSelected(task.failOnOverflow);
         rightAdvanced.add(failOnOverflow);
@@ -328,7 +331,7 @@ public class TaskConfigurationPanel extends JPanel {
                 task.tests, location.getText(), vmArgs.getText(), mainClass.getText(),
                 taskClass.getText(), checkerClass.getText(), checkerParameters.getText(), getTestClass(),
                 date.getText(), contestName.getText(), truncate.isSelected(), task.inputClass, task.outputClass,
-                includeLocale.isSelected(), failOnOverflow.isSelected(), template.getText(), isInteractive.isSelected(), interactor.getText()).setUrl(task.url).setGenerator(hasGenerator.isSelected() ? generator.getText() : null);
+                includeLocale.isSelected(), failOnOverflow.isSelected(), template.getText(), isInteractive.isSelected(), interactor.getText()).setUrl(task.url).setGenerator(hasGenerator.isSelected() ? generator.getText() : null).setRelease(release.isSelected());
     }
 
     private String[] getTestClass() {

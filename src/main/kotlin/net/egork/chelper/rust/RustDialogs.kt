@@ -91,14 +91,17 @@ class RustSettingsDialog(project: Project, private val settings: RustSettings) :
 }
 
 /**
- * Edit Task for a Rust task: its description, and the parts it may get. How tests are read and whether the
- * task is interactive is settled when the task is created and lives in its source from then on.
+ * The settings of a Rust task as a form: its description, how it is built and run, and the parts it may
+ * get. How tests are read and whether the task is interactive is settled when the task is created and lives
+ * in its source from then on.
  */
-class RustEditTaskDialog(project: Project, private val settings: RustTaskSettings.Settings) : DialogWrapper(project) {
-    private val name = JBTextField(settings.name, 30)
+class RustTaskForm(private val settings: RustTaskSettings.Settings) {
+    val name = JBTextField(settings.name, 30)
     private val group = JBTextField(settings.group, 30)
     private val url = JBTextField(settings.url, 30)
-    private val timeLimit = JBTextField(settings.timeLimit.toString(), 8)
+    val timeLimit = JBTextField(settings.timeLimit.toString(), 8)
+    private val release = JBCheckBox("Release build (cargo run --release)", settings.release)
+    private val cargo = JBTextField(settings.cargoArguments, 30)
 
     // a part that is there stays, one that is ticked is created
     private val parts = LinkedHashMap<String, JBCheckBox>().also { boxes ->
@@ -109,48 +112,76 @@ class RustEditTaskDialog(project: Project, private val settings: RustTaskSetting
         }
     }
 
-    init {
-        title = "Edit Task"
-        init()
-    }
-
-    override fun getPreferredFocusedComponent(): JComponent = name
-
-    override fun doValidate(): ValidationInfo? = when {
-        name.text.isBlank() -> ValidationInfo("Enter the name of the task", name)
-        timeLimit.text.trim().toLongOrNull()?.let { it > 0 } != true -> ValidationInfo("Time limit in milliseconds", timeLimit)
-        else -> null
-    }
-
-    override fun createCenterPanel(): JComponent {
+    val panel: JComponent = run {
         val form = FormBuilder.createFormBuilder()
             .addLabeledComponent("Name:", name)
             .addLabeledComponent("Contest:", group)
             .addLabeledComponent("Problem page:", url)
             .addLabeledComponent("Time limit, ms:", timeLimit)
+            .addComponent(release)
+            .addLabeledComponent("Arguments for cargo run:", cargo)
         if (parts.isNotEmpty()) {
             form.addComponent(JBLabel("Parts of the task:"))
             for (box in parts.values) {
                 form.addComponent(box)
             }
         }
-        return form.panel
+        form.panel
     }
+
+    fun validate(): ValidationInfo? = when {
+        name.text.isBlank() -> ValidationInfo("Enter the name of the task", name)
+        timeLimit.text.trim().toLongOrNull()?.let { it > 0 } != true -> ValidationInfo("Time limit in milliseconds", timeLimit)
+        else -> null
+    }
+
+    fun isValid(): Boolean = validate() == null
 
     /** Ticks a part to be created, as the user would. */
     fun tick(part: String) {
         parts[part]?.takeIf { it.isEnabled }?.isSelected = true
     }
 
+    /** Sets how the task is built, as the user would. */
+    fun build(release: Boolean, cargoArguments: String) {
+        this.release.isSelected = release
+        cargo.text = cargoArguments
+    }
+
     /** The settings as edited. */
     fun result(): RustTaskSettings.Settings {
-        settings.name = name.text.trim()
-        settings.group = group.text.trim()
-        settings.url = url.text.trim()
-        settings.timeLimit = timeLimit.text.trim().toLongOrNull() ?: settings.timeLimit
-        settings.create = parts.filter { (part, box) -> box.isSelected && part !in settings.parts }.keys
-        return settings
+        val edited = RustTaskSettings.Settings()
+        edited.name = name.text.trim()
+        edited.group = group.text.trim()
+        edited.url = url.text.trim()
+        edited.timeLimit = timeLimit.text.trim().toLongOrNull() ?: settings.timeLimit
+        edited.release = release.isSelected
+        edited.cargoArguments = cargo.text.trim()
+        edited.available = settings.available
+        edited.parts = settings.parts
+        edited.create = parts.filter { (part, box) -> box.isSelected && part !in settings.parts }.keys
+        return edited
     }
+}
+
+/** Edit Task for a Rust task: the [RustTaskForm] in a dialog. */
+class RustEditTaskDialog(project: Project, settings: RustTaskSettings.Settings) : DialogWrapper(project) {
+    val form = RustTaskForm(settings)
+
+    init {
+        title = "Edit Task"
+        init()
+    }
+
+    override fun getPreferredFocusedComponent(): JComponent = form.name
+
+    override fun doValidate(): ValidationInfo? = form.validate()
+
+    override fun createCenterPanel(): JComponent = form.panel
+
+    fun tick(part: String) = form.tick(part)
+
+    fun result(): RustTaskSettings.Settings = form.result()
 }
 
 /** Edit Tests for a Rust task: the list of tests, and the input and expected answer of the selected one. */

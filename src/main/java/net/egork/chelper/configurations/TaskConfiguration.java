@@ -274,6 +274,8 @@ public class TaskConfiguration extends ModuleBasedConfiguration<JavaRunConfigura
                 parameters.setWorkingDirectory(project.getBasePath());
                 parameters.setMainClass("net.egork.chelper.tester.NewTester");
                 parameters.getVMParametersList().add("-Dchelper.colors=true");
+                // an exception thrown often enough still comes with its stack trace
+                parameters.getVMParametersList().add("-XX:-OmitStackTraceInFastThrow");
                 for (String parameter : task.vmArgs.split(" ")) {
                     if (!parameter.isEmpty()) {
                         parameters.getVMParametersList().add(parameter);

@@ -38,7 +38,7 @@ class RustDebugRunner : ProgramRunner<RunnerSettings> {
             .createConfiguration("${configuration.name} (debug)", type.configurationFactories[0])
         val cargo = settings.configuration as? CommonProgramRunConfigurationParameters
             ?: throw ExecutionException("The Rust plugin's cargo configuration is not what it used to be")
-        cargo.programParameters = cargoCommand(configuration.taskName)
+        cargo.programParameters = configuration.cargoCommand(false, workspace.settings.cargoArguments).drop(1).joinToString(" ")
         cargo.workingDirectory = workspace.rootPath
         cargo.envs = debugEnvironment(configuration, workspace, environment.getUserData(RustTaskConfiguration.STRESS) == true)
         settings.isTemporary = true
@@ -60,8 +60,6 @@ class RustDebugRunner : ProgramRunner<RunnerSettings> {
         private const val CARGO = "CargoCommandRunConfiguration"
 
         private fun cargoType(): ConfigurationType? = ConfigurationTypeUtil.findConfigurationType(CARGO)
-
-        fun cargoCommand(task: String): String = "run --package $task --bin $task"
 
         /** What a run tells the tester, less the request to report to the test runner window. */
         fun debugEnvironment(configuration: RustTaskConfiguration, workspace: RustWorkspace, stress: Boolean): Map<String, String> =

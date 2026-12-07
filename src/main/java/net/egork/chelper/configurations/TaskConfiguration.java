@@ -281,7 +281,12 @@ public class TaskConfiguration extends ModuleBasedConfiguration<JavaRunConfigura
                         parameters.getVMParametersList().add(parameter);
                     }
                 }
-                if (task.failOnOverflow && !TaskUtilities.isKotlinTask(project, task)) {
+                // the debug build checks more than the judge does; the release build runs as the judge does
+                boolean release = net.egork.chelper.BuildMode.isRelease(project);
+                if (!release) {
+                    parameters.getVMParametersList().add("-ea");
+                }
+                if (!release && task.failOnOverflow && !TaskUtilities.isKotlinTask(project, task)) {
                     String path = PathManager.getJarPathForClass(com.github.cojac.CojacAgent.class);
                     if (path != null) {
                         parameters.getVMParametersList().add("-javaagent:" + path + "=-Cints -Clongs -Ccasts -Cmath -Xb com.fasterxml.jackson.");

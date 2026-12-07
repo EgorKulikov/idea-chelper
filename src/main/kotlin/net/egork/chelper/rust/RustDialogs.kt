@@ -29,6 +29,7 @@ class RustSettingsDialog(project: Project, private val settings: RustSettings) :
     private val output = JBTextField(settings.outputFile, 30)
     private val unitTests = JBCheckBox("Archive tasks with their tests", settings.enableUnitTests)
     private val tests = JBTextField(settings.testDirectory, 30)
+    private val cargo = JBTextField(settings.cargoArguments, 30)
     private val submitter = JBTextField(settings.submitterCommand, 30)
     private val language = JBTextField(settings.rustSubmitLanguage, 30)
 
@@ -59,6 +60,7 @@ class RustSettingsDialog(project: Project, private val settings: RustSettings) :
         .addLabeledComponent("Submission file:", output)
         .addComponent(unitTests)
         .addLabeledComponent("Test directory:", tests)
+        .addLabeledComponent("Arguments for cargo run:", cargo)
         .addLabeledComponent("Submitter command:", submitter)
         .addLabeledComponent("Submit language:", language)
         .panel
@@ -81,6 +83,7 @@ class RustSettingsDialog(project: Project, private val settings: RustSettings) :
         edited.setProperty("testDirectory", tests.text)
         edited.setProperty("inputExtension", settings.inputExtension)
         edited.setProperty("answerExtension", settings.answerExtension)
+        edited.setProperty("cargoArguments", cargo.text)
         edited.setProperty("submitterCommand", submitter.text)
         edited.setProperty("rustSubmitLanguage", language.text)
         return RustSettings(edited)

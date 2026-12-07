@@ -28,6 +28,9 @@ class RustSettings(properties: Properties = Properties()) {
     var inputExtension = properties.getProperty("inputExtension", ".in").trim()
     var answerExtension = properties.getProperty("answerExtension", ".ans").trim()
 
+    /** Extra arguments for `cargo run`, such as `--features x` or `--profile y`. */
+    var cargoArguments = properties.getProperty("cargoArguments", "").trim()
+
     // submitting through https://github.com/EgorKulikov/submitter
     var submitterCommand = properties.getProperty("submitterCommand", "submitter").trim()
     var rustSubmitLanguage = properties.getProperty("rustSubmitLanguage", "rust").trim()
@@ -43,6 +46,7 @@ class RustSettings(properties: Properties = Properties()) {
         properties.setProperty("testDirectory", testDirectory)
         properties.setProperty("inputExtension", inputExtension)
         properties.setProperty("answerExtension", answerExtension)
+        properties.setProperty("cargoArguments", cargoArguments)
         properties.setProperty("submitterCommand", submitterCommand)
         properties.setProperty("rustSubmitLanguage", rustSubmitLanguage)
         Files.newOutputStream(root.resolve(FILE)).use { properties.store(it, "") }

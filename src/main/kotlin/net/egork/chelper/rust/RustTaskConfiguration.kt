@@ -112,9 +112,13 @@ class RustTaskConfiguration(project: Project, factory: ConfigurationFactory, nam
     fun createState(environment: ExecutionEnvironment, tests: String?): RunProfileState =
         State(environment, tests, false)
 
-    /** The command that runs the task: optimized if the toolbar switch says so. */
-    fun cargoCommand(release: Boolean): List<String> =
-        listOf("cargo", "run") + (if (release) listOf("--release") else emptyList()) + listOf("--package", taskName, "--bin", taskName)
+    /**
+     * The command that runs the task: optimized if the toolbar switch says so, with the arguments for cargo
+     * the project settings give.
+     */
+    fun cargoCommand(release: Boolean, arguments: String = ""): List<String> =
+        listOf("cargo", "run") + (if (release) listOf("--release") else emptyList()) +
+            arguments.split(' ').filter { it.isNotEmpty() } + listOf("--package", taskName, "--bin", taskName)
 
     /**
      * What the tester of the task is told through its environment: to report to the IDE, and then either
@@ -149,7 +153,7 @@ class RustTaskConfiguration(project: Project, factory: ConfigurationFactory, nam
             }
             val variables = testerEnvironment(workspace, tests, stress)
             val handler = ColoredProcessHandler(
-                workspace.commandLine(cargoCommand(RustReleaseAction.isRelease(project)), variables))
+                workspace.commandLine(cargoCommand(net.egork.chelper.BuildMode.isRelease(project), workspace.settings.cargoArguments), variables))
             ProcessTerminatedListener.attach(handler)
             handler.addProcessListener(object : ProcessListener {
                 override fun processTerminated(event: ProcessEvent) {

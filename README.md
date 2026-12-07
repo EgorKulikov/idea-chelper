@@ -100,6 +100,13 @@ The input class needs a constructor taking an `InputStream` and, for the "number
 test type, a `next(): String` method. The output class needs constructors taking an `OutputStream` and a
 `Writer`, and `close()`; if it buffers, give it a `flush()`.
 
+### Debug and release builds
+
+**Build** on the toolbar switches how tasks are run and shows which build is on. The debug build, the
+default, runs with assertions on (`-ea`) and, for a Java task that asks for it, with integer overflow
+detection. The release build runs as the judge does, with neither. Other options for the JVM are the *VM
+arguments* of a task (Edit Task, advanced).
+
 ### Kotlin inlining
 
 The submission file consists of the task file as it is, a generated `main`, and every top-level function,
@@ -229,6 +236,7 @@ Java or Kotlin project has, and **Edit CHelper Project Settings** edits it:
 | `archiveDirectory` | `archive` | where solutions are archived |
 | `outputFile` | `main/src/main.rs` | the single-file submission that building a task writes |
 | `enableUnitTests`, `testDirectory` | `false`, none | archiving a task with its tests, as a test in that directory |
+| `cargoArguments` | none | extra arguments for `cargo run`, such as `--features x` |
 | `submitterCommand`, `rustSubmitLanguage` | `submitter`, `rust` | how solutions are submitted |
 | `inputExtension`, `answerExtension` | `.in`, `.ans` | the files of a test (only in the file) |
 
@@ -255,8 +263,9 @@ from the workspace's templates, and what the plugin expects of a workspace is li
   shows the tests in the test runner window: a node per test with its output and a diff for wrong answers,
   *Rerun Failed Tests*, and *Run* on a single test in the tree or on a `tests/<name>.in` file. The selected
   configuration follows the task whose file is open, and the other way round.
-- **Rust Build** on the toolbar switches runs between the debug build and the release build
-  (`cargo run --release`), and shows which one is on. Debugging always takes the debug build.
+- **Build** on the toolbar switches runs between the debug build and the release build
+  (`cargo run --release`), and shows which one is on. Debugging always takes the debug build. Other
+  arguments for `cargo run` are the `cargoArguments` of the project settings.
 - **Edit Tests** shows the tests of the task (the `tests/<name>.in` and `.ans` files) in a dialog: change,
   add, remove, switch off. A test switched off is listed in `task.json` and skipped by runs from the IDE.
 - **Edit Task** changes the name, contest, problem page and time limit in `task.json`, and creates the parts

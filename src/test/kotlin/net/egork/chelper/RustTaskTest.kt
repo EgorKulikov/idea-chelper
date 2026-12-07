@@ -425,6 +425,24 @@ class RustTaskTest : JavaCodeInsightFixtureTestCase() {
         assertEquals(File(root, "main/src/main.rs").toPath(), defaults.submissionFile)
     }
 
+    fun testDebugHandsTheTaskToTheRustPlugin() {
+        val workspace = RustWorkspace.of(project)!!
+        RustTasks.create(workspace, RustTasks.parse(json("B. Second")))
+        val configuration = net.egork.chelper.rust.RustTaskConfigurationType.instance().configurationFactories[0]
+            .createTemplateConfiguration(project) as RustTaskConfiguration
+        configuration.taskName = "b_second"
+        configuration.tests = "2"
+        assertEquals("run --package b_second --bin b_second", net.egork.chelper.rust.RustDebugRunner.cargoCommand("b_second"))
+        // the tests a run would take, reported as plain text
+        assertEquals(mapOf("CHELPER_TESTS" to "2"),
+            net.egork.chelper.rust.RustDebugRunner.debugEnvironment(configuration, workspace, false))
+        assertEquals(mapOf("CHELPER_STRESS" to "1"),
+            net.egork.chelper.rust.RustDebugRunner.debugEnvironment(configuration, workspace, true))
+        // no Rust plugin here: nothing to debug with, so Debug is not offered
+        assertFalse(net.egork.chelper.rust.RustDebugRunner().canRun("Debug", configuration))
+        assertFalse(net.egork.chelper.rust.RustDebugRunner().canRun("Run", configuration))
+    }
+
     fun testOrdinaryProjectIsNotAWorkspace() {
         File(root, "templates").deleteRecursively()
         File(root, "chelper.properties").delete()

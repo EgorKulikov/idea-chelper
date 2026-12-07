@@ -277,7 +277,10 @@ from the workspace's templates, and what the plugin expects of a workspace is li
 For a workspace inside WSL opened from Windows, cargo and the submitter are run inside that distribution, in
 a login shell, so they have to be on the `PATH` there.
 
-To debug a solution use the IDE's own run configuration for the crate's `main.rs`.
+**Debug** on a task's run configuration hands the task to the Rust plugin, as a cargo configuration of its
+own kind (`cargo run --package <task>`), which builds it and starts it under the debugger. It takes the
+tests a run would take; their results go to the console as plain text. It needs the Rust plugin, so it is
+there in RustRover and in IDEA with that plugin installed.
 
 ### What a workspace provides
 

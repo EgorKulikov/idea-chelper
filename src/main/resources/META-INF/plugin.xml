@@ -22,6 +22,7 @@
 
     <extensions defaultExtensionNs="com.intellij">
         <configurationType implementation="net.egork.chelper.rust.RustTaskConfigurationType"/>
+        <programRunner implementation="net.egork.chelper.rust.RustDebugRunner"/>
         <runConfigurationProducer implementation="net.egork.chelper.rust.RustSingleTestProducer"/>
         <postStartupActivity implementation="net.egork.chelper.CHelperStartup"/>
         <notificationGroup id="chelper" displayType="BALLOON"/>

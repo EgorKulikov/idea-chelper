@@ -65,7 +65,7 @@
         </action>
         <action id="editProjectProperties" class="net.egork.chelper.EditProjectDispatch"
                 icon="/icons/settings.png" text="Edit CHelper Project Settings"/>
-        <action id="chelperBuildMode" class="net.egork.chelper.BuildModeAction" text="Build"
+        <action id="chelperBuildMode" class="net.egork.chelper.BuildModeAction" text="Debug or Release Build"
                 description="Switches between running tasks in the debug build and in the release build"/>
         <action id="chelperListener" class="net.egork.chelper.ToggleListenerAction" text="Tasks from Browser"
                 description="Switches taking tasks sent by the browser on and off"/>

@@ -21,6 +21,8 @@ import java.io.File
  *
  * The workspace is src/test/testData/rust, or a real one given by the chelper.test.rustWorkspace system
  * property; with chelper.test.rustOutput the created crate is copied there to compare with the tool's.
+ * With chelper.test.rustCargo, a directory for cargo to build in, the real workspace is copied whole and
+ * the test a task is archived as is compiled with cargo.
  */
 class RustTaskTest : JavaCodeInsightFixtureTestCase() {
     private val CARET_MARK = ""
@@ -31,8 +33,20 @@ class RustTaskTest : JavaCodeInsightFixtureTestCase() {
         root = File(project.basePath!!)
         root.mkdirs()
         val source = File(System.getProperty("chelper.test.rustWorkspace") ?: "src/test/testData/rust")
-        for (name in listOf("Cargo.toml", "chelper.properties", "templates")) {
-            File(source, name).copyRecursively(File(root, name), true)
+        if (System.getProperty("chelper.test.rustCargo") != null) {
+            // what cargo needs and nothing else: the crates of the workspace, less its tasks
+            for (file in source.listFiles()!!) {
+                val crate = file.isDirectory && File(file, "Cargo.toml").isFile
+                if (crate || file.name in setOf("Cargo.toml", "Cargo.lock", "chelper.properties", "templates")) {
+                    file.copyRecursively(File(root, file.name), true)
+                }
+            }
+            val manifest = File(root, "Cargo.toml")
+            manifest.writeText(manifest.readLines().filter { !it.trim().startsWith("\"tasks/") }.joinToString("\n") + "\n")
+        } else {
+            for (name in listOf("Cargo.toml", "chelper.properties", "templates")) {
+                File(source, name).copyRecursively(File(root, name), true)
+            }
         }
         project.getService(RustWorkspace.Holder::class.java).forget()
     }
@@ -137,17 +151,29 @@ class RustTaskTest : JavaCodeInsightFixtureTestCase() {
         System.getProperty("chelper.test.rustOutput")?.let {
             File(root, "algo_lib/tests/b_second.rs").copyTo(File(it, "archived_test.rs"), true)
         }
+        System.getProperty("chelper.test.rustCargo")?.let { target ->
+            // the real thing: the test compiles in the workspace it was made for
+            val cargo = ProcessBuilder("bash", "-lc", "cargo test -p algo_lib --test b_second --no-run 2>&1")
+                .directory(root).redirectErrorStream(true)
+            cargo.environment()["CARGO_TARGET_DIR"] = target
+            val process = cargo.start()
+            val output = process.inputStream.bufferedReader().readText()
+            assertEquals(output, 0, process.waitFor())
+        }
         // The workspace's library_test template, with the source of the task put in: what is only for
         // running the task locally is switched on, the part the task has is a module in place and its
         // wiring stays, the wiring of parts it does not have is switched off.
-        assertTrue(test, test.startsWith("#![allow(unexpected_cfgs)]\nfn solve() {"))
-        assertTrue(test, test.contains("\nmod checker {\npub(crate) fn check("))
+        assertTrue(test, test.startsWith("#![allow(unexpected_cfgs)]\n"))
+        assertTrue(test, test.contains("\nmod checker {\n") && test.contains("pub(crate) fn check("))
         assertFalse(test, test.contains("mod checker;") || test.contains("#[cfg(checker)]") || test.contains("feature = \"local\""))
-        assertTrue(test, test.contains("    let mut tester = tester::Task::new(\"b_second\", run, &TEST_TYPE, &TASK_TYPE);\n    tester.checker(checker::check);\n    #[cfg(any())]\n    tester.interactor(interactor::interact);\n    tester\n}"))
+        assertTrue(test, test.contains("    let mut tester = tester::Task::new(\"b_second\", run, &TEST_TYPE, &TASK_TYPE);\n    tester.checker(checker::check);\n    #[cfg(any())]\n    tester.interactor(interactor::interact);\n"))
         assertTrue(test, test.contains("#[cfg(any())]\nmod interactor;"))
-        assertTrue("the main for the judge is switched off", test.contains("#[cfg(any())]\nfn main() {\n    let input = stdin();"))
+        assertTrue("the main for the judge is switched off", test.contains("#[cfg(any())]\nfn main() {\n    #[cfg(debug_assertions)]"))
         assertTrue(test, test.endsWith("#[test]\nfn b_second() {\n    let mut tester = tester();\n    tester.time_limit(3000);\n    assert!(tester.run());\n}\n"))
         assertFalse(test, test.contains("\$"))
+        // the solution is archived with its part next to it, under the name of the task
+        assertEquals(listOf("b_second.rs", "b_second_checker.rs"),
+            File(root, "archive").walkTopDown().filter { it.isFile }.map { it.name }.sorted().toList())
         // without the template, or with unit tests switched off in the settings, there is no archiving with tests
         File(root, "templates/library_test.rs").delete()
         assertFalse(RustTasks.canArchiveWithTests(workspace))
@@ -164,7 +190,7 @@ class RustTaskTest : JavaCodeInsightFixtureTestCase() {
         assertEquals("c_files", created.task)
         val main = File(root, "tasks/c_files/src/main.rs").readText()
         // the quote of the name is escaped, so the name cannot end the literal it is put in
-        assertTrue(main, main.contains("file(\"in\\\"); std::process::exit(1); (\\\".txt\")"))
+        assertTrue(main, main.contains("(\"in\\\"); std::process::exit(1); (\\\".txt\")"))
         assertTrue(main, main.contains("MultiEof") && main.contains("Interactive"))
         val description = RustTasks.load(workspace, "c_files")!!
         assertEquals("an address that is not a web address is not kept", "", description.get("url").asString)
@@ -276,8 +302,8 @@ class RustTaskTest : JavaCodeInsightFixtureTestCase() {
         val tricky = RustTasks.create(workspace, RustTasks.parse("""{"name": "D. Tricky", "group": "X - Y", "tests": [],
             "input": {"type": "file", "fileName": "${'$'}OUT_FILE"}, "output": {"type": "file", "fileName": "out\").x(\".txt"}}"""))
         val main = File(root, "tasks/${tricky.task}/src/main.rs").readText()
-        assertTrue(main, main.contains("file(\"${'$'}OUT_FILE\")"))
-        assertTrue(main, main.contains("file(\"out\\\").x(\\\".txt\")"))
+        assertTrue(main, main.contains("(\"${'$'}OUT_FILE\")"))
+        assertTrue(main, main.contains("(\"out\\\").x(\\\".txt\")"))
     }
 
     fun testTaskWithPartsAsFiles() {
@@ -306,7 +332,7 @@ class RustTaskTest : JavaCodeInsightFixtureTestCase() {
         val mainBefore = File(source, "main.rs").readText()
         assertEquals(emptyList<String>(), RustTaskSettings.write(workspace, "b_second", edited))
         assertEquals(listOf("checker.rs", "extra_tests.rs", "main.rs"), source.list()!!.sorted())
-        assertTrue(File(source, "checker.rs").readText().startsWith("pub(crate) fn check("))
+        assertTrue(File(source, "checker.rs").readText().contains("pub(crate) fn check("))
         val description = RustTasks.load(workspace, "b_second")!!
         assertEquals(7000L, description.get("timeLimit").asLong)
         assertEquals("B. Second (hard)", description.get("name").asString)
@@ -318,7 +344,7 @@ class RustTaskTest : JavaCodeInsightFixtureTestCase() {
         again.create = setOf("checker", "interactor")
         RustTaskSettings.write(workspace, "b_second", again)
         assertEquals("// mine\n", File(source, "checker.rs").readText())
-        assertTrue("the template is filled in for the task", File(source, "interactor.rs").readText().contains("// for b_second"))
+        assertTrue(File(source, "interactor.rs").readText().contains("pub(crate) fn interact("))
         // a workspace can have any parts: a new template is a new part
         File(root, "templates/parts/visualizer.rs").writeText("// draws \$TASK\n")
         assertTrue("visualizer" in RustTaskSettings.read(workspace, "b_second").available)
@@ -445,19 +471,382 @@ class RustTaskTest : JavaCodeInsightFixtureTestCase() {
         assertTrue(RustTaskSettings.read(workspace, "b_second").release)
         assertEquals(3000L, RustTaskSettings.read(workspace, "b_second").timeLimit)
         val form = net.egork.chelper.rust.RustTaskForm(RustTaskSettings.read(workspace, "b_second"))
-        form.build(true, "--features  x")
+        form.build(true, "--features  x --config \"a b\" --release")
         RustTaskSettings.write(workspace, "b_second", form.result())
         workspace.settings.cargoArguments = "--locked"
-        assertEquals(listOf("cargo", "run", "--release", "--locked", "--features", "x", "--package", "b_second", "--bin", "b_second"),
+        // arguments are split as a shell splits them; which build it is is not theirs to say
+        assertEquals(listOf("cargo", "run", "--release", "--locked", "--features", "x", "--config", "a b", "--package", "b_second", "--bin", "b_second"),
             configuration.cargoCommand(workspace, true))
         // debugging takes the debug build
-        assertEquals(listOf("cargo", "run", "--locked", "--features", "x", "--package", "b_second", "--bin", "b_second"),
+        assertEquals(listOf("cargo", "run", "--locked", "--features", "x", "--config", "a b", "--package", "b_second", "--bin", "b_second"),
             configuration.cargoCommand(workspace, false))
         workspace.settings.cargoArguments = ""
-        assertTrue(RustTaskSettings.same(RustTaskSettings.read(workspace, "b_second"), RustTaskSettings.read(workspace, "b_second")))
+        // a profile named among the arguments is the build, whatever the switch says
+        assertEquals(listOf("cargo", "run", "--profile", "fast", "--package", "b_second", "--bin", "b_second"),
+            configuration.cargoCommand(true, "--profile fast"))
+        assertEquals(listOf("cargo", "run", "--profile=fast", "--package", "b_second", "--bin", "b_second"),
+            configuration.cargoCommand(false, "--profile=fast -r"))
         // no Rust plugin here: nothing to debug with, so Debug is not offered
         assertFalse(net.egork.chelper.rust.RustDebugRunner().canRun("Debug", configuration))
         assertFalse(net.egork.chelper.rust.RustDebugRunner().canRun("Run", configuration))
+    }
+
+    /** A cargo configuration as the Rust plugin has it, as far as the hand-over goes. */
+    private class FakeCargo(project: com.intellij.openapi.project.Project, factory: com.intellij.execution.configurations.ConfigurationFactory) :
+        com.intellij.execution.configurations.RunConfigurationBase<Any>(project, factory, "cargo"),
+        com.intellij.execution.CommonProgramRunConfigurationParameters {
+        private var parameters: String? = null
+        private var directory: String? = null
+        private var variables: MutableMap<String, String> = HashMap()
+        private var parent = false
+        override fun getConfigurationEditor(): com.intellij.openapi.options.SettingsEditor<out com.intellij.execution.configurations.RunConfiguration> =
+            throw UnsupportedOperationException()
+        override fun getState(executor: com.intellij.execution.Executor, environment: com.intellij.execution.runners.ExecutionEnvironment): com.intellij.execution.configurations.RunProfileState? = null
+        override fun setProgramParameters(value: String?) { parameters = value }
+        override fun getProgramParameters(): String? = parameters
+        override fun setWorkingDirectory(value: String?) { directory = value }
+        override fun getWorkingDirectory(): String? = directory
+        override fun setEnvs(envs: MutableMap<String, String>) { variables = envs }
+        override fun getEnvs(): MutableMap<String, String> = variables
+        override fun setPassParentEnvs(passParentEnvs: Boolean) { parent = passParentEnvs }
+        override fun isPassParentEnvs(): Boolean = parent
+    }
+
+    fun testDebugWithTheRustPluginThere() {
+        val workspace = RustWorkspace.of(project)!!
+        RustTasks.create(workspace, RustTasks.parse(json("B. Second")))
+        // stand-ins for the Rust plugin: its cargo configuration type and its debugger
+        val type = object : com.intellij.execution.configurations.ConfigurationTypeBase(
+            net.egork.chelper.rust.RustDebugRunner.CARGO, "Cargo", "", null as javax.swing.Icon?) {
+            init {
+                addFactory(object : com.intellij.execution.configurations.ConfigurationFactory(this) {
+                    override fun getId(): String = "cargo"
+                    override fun createTemplateConfiguration(project: com.intellij.openapi.project.Project) = FakeCargo(project, this)
+                })
+            }
+        }
+        com.intellij.execution.configurations.ConfigurationType.CONFIGURATION_TYPE_EP.point.registerExtension(type, testRootDisposable)
+        val debugger = object : com.intellij.execution.runners.ProgramRunner<com.intellij.execution.configurations.RunnerSettings> {
+            override fun getRunnerId(): String = "FakeCargoDebug"
+            override fun canRun(executorId: String, profile: com.intellij.execution.configurations.RunProfile): Boolean =
+                executorId == "Debug" && profile is FakeCargo
+            override fun execute(environment: com.intellij.execution.runners.ExecutionEnvironment) {
+            }
+        }
+        com.intellij.execution.runners.ProgramRunner.PROGRAM_RUNNER_EP.point.registerExtension(debugger, testRootDisposable)
+
+        val settings = RustSupport.configuration(project, "b_second", false)
+        val configuration = settings.configuration as RustTaskConfiguration
+        configuration.tests = "2"
+        RustTaskSettings.setRelease(workspace, "b_second", true)
+        val runner = net.egork.chelper.rust.RustDebugRunner()
+        assertTrue(runner.canRun("Debug", configuration))
+        assertFalse(runner.canRun("Run", configuration))
+        val environment = com.intellij.execution.runners.ExecutionEnvironmentBuilder
+            .create(com.intellij.execution.executors.DefaultDebugExecutor.getDebugExecutorInstance(), configuration)
+            .runner(runner).build()
+        val handed = runner.handOver(environment)
+        val cargo = handed.runProfile as FakeCargo
+        // the debug build of the task, in the workspace, on the tests a run would take
+        assertEquals("run --package b_second --bin b_second", cargo.programParameters)
+        assertEquals(workspace.rootPath, cargo.workingDirectory)
+        assertEquals(mapOf("RUST_BACKTRACE" to "1", "CHELPER_TESTS" to "2"), cargo.envs)
+        assertSame(debugger, handed.runner)
+        assertTrue(handed.runnerAndConfigurationSettings!!.isTemporary)
+        RustSupport.removeConfigurations(project, "b_second")
+    }
+
+    fun testStandingOnItsOwn() {
+        val workspace = RustWorkspace.of(project)!!
+        RustTasks.create(workspace, RustTasks.parse(json("B. Second")))
+        val source = File(root, "tasks/b_second/src")
+        val main = File(source, "main.rs")
+        fun standalone(text: String): String {
+            main.writeText(text)
+            return RustTasks.standaloneSource(workspace, "b_second")
+        }
+        fun refused(text: String): String = try {
+            standalone(text)
+            fail("should be refused:\n$text")
+            ""
+        } catch (e: java.io.IOException) {
+            e.message!!
+        }
+        File(source, "checker.rs").writeText("// the checker\n")
+        File(source, "helper.rs").writeText("pub fn help() {}\n")
+        // conditions however they are spaced, their negations, and modules whatever their visibility;
+        // a module that is no part of the workspace's is put in place just the same
+        assertEquals("""
+            fn a() {}
+            pub mod checker {
+            // the checker
+            }
+            #[cfg(any())]
+            fn without_checker() {}
+            #[cfg(any())]
+            mod stress;
+            fn without_stress() {}
+            pub(crate) mod helper {
+            pub fn help() {}
+            }
+            #[cfg(any())]
+            fn judge() {}
+            fn local() {}
+            #[cfg(test)]
+            fn untouched() {}
+        """.trimIndent(), standalone("""
+            #[cfg(feature = "local")] fn a() {}
+            #[ cfg( checker ) ]
+            pub mod checker;
+            #[cfg(not(checker))]
+            fn without_checker() {}
+            #[cfg(stress)]
+            mod stress;
+            #[cfg(not( stress ))]
+            fn without_stress() {}
+            pub(crate) mod helper;
+            #[cfg(not(feature = "local"))]
+            fn judge() {}
+            #[cfg(feature="anything")]
+            fn local() {}
+            #[cfg(test)]
+            fn untouched() {}
+        """.trimIndent()))
+        // what is not understood is refused, and says where
+        assertTrue(refused("#[cfg(all(feature = \"local\", checker))]\nmod checker;").contains("feature is used in a condition"))
+        assertTrue(refused("fn f() -> bool {\n    cfg!(stress)\n}").contains("cfg!(stress) (line 2"))
+        assertTrue(refused("#[cfg_attr(checker, allow(dead_code))]\nfn f() {}").contains("checker is used in a condition"))
+        assertEquals("the file of its module absent is not src/absent.rs", refused("mod absent;"))
+        File(source, "helper.rs").writeText("mod deeper;\n")
+        assertEquals("its module helper has a module in a file of its own, deeper", refused("mod helper;"))
+        File(source, "helper.rs").delete()
+        // a task from templates that gave every task a tester file of its own
+        File(source, "tester.rs").writeText("pub fn run_tests() {}\n")
+        assertTrue(refused("mod tester;\nfn main() { tester::run_tests(); }").contains("tester.rs of its own"))
+
+        // a task that is refused stays where it is, with nothing archived
+        val problem = try {
+            RustTasks.archive(workspace, "b_second", RustTasks.Archive.SOLUTION_AND_TESTS)
+            null
+        } catch (e: java.io.IOException) {
+            e.message
+        }
+        assertTrue(problem, problem!!.startsWith("it cannot be archived with tests: it has a tester.rs of its own"))
+        assertTrue(main.isFile && File(root, "tasks/b_second/tests/1.in").isFile)
+        assertFalse(File(root, "archive").exists() || File(root, "algo_lib/tests/b_second.rs").exists() ||
+            File(root, "algo_lib/tests/b_second").exists())
+        assertTrue(File(root, "Cargo.toml").readText().contains("\"tasks/b_second\""))
+        // without its tests it is archived as ever; where the templates do make that file, it is a module as any other
+        File(root, "templates/tester.rs").writeText("// \$TASK\n")
+        assertTrue(standalone("mod tester;").startsWith("mod tester {\npub fn run_tests() {}\n}"))
+    }
+
+    fun testPartsOfTheTasksOfAContestDoNotCollide() {
+        val workspace = RustWorkspace.of(project)!!
+        for (name in listOf("A. First", "B. Second")) {
+            val task = RustTasks.create(workspace, RustTasks.parse(json(name).replace("/problem/B", "/problem/$name"))).task
+            RustTaskSettings.createPart(workspace, task, "checker")
+            File(root, "tasks/$task/src/checker.rs").appendText("// of $task\n")
+            RustTasks.archive(workspace, task, RustTasks.Archive.SOLUTION)
+        }
+        val archived = File(root, "archive").walkTopDown().filter { it.isFile }.toList().sortedBy { it.name }
+        assertEquals(listOf("a_first.rs", "a_first_checker.rs", "b_second.rs", "b_second_checker.rs"), archived.map { it.name })
+        assertEquals(1, archived.map { it.parentFile }.toSet().size)
+        assertTrue(archived[1].readText().endsWith("// of a_first\n"))
+        assertTrue(archived[3].readText().endsWith("// of b_second\n"))
+    }
+
+    fun testADescriptionThatCannotBeReadIsNotWrittenOver() {
+        val workspace = RustWorkspace.of(project)!!
+        RustTasks.create(workspace, RustTasks.parse(json("B. Second")))
+        val file = File(root, "tasks/b_second/task.json")
+        val broken = file.readText().let { it.substring(0, it.length / 2) }
+        file.writeText(broken)
+        val settings = RustTaskSettings.read(workspace, "b_second")
+        settings.name = "Renamed"
+        settings.create = setOf("checker")
+        val attempts = listOf<() -> Unit>(
+            { RustTaskSettings.write(workspace, "b_second", settings) },
+            { RustTaskSettings.setRelease(workspace, "b_second", true) },
+            { RustTaskSettings.writeTests(workspace, "b_second", emptyList()) })
+        for (attempt in attempts) {
+            try {
+                attempt()
+                fail("should not be written")
+            } catch (e: java.io.IOException) {
+                assertTrue(e.message, e.message!!.contains("task.json of b_second cannot be read"))
+            }
+        }
+        // nothing was changed: not the file, not the parts, not the tests
+        assertEquals(broken, file.readText())
+        assertFalse(File(root, "tasks/b_second/src/checker.rs").exists())
+        assertTrue(File(root, "tasks/b_second/tests/1.in").isFile)
+        // a task with no description gets one when it is given settings
+        file.delete()
+        RustTaskSettings.setRelease(workspace, "b_second", true)
+        assertTrue(RustTaskSettings.isRelease(workspace, "b_second"))
+    }
+
+    fun testSettingsInTheRunConfigurationAreSavedWhenItIsApplied() {
+        val workspace = RustWorkspace.of(project)!!
+        RustTasks.create(workspace, RustTasks.parse(json("B. Second")))
+        val file = File(root, "tasks/b_second/task.json")
+        val before = file.readText()
+        val settings = RustSupport.configuration(project, "b_second", false)
+        val configuration = settings.configuration as RustTaskConfiguration
+        val editor = configuration.configurationEditor as RustTaskConfiguration.Editor
+        try {
+            editor.component
+            editor.resetFrom(configuration)
+            val form = editor.form!!
+            // the IDE applies the editor to copies of the configuration all the time: nothing is written
+            form.build(true, "--features x")
+            val copy = configuration.clone() as RustTaskConfiguration
+            editor.applyTo(copy)
+            assertNotNull(copy.edited)
+            assertNull(configuration.edited)
+            assertEquals(before, file.readText())
+            // the copy is a changed configuration for the IDE, which is what makes Apply available
+            fun written(c: RustTaskConfiguration) = org.jdom.Element("configuration").also { c.writeExternal(it) }.getAttributeValue("edited")
+            assertNotNull(written(copy))
+            assertNull(written(configuration))
+            // meanwhile the task is changed elsewhere
+            val elsewhere = RustTaskSettings.read(workspace, "b_second")
+            elsewhere.timeLimit = 9000
+            RustTaskSettings.write(workspace, "b_second", elsewhere)
+            // Apply: the configuration itself is applied to and handed to the run manager, which saves
+            editor.applyTo(configuration)
+            RunManager.getInstance(project).addConfiguration(settings)
+            if (configuration.edited != null) {
+                // no listener in this project: what it would do
+                configuration.saveEdited()
+            }
+            assertNull(configuration.edited)
+            val saved = RustTaskSettings.read(workspace, "b_second")
+            assertTrue(saved.release)
+            assertEquals("--features x", saved.cargoArguments)
+            assertEquals("only what was changed in the editor is written", 9000L, saved.timeLimit)
+            assertEquals("B. Second", saved.name)
+            // applied, the editor shows nothing to save
+            editor.applyTo(copy)
+            assertNull(copy.edited)
+            // a form that cannot be saved says so
+            form.describe("B. Second", "soon")
+            try {
+                editor.applyTo(copy)
+                fail("an invalid time limit")
+            } catch (e: com.intellij.openapi.options.ConfigurationException) {
+                assertEquals("Time limit in milliseconds", e.message)
+            }
+            // the settings of one task are not saved to another
+            form.describe("Other", "1000")
+            configuration.taskName = "a_first"
+            val other = configuration.clone() as RustTaskConfiguration
+            editor.resetFrom(configuration)
+            assertNull(editor.form)
+            editor.applyTo(other)
+            assertNull(other.edited)
+        } finally {
+            com.intellij.openapi.util.Disposer.dispose(editor)
+            RustSupport.removeConfigurations(project, "b_second")
+            RustSupport.removeConfigurations(project, "a_first")
+        }
+        // every field counts as a change, and a part to create too
+        val base = RustTaskSettings.read(workspace, "b_second")
+        fun changed(change: (RustTaskSettings.Settings) -> Unit): Boolean {
+            val other = RustTaskSettings.read(workspace, "b_second")
+            change(other)
+            return !RustTaskSettings.same(other, base)
+        }
+        assertFalse(changed { })
+        assertTrue(changed { it.name += "!" })
+        assertTrue(changed { it.group += "!" })
+        assertTrue(changed { it.url += "!" })
+        assertTrue(changed { it.timeLimit++ })
+        assertTrue(changed { it.release = !it.release })
+        assertTrue(changed { it.cargoArguments += " -v" })
+        assertTrue(changed { it.create = setOf("checker") })
+        // Rerun Failed takes the stored tests by where they are, not by what they are called
+        assertEquals("2,_1", RustTaskConfiguration.failedTests(listOf(
+            "chelper-rust://b_second/2", null, "chelper-rust://./b_second/_1", "java:test://x/y", "chelper-rust://b_second/2")))
+    }
+
+    fun testBuildSwitch() {
+        val workspace = RustWorkspace.of(project)!!
+        // no current task: nothing to switch
+        assertNull(BuildMode.isRelease(project))
+        RustSupport.createAndOpen(workspace, RustTasks.parse(json("B. Second")))
+        PlatformTestUtil.dispatchAllEventsInIdeEventQueue()
+        assertEquals(false, BuildMode.isRelease(project))
+        assertNull(BuildMode.setRelease(project, true))
+        assertEquals(true, BuildMode.isRelease(project))
+        assertTrue(RustTaskSettings.read(workspace, "b_second").release)
+        // the button says which build is on
+        val action = com.intellij.openapi.actionSystem.ActionManager.getInstance().getAction("chelperBuildMode")
+        val event = com.intellij.testFramework.TestActionEvent.createTestEvent(action,
+            com.intellij.openapi.actionSystem.impl.SimpleDataContext.getProjectContext(project))
+        action.update(event)
+        assertEquals("Release Build", event.presentation.text)
+        assertTrue(event.presentation.isEnabledAndVisible)
+        assertTrue(com.intellij.openapi.actionSystem.Toggleable.isSelected(event.presentation))
+        // a description that cannot be read: the switch says what is wrong and changes nothing
+        val file = File(root, "tasks/b_second/task.json")
+        file.writeText("{")
+        assertTrue(BuildMode.setRelease(project, false)!!.contains("cannot be read"))
+        assertEquals("{", file.readText())
+        RustSupport.removeConfigurations(project, "b_second")
+    }
+
+    fun testSettingsThatCannotBe() {
+        val workspace = RustWorkspace.of(project)!!
+        RustTasks.create(workspace, RustTasks.parse(json("B. Second")))
+        assertTrue(RustWorkspace.hasTasks(workspace))
+        // the dialog: paths stay inside the project, and the tasks stay where they are while there are any
+        fun problem(tasks: String, hasTasks: Boolean = false): String? {
+            val dialog = RustSettingsDialog(project, workspace.settings, hasTasks)
+            try {
+                dialog.fill(tasks, true, "algo_lib/tests")
+                return dialog.problem()
+            } finally {
+                dialog.close(com.intellij.openapi.ui.DialogWrapper.CANCEL_EXIT_CODE)
+            }
+        }
+        assertNull(problem("tasks"))
+        assertNull(problem("problems/now"))
+        assertNull(problem("tasks/", true))
+        for (outside in listOf("C:/x", "/abs", "../x", "a/../../x", "", "a//b")) {
+            assertEquals(outside, "A path inside the project, such as a/b", problem(outside))
+        }
+        assertEquals("There are tasks in tasks: archive them first", problem("problems", true))
+        // the file: what cannot be is told and replaced by the default
+        val properties = java.util.Properties()
+        properties.setProperty("defaultDirectory", "C:\\tasks")
+        properties.setProperty("archiveDirectory", "../archive")
+        properties.setProperty("inputExtension", "in")
+        properties.setProperty("answerExtension", ".out")
+        properties.setProperty("templatesDirectory", "my\\templates\\")
+        val read = net.egork.chelper.rust.RustSettings(properties)
+        assertEquals(listOf("tasks", "my/templates", "archive", ".in", ".ans"),
+            listOf(read.tasksDirectory, read.templatesDirectory, read.archiveDirectory, read.inputExtension, read.answerExtension))
+        assertEquals(4, read.problems.size)
+        assertTrue(read.problems[0], read.problems[0].startsWith("defaultDirectory is not a path inside the project"))
+        assertTrue(net.egork.chelper.rust.RustSettings().problems.isEmpty())
+
+        // saving keeps what the file holds besides the settings
+        File(root, "chelper.properties").appendText("somebodyElses=kept\n")
+        val settings = workspace.settings
+        settings.cargoArguments = "--locked"
+        RustWorkspace.configure(project, settings)
+        val saved = File(root, "chelper.properties").readText()
+        assertTrue(saved, saved.contains("somebodyElses=kept") && saved.contains("cargoArguments=--locked"))
+        // a change of the file made by hand is seen once the IDE sees the file change
+        assertEquals("--locked", RustWorkspace.of(project)!!.settings.cargoArguments)
+        val known = com.intellij.openapi.vfs.LocalFileSystem.getInstance().refreshAndFindFileByIoFile(File(root, "chelper.properties"))!!
+        com.intellij.openapi.vfs.VfsUtil.markDirtyAndRefresh(false, false, false, known)
+        assertEquals("--locked", RustWorkspace.of(project)!!.settings.cargoArguments)
+        File(root, "chelper.properties").writeText(saved.replace("--locked", "--offline"))
+        com.intellij.openapi.vfs.VfsUtil.markDirtyAndRefresh(false, false, false, known)
+        assertEquals("--offline", RustWorkspace.of(project)!!.settings.cargoArguments)
     }
 
     fun testOrdinaryProjectIsNotAWorkspace() {

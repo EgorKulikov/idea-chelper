@@ -131,6 +131,15 @@ object RustSupport {
             })
             connection.subscribe(RunManagerListener.TOPIC, object : RunManagerListener {
                 override fun runConfigurationSelected(settings: RunnerAndConfigurationSettings?) = openTask(settings)
+
+                // a configuration that was applied: what its editor changed about the task is saved
+                override fun runConfigurationChanged(settings: RunnerAndConfigurationSettings) = saveTask(settings)
+
+                override fun runConfigurationAdded(settings: RunnerAndConfigurationSettings) = saveTask(settings)
+
+                private fun saveTask(settings: RunnerAndConfigurationSettings) {
+                    (settings.configuration as? RustTaskConfiguration)?.saveEdited()
+                }
             })
         }
 

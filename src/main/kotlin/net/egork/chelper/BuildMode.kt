@@ -4,6 +4,9 @@ import com.intellij.icons.AllIcons
 import com.intellij.openapi.actionSystem.ActionUpdateThread
 import com.intellij.openapi.actionSystem.AnActionEvent
 import com.intellij.openapi.actionSystem.ToggleAction
+import com.intellij.openapi.actionSystem.Toggleable
+import com.intellij.notification.NotificationType
+import net.egork.chelper.util.Messenger
 import com.intellij.openapi.actionSystem.ex.ActionUtil
 import com.intellij.openapi.project.DumbAware
 import com.intellij.openapi.project.Project
@@ -30,17 +33,29 @@ object BuildMode {
         if (!Jvm.available) {
             return null
         }
-        return Class.forName(JVM).getMethod("isRelease", Project::class.java).invoke(null, project) as Boolean?
+        return try {
+            Class.forName(JVM).getMethod("isRelease", Project::class.java).invoke(null, project) as Boolean?
+        } catch (e: Exception) {
+            null
+        }
     }
 
-    fun setRelease(project: Project, release: Boolean) {
-        val workspace = RustWorkspace.of(project)
-        if (workspace != null) {
-            val task = RustActions.currentTask(workspace) ?: return
-            RustTaskSettings.setRelease(workspace, task, release)
-        } else if (Jvm.available) {
-            Class.forName(JVM).getMethod("setRelease", Project::class.java, Boolean::class.javaPrimitiveType)
-                .invoke(null, project, release)
+    /** @return what went wrong, if the build could not be switched */
+    fun setRelease(project: Project, release: Boolean): String? {
+        return try {
+            val workspace = RustWorkspace.of(project)
+            if (workspace != null) {
+                val task = RustActions.currentTask(workspace) ?: return null
+                RustTaskSettings.setRelease(workspace, task, release)
+            } else if (Jvm.available) {
+                Class.forName(JVM).getMethod("setRelease", Project::class.java, Boolean::class.javaPrimitiveType)
+                    .invoke(null, project, release)
+            }
+            null
+        } catch (e: java.lang.reflect.InvocationTargetException) {
+            e.targetException.message ?: e.targetException.toString()
+        } catch (e: Exception) {
+            e.message ?: e.toString()
         }
     }
 
@@ -52,14 +67,16 @@ class BuildModeAction : ToggleAction(), DumbAware {
     override fun isSelected(e: AnActionEvent): Boolean = e.project?.let { BuildMode.isRelease(it) } ?: false
 
     override fun setSelected(e: AnActionEvent, state: Boolean) {
-        BuildMode.setRelease(e.project ?: return, state)
+        val problem = BuildMode.setRelease(e.project ?: return, state) ?: return
+        Messenger.publishMessage("Could not switch the build: ${Messenger.escape(problem)}", NotificationType.ERROR)
     }
 
     override fun update(e: AnActionEvent) {
-        super.update(e)
+        // the build is asked for once: for a Rust task it is read from its task.json
         val project = e.project?.takeIf { !it.isDisposed }
         val release = project?.let { BuildMode.isRelease(it) }
         val presentation = e.presentation
+        Toggleable.setSelected(presentation, release == true)
         // there for a project that has tasks, usable when one of them is the current one
         presentation.isVisible = project != null && (release != null || RustWorkspace.of(project) != null)
         presentation.isEnabled = release != null
@@ -67,11 +84,11 @@ class BuildModeAction : ToggleAction(), DumbAware {
         presentation.putClientProperty(ActionUtil.SHOW_TEXT_IN_TOOLBAR, true)
         if (release == true) {
             presentation.icon = RELEASE
-            presentation.text = "Release"
+            presentation.text = "Release Build"
             presentation.description = "The task is run as the judge runs it: optimized, without extra checks. Click for the debug build."
         } else {
             presentation.icon = DEBUG
-            presentation.text = "Debug"
+            presentation.text = "Debug Build"
             presentation.description = "The task is run with the checks that help find a bug. Click for the release build."
         }
     }
@@ -79,7 +96,8 @@ class BuildModeAction : ToggleAction(), DumbAware {
     override fun getActionUpdateThread(): ActionUpdateThread = ActionUpdateThread.BGT
 
     companion object {
-        private val RELEASE: Icon = AllIcons.Actions.Compile
-        private val DEBUG: Icon = AllIcons.Actions.StartDebugger
+        // neither is the icon of starting the debugger: the switch is about how the task is built
+        private val RELEASE: Icon = AllIcons.Actions.Lightning
+        private val DEBUG: Icon = AllIcons.Actions.Compile
     }
 }

@@ -1,7 +1,11 @@
+use algo_lib::io::input::Input;
+use algo_lib::io::output::Output;
+use algo_lib::misc::test_type::TaskType;
 $SOLVE
 
 #[cfg(feature = "local")]
-// The optional parts of the task, each a file in src/ that is used if it is there.
+// The optional parts of the task, each a file in src/ made from templates/parts and used if it is there:
+// checker.rs, interactor.rs, stress.rs (the stress set) and extra_tests.rs (generated tests run every time).
 #[cfg(checker)]
 mod checker;
 #[cfg(feature = "local")]
@@ -14,6 +18,7 @@ mod stress;
 #[cfg(extra_tests)]
 mod extra_tests;
 
+/// The tester of the task, with the parts the task has.
 #[cfg(feature = "local")]
 fn tester() -> tester::Task {
     #[allow(unused_mut)]
@@ -22,6 +27,10 @@ fn tester() -> tester::Task {
     tester.checker(checker::check);
     #[cfg(interactor)]
     tester.interactor(interactor::interact);
+    #[cfg(stress)]
+    tester.stress(stress::StressTest);
+    #[cfg(extra_tests)]
+    tester.extra_tests("Extra tests", extra_tests::ExtraTests);
     tester
 }
 
@@ -32,6 +41,8 @@ fn main() {
 
 #[cfg(not(feature = "local"))]
 fn main() {
+    #[cfg(debug_assertions)]
+    eprintln!("Library code is available at https://github.com/EgorKulikov/rust_algo");
 $INPUT
 $OUTPUT
     run(input, output);

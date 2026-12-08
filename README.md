@@ -104,10 +104,11 @@ test type, a `next(): String` method. The output class needs constructors taking
 
 A task is run in the debug build or in the release build. The debug build, the default, runs with
 assertions on (`-ea`) and, for a Java task that asks for it, with integer overflow detection. The release
-build runs as the judge does, with neither. It is a setting of the task: the **Debug / Release** button on
-the toolbar switches it for the current task and shows which build is on, and it is among the task's
-settings (Edit Task and the run configuration, advanced). Other options for the JVM are the *VM arguments*
-there.
+build runs as the judge does, with neither. It is a setting of the task: the **Debug Build / Release Build**
+button on the toolbar switches it for the current task and shows which build is on, and it is among the
+task's settings (Edit Task and the run configuration, advanced). Other options for the JVM are the
+*VM arguments* there; they come after what the plugin adds, so `-da` there switches assertions off in the
+debug build too.
 
 ### Kotlin inlining
 
@@ -238,16 +239,24 @@ Java or Kotlin project has, and **Edit CHelper Project Settings** edits it:
 | `archiveDirectory` | `archive` | where solutions are archived |
 | `outputFile` | `main/src/main.rs` | the single-file submission that building a task writes |
 | `enableUnitTests`, `testDirectory` | `false`, none | archiving a task with its tests, as a test in that directory |
-| `cargoArguments` | none | extra arguments for `cargo run`, such as `--features x` |
+| `cargoArguments` | none | extra arguments for `cargo run`, such as `--features x`; quotes keep an argument with spaces together |
 | `submitterCommand`, `rustSubmitLanguage` | `submitter`, `rust` | how solutions are submitted |
 | `inputExtension`, `answerExtension` | `.in`, `.ans` | the files of a test (only in the file) |
+
+Paths are relative to the project and stay inside it. A value that cannot be used is reported and replaced
+by its default. Keys the plugin does not know are kept when it saves the file, and a change made to the file
+by hand is picked up when the IDE sees it. The tasks directory cannot be changed in the dialog while it has
+tasks: they are crates the workspace manifest names by their path. The tester of the workspace has to find
+the tasks and their tests too, so it should read `defaultDirectory` and the two extensions from this file.
 
 The defaults are the layout of a
 [rust-competitive-helper](https://github.com/rust-competitive-helper/rust-competitive-helper) workspace, and
 a cargo workspace that has `templates/main.rs` and no `chelper.properties` is taken for a Rust project with
-them. The plugin then does what the `rust-competitive-helper` command line tool does, with the same files,
-so both can be used on the same workspace. Inlining stays where it is: the `build.rs` of a task crate writes
-the submission whenever the task is built.
+them. The plugin creates and archives tasks the way the `rust-competitive-helper` command line tool does,
+with the same files, so both can create tasks in the same workspace. Whether the tool can also archive a
+task "with tests" depends on the templates: it expects every task to have a `tester.rs`, which templates
+that use parts (below) do not make. Inlining stays where it is: the `build.rs` of a task crate writes the
+submission whenever the task is built.
 
 The plugin knows nothing about the library or the tester of a workspace. Everything a task is made of comes
 from the workspace's templates, and what the plugin expects of a workspace is listed under
@@ -265,11 +274,15 @@ from the workspace's templates, and what the plugin expects of a workspace is li
   shows the tests in the test runner window: a node per test with its output and a diff for wrong answers,
   *Rerun Failed Tests*, and *Run* on a single test in the tree or on a `tests/<name>.in` file. The selected
   configuration follows the task whose file is open, and the other way round.
-- **Debug / Release** on the toolbar switches the current task between the debug build and the release
-  build (`cargo run --release`), and shows which one is on. Debugging always takes the debug build.
+- **Debug Build / Release Build** on the toolbar switches the current task between the debug build and the
+  release build (`cargo run --release`), and shows which one is on. Debugging always takes the debug build.
+  The switch is what says which build it is: `--release` among the arguments for cargo is dropped, while a
+  `--profile` there is used as it is, whatever the switch says.
 - **Task settings.** Edit Task and the task's run configuration show the same settings: name, contest,
-  problem page, time limit, the release build, arguments for `cargo run` of this task (added after the
-  `cargoArguments` of the project settings), and the parts to create. They are kept in `task.json`.
+  problem page, time limit, the release build, and arguments for `cargo run` of this task (added after the
+  `cargoArguments` of the project settings). They are kept in `task.json`. The run configuration saves
+  them when it is applied, and only the ones changed in it. Edit Task also creates parts; the run
+  configuration only shows which ones the task has.
 - **Edit Tests** shows the tests of the task (the `tests/<name>.in` and `.ans` files) in a dialog: change,
   add, remove, switch off. A test switched off is listed in `task.json` and skipped by runs from the IDE.
 - **Parts.** A part is an optional source file of a task: a checker, an interactor, a stress set, whatever
@@ -278,14 +291,16 @@ from the workspace's templates, and what the plugin expects of a workspace is li
 - **Stress Test** runs the task in stress mode. The first press creates the part called `stress` and opens
   it to be written; after that the button runs it, and a generated test that fails is kept with the tests of
   the task as `_1`, `_2`, .... A normal run does not stress.
-- **Copy Source** builds the task and copies `main/src/main.rs`.
+- **Copy Source** builds the task and copies the submission file (`main/src/main.rs`).
 - **Submit Solution** builds the task and runs `submitter <url> rust <file>` on a copy of
-  `main/src/main.rs`, showing the submission in the *Submissions* tool window (see
+  the submission file, showing the submission in the *Submissions* tool window (see
   [Submitting](#submitting)); for sites the submitter does not know, the source is copied to the clipboard
   instead.
 - **Archive Task** archives a contest, see [Archiving](#archiving): a solution goes to
-  `archive/<year>/<month>/<date> - <contest>/`. "Archive with tests", offered when the workspace is set up
-  for it, also turns the task with its tests into a test. **Delete Task** removes the current task.
+  `archive/<year>/<month>/<date> - <contest>/<task>.rs`, and the other source files of the task, its parts,
+  next to it as `<task>_<file>.rs`. "Archive with tests", offered when the workspace is set up for it, also
+  turns the task with its tests into a test; a task that cannot become one (see below) is left where it is,
+  with a message saying why. **Delete Task** removes the current task.
 
 For a workspace inside WSL opened from Windows, cargo and the submitter are run inside that distribution, in
 a login shell, so they have to be on the `PATH` there.
@@ -304,19 +319,40 @@ there in RustRover and in IDEA with that plugin installed.
   business. One way is for the `build.rs` template to set `--cfg <part>` for each part file a task has and
   for the `main.rs` template to use the parts under `#[cfg(<part>)]`.
 - **A tester that talks to the IDE.** The task, when run, is told through its environment:
-  - `CHELPER_TEAMCITY`: report tests as TeamCity service messages; a test kept in files has the location
-    `chelper-rust://<task>/<test name>`.
-  - `CHELPER_TESTS`: comma separated names of the tests to run, and nothing else.
-  - `CHELPER_SKIP_TESTS`: names of tests that are switched off.
+  - `CHELPER_TEAMCITY`: report tests as TeamCity service messages. A test kept in files is started with
+    `locationHint='chelper-rust://<task>/<test name>'`: that is what opens its file, and what
+    *Rerun Failed Tests* takes the name of the test from, so the node itself can be called anything.
+  - `CHELPER_TESTS`: comma separated names of the tests to run, and nothing else; a test named here is run
+    even if it is switched off. A test name is the name of its input file without the extension, so it has
+    no comma in it.
+  - `CHELPER_SKIP_TESTS`: comma separated names of tests that are switched off. The plugin sets it only
+    when it does not set `CHELPER_TESTS`.
   - `CHELPER_STRESS`: generate tests from the stress part until one fails, and keep that one as
-    `tests/_<n>.in` (and `.ans`).
+    `tests/_<n>.in` (and `.ans`), `n` being the first number not taken. The plugin sets neither of the two
+    above then.
+  - `RUST_BACKTRACE=1` is set as well, so that a panic comes with its stack trace.
+
+  The plugin shows a diff for a failed test that is reported as a `comparisonFailure` with `expected` and
+  `actual`. When the run ends it re-reads the directory of the task, so whatever the tester wrote there,
+  such as the output of a test as `tests/<name>.out`, shows up; Edit Tests removes `<name>.out` together
+  with a test it removes. Debugging runs the same program with the same variables except
+  `CHELPER_TEAMCITY`.
 - **For "Archive with tests"**: unit tests switched on in the project settings, with their directory, and a
-  template `templates/library_test.rs`. The test is written to `<directory>/<task>.rs` and the tests of the task move
-  to `<directory>/<task>/`. In the template `$TASK` is the task, `$TIME_LIMIT` its time limit and `$MAIN`
-  the source of the task made to stand on its own: `main.rs` with the parts the task has put in place as
-  modules (`mod <part>;` becomes `mod <part> { ... }`), with `#[cfg(feature = "...")]` attributes removed,
-  so that what is for running locally is switched on, and with `#[cfg(<part>)]` removed for the parts the
-  task has and switched off for the others.
+  template `templates/library_test.rs`. The test is written to `<directory>/<task>.rs` and the tests of the
+  task move to `<directory>/<task>/`. In the template `$TASK` is the task, `$TIME_LIMIT` its time limit and
+  `$MAIN` the source of the task made to stand on its own outside its crate:
+  - a module `main.rs` keeps in another file of `src/` is put in place (`mod x;`, `pub mod x;` become
+    `mod x { ... }`), a part or not;
+  - `#[cfg(feature = "...")]` is removed, whatever the feature, so that what is for running locally is
+    switched on, and `#[cfg(not(feature = "..."))]` becomes `#[cfg(any())]`, which switches off what is for
+    the judge;
+  - `#[cfg(<part>)]` is removed for a part the task has and becomes `#[cfg(any())]` for one it does not
+    have; `#[cfg(not(<part>))]` the other way round.
+
+  Only these plain attributes are understood. A task is refused, and stays where it is, if a feature or a
+  part is used in a condition written another way (`all(...)`, `any(...)`, `cfg_attr`, `cfg!`), if a module
+  it names is in a file that is not `src/<module>.rs` or has modules in files of its own, or if it has a
+  `src/tester.rs` while the templates have no `tester.rs`: such a task was made from older templates.
 
 ## Tests
 
@@ -335,7 +371,8 @@ there in RustRover and in IDEA with that plugin installed.
 - `runtime/TesterTest` runs the tester itself: `run`, interactors, stress testing, selected tests, what it
   reports to the IDE.
 - `RustTaskTest` creates and archives Rust tasks in a small workspace under `src/test/testData/rust`; pass
-  `-PchelperTestRustWorkspace=/path/to/workspace` to take the templates from a real one.
+  `-PchelperTestRustWorkspace=/path/to/workspace` to take the templates from a real one, and with it
+  `-PchelperTestRustCargo=/path/to/build/in` to have cargo compile the test a task is archived as.
 - `TaskLayoutTest` and `SubmissionsTest` cover the files of a task and the submissions window.
 
 ## Layout

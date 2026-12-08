@@ -84,6 +84,57 @@ class RustTaskConfiguration(project: Project, factory: ConfigurationFactory, nam
     /** Comma separated names of the stored tests to run; null runs everything. */
     var tests: String? = null
 
+    /**
+     * Settings of the task changed in the editor of this configuration and not saved to the task yet. The
+     * editor leaves them here; they are saved by [saveEdited] once the configuration itself is applied,
+     * which the copies the IDE makes of it while it is being edited never are.
+     */
+    @Volatile
+    internal var edited: Edited? = null
+
+    internal class Edited(val from: RustTaskSettings.Settings, val to: RustTaskSettings.Settings, val saved: () -> Unit) {
+        /** Changes what was changed in the editor, and leaves the rest as it is now. */
+        fun applyTo(settings: RustTaskSettings.Settings) {
+            if (to.name != from.name) settings.name = to.name
+            if (to.group != from.group) settings.group = to.group
+            if (to.url != from.url) settings.url = to.url
+            if (to.timeLimit != from.timeLimit) settings.timeLimit = to.timeLimit
+            if (to.release != from.release) settings.release = to.release
+            if (to.cargoArguments != from.cargoArguments) settings.cargoArguments = to.cargoArguments
+        }
+
+        override fun toString(): String =
+            listOf(to.name, to.group, to.url, to.timeLimit, to.release, to.cargoArguments).joinToString("|")
+    }
+
+    /**
+     * Saves the settings of the task that were changed in the editor to its task.json. Called when the
+     * configuration is applied; the files are written in the background.
+     */
+    fun saveEdited() {
+        val change = edited ?: return
+        edited = null
+        change.saved()
+        val workspace = RustWorkspace.of(project) ?: return
+        val task = taskName
+        val save = Runnable {
+            try {
+                if (!workspace.hasTask(task)) {
+                    throw java.io.IOException("there is no such task")
+                }
+                val settings = RustTaskSettings.read(workspace, task)
+                change.applyTo(settings)
+                RustTaskSettings.write(workspace, task, settings)
+                workspace.virtualFile(workspace.taskDirectory(task))?.let { VfsUtil.markDirtyAndRefresh(true, true, true, it) }
+            } catch (e: Exception) {
+                net.egork.chelper.util.Messenger.publishMessage("Could not save the settings of $task: " +
+                    net.egork.chelper.util.Messenger.escape(e.message), com.intellij.notification.NotificationType.ERROR)
+            }
+        }
+        val application = com.intellij.openapi.application.ApplicationManager.getApplication()
+        if (application.isUnitTestMode) save.run() else application.executeOnPooledThread(save)
+    }
+
     override fun getConfigurationEditor(): SettingsEditor<out RunConfiguration> = Editor()
 
     override fun getState(executor: Executor, environment: ExecutionEnvironment): RunProfileState =
@@ -91,7 +142,7 @@ class RustTaskConfiguration(project: Project, factory: ConfigurationFactory, nam
 
     override fun checkConfiguration() {
         val workspace = RustWorkspace.of(project)
-            ?: throw RuntimeConfigurationError("The project is not a rust-competitive-helper workspace")
+            ?: throw RuntimeConfigurationError("The project is not a Rust project")
         if (!workspace.hasTask(taskName)) {
             throw RuntimeConfigurationError("No task $taskName")
         }
@@ -107,6 +158,8 @@ class RustTaskConfiguration(project: Project, factory: ConfigurationFactory, nam
         super.writeExternal(element)
         element.setAttribute("task", taskName)
         tests?.let { element.setAttribute("tests", it) }
+        // settings of the task not saved yet make the configuration a changed one for the IDE
+        edited?.let { element.setAttribute("edited", it.toString()) }
     }
 
     fun createState(environment: ExecutionEnvironment, tests: String?): RunProfileState =
@@ -114,11 +167,16 @@ class RustTaskConfiguration(project: Project, factory: ConfigurationFactory, nam
 
     /**
      * The command that runs the task: optimized if the task says so, with the arguments for cargo of the
-     * project settings and then of the task.
+     * project settings and then of the task. The arguments are split the way a shell splits them, quotes
+     * keep one with spaces together. Which build it is is the switch's to say: `--release` among the
+     * arguments is dropped, and a `--profile` there is the build whatever the switch says.
      */
-    fun cargoCommand(release: Boolean, arguments: String = ""): List<String> =
-        listOf("cargo", "run") + (if (release) listOf("--release") else emptyList()) +
-            arguments.split(' ').filter { it.isNotEmpty() } + listOf("--package", taskName, "--bin", taskName)
+    fun cargoCommand(release: Boolean, arguments: String = ""): List<String> {
+        val extra = com.intellij.util.execution.ParametersListUtil.parse(arguments).filter { it != "--release" && it != "-r" }
+        val profile = extra.any { it == "--profile" || it.startsWith("--profile=") }
+        return listOf("cargo", "run") + (if (release && !profile) listOf("--release") else emptyList()) + extra +
+            listOf("--package", taskName, "--bin", taskName)
+    }
 
     /** The command for the task as its settings are now; debugging takes the debug build whatever they say. */
     fun cargoCommand(workspace: RustWorkspace, mayBeRelease: Boolean): List<String> {
@@ -153,7 +211,7 @@ class RustTaskConfiguration(project: Project, factory: ConfigurationFactory, nam
                               private val stress: Boolean) : CommandLineState(environment) {
         override fun startProcess(): ProcessHandler {
             val workspace = RustWorkspace.of(project)
-                ?: throw ExecutionException("The project is not a rust-competitive-helper workspace")
+                ?: throw ExecutionException("The project is not a Rust project")
             if (!workspace.hasTask(taskName)) {
                 throw ExecutionException("No task $taskName")
             }
@@ -223,30 +281,37 @@ class RustTaskConfiguration(project: Project, factory: ConfigurationFactory, nam
             return action
         }
 
-        /** Stored tests are reported as "Test <name>". */
-        private fun names(tests: List<AbstractTestProxy>): String =
-            tests.filter { it.isLeaf && it.name.startsWith("Test ") && it.locationUrl != null }
-                .joinToString(",") { it.name.removePrefix("Test ") }
+        private fun names(tests: List<AbstractTestProxy>): String = failedTests(tests.filter { it.isLeaf }.map { it.locationUrl })
     }
 
     /**
-     * The task and all its settings, the same ones Edit Task shows. As with a Java or Kotlin task, the
-     * settings belong to the task and are saved to it as they are applied.
+     * The task and its settings, the same ones Edit Task shows. As with a Java or Kotlin task, the
+     * settings belong to the task: they are saved to it when the configuration is applied. Nothing is
+     * written while the dialog is open, so Cancel leaves the task as it was. Parts are only shown here.
      */
-    private inner class Editor : SettingsEditor<RustTaskConfiguration>() {
+    internal inner class Editor : SettingsEditor<RustTaskConfiguration>() {
         private val task = JBTextField()
         private val tests = JBTextField()
         private val holder = javax.swing.JPanel(java.awt.BorderLayout())
-        private var form: RustTaskForm? = null
+        internal var form: RustTaskForm? = null
         private var shown: String? = null
+
+        /** The settings the form started from, or was last saved with. */
+        private var settings: RustTaskSettings.Settings? = null
 
         private fun show(name: String) {
             val workspace = RustWorkspace.of(project)
             holder.removeAll()
             form = null
+            settings = null
             shown = name
             if (workspace != null && workspace.hasTask(name)) {
-                form = RustTaskForm(RustTaskSettings.read(workspace, name)).also { holder.add(it.panel, java.awt.BorderLayout.CENTER) }
+                val read = RustTaskSettings.read(workspace, name)
+                settings = read
+                form = RustTaskForm(read, false).also {
+                    holder.add(it.panel, java.awt.BorderLayout.CENTER)
+                    it.onChange { fireEditorStateChanged() }
+                }
             }
             holder.revalidate()
             holder.repaint()
@@ -261,16 +326,17 @@ class RustTaskConfiguration(project: Project, factory: ConfigurationFactory, nam
         override fun applyEditorTo(configuration: RustTaskConfiguration) {
             configuration.taskName = task.text.trim()
             configuration.tests = tests.text.trim().ifEmpty { null }
-            val workspace = RustWorkspace.of(project) ?: return
-            val name = configuration.taskName
+            configuration.edited = null
             val form = form ?: return
-            if (name != shown || !workspace.hasTask(name) || !form.isValid()) {
+            val from = settings ?: return
+            if (configuration.taskName != shown) {
+                // the settings shown are of another task
                 return
             }
-            val edited = form.result()
-            if (!RustTaskSettings.same(edited, RustTaskSettings.read(workspace, name))) {
-                RustTaskSettings.write(workspace, name, edited)
-                workspace.virtualFile(workspace.taskDirectory(name))?.let { VfsUtil.markDirtyAndRefresh(true, true, true, it) }
+            form.validate()?.let { throw com.intellij.openapi.options.ConfigurationException(it.message) }
+            val to = form.result()
+            if (!RustTaskSettings.same(to, from)) {
+                configuration.edited = Edited(from, to) { settings = to }
             }
         }
 
@@ -283,6 +349,14 @@ class RustTaskConfiguration(project: Project, factory: ConfigurationFactory, nam
 
     companion object {
         const val PROTOCOL = "chelper-rust"
+
+        /**
+         * The names of the stored tests among the failed ones, comma separated: a stored test is the one
+         * reported with the location `chelper-rust://<task>/<test>`, whatever it is called in the tree.
+         */
+        fun failedTests(locations: List<String?>): String =
+            locations.mapNotNull { it?.takeIf { url -> url.startsWith("$PROTOCOL://") }?.substringAfterLast('/') }
+                .filter { it.isNotEmpty() }.distinct().joinToString(",")
 
         /** Set on the execution environment of a run started by Stress Test. */
         val STRESS: com.intellij.openapi.util.Key<Boolean> = com.intellij.openapi.util.Key.create("chelper.rust.stress")

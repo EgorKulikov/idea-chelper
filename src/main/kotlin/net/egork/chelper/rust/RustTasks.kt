@@ -258,6 +258,7 @@ object RustTasks {
         main = Regex("\\$(IN_FILE|OUT_FILE|PATTERN)").replace(main) { values[it.value] ?: it.value }
         Files.writeString(workspace.mainFile(name), main)
         save(workspace, name, task)
+        // a workspace whose templates have a tester file for every task, as the command line tool's do
         var tester = template("tester.rs")
         if (tester != null) {
             tester = tester.replace("\$TIME_LIMIT", task.get("timeLimit").asLong.toString())
@@ -300,36 +301,88 @@ object RustTasks {
     /** Whether the workspace is set up for tasks to be archived as tests. */
     fun canArchiveWithTests(workspace: RustWorkspace): Boolean = libraryTestTemplate(workspace) != null
 
+    private fun attribute(condition: String): String = "#\\s*\\[\\s*cfg\\s*\\(\\s*$condition\\s*\\)\\s*\\]"
+
+    private const val FEATURE = "feature\\s*=\\s*\"[^\"]*\""
+    private val MODULE = Regex("(?m)^([ \\t]*)((?:pub(?:\\s*\\([^)]*\\))?\\s+)?mod\\s+)([A-Za-z_][A-Za-z0-9_]*)\\s*;")
+
     /**
      * A task as one source file that stands on its own outside its crate, for the library_test template:
-     * its main.rs with the parts it has put in place as modules, and with the conditions that only its
-     * own build knows settled. Those are `#[cfg(feature = "...")]`, which marks what is for running the
-     * task locally and holds there, and `#[cfg(<part>)]`, which holds if the task has that part.
+     * its main.rs with the modules it keeps in other files of its src directory put in place, and with
+     * the conditions that only its own build knows settled. Those are `#[cfg(feature = "...")]`, which
+     * marks what is for running the task locally and holds there, `#[cfg(<part>)]`, which holds if the
+     * task has that part, and `#[cfg(not(...))]` of either.
+     *
+     * Only those plain attributes are understood. A source that would not stand on its own is refused:
+     * one that uses a feature or a part in another way (`all(...)`, `cfg_attr`, `cfg!`), one with a
+     * module whose file is not found, and one with a tester.rs the workspace has no template for.
+     *
+     * @throws IOException saying why the task cannot be made into one file
      */
+    @Throws(IOException::class)
     fun standaloneSource(workspace: RustWorkspace, name: String): String {
+        val sources = workspace.taskDirectory(name).resolve("src")
+        if (Files.isRegularFile(sources.resolve("tester.rs")) && !Files.isRegularFile(workspace.templates.resolve("tester.rs"))) {
+            throw IOException("it has a tester.rs of its own, which the templates of the project no longer make; " +
+                "move what it sets up to parts of the task")
+        }
+        val parts = RustTaskSettings.parts(workspace)
         var source = lines(workspace.mainFile(name)).joinToString("\n")
-        fun settle(condition: String, holds: Boolean) {
-            val attribute = Regex.escape("#[cfg($condition)]")
-            source = if (holds) {
-                // the attribute goes: alone on its line with the line, otherwise just itself
-                source.replace(Regex("(?m)^[ \\t]*$attribute[ \\t]*\\r?\\n"), "").replace(Regex("$attribute[ \\t]*"), "")
+        // the modules main.rs keeps in files of their own
+        val problems = ArrayList<String>()
+        source = MODULE.replace(source) { match ->
+            val module = match.groupValues[3]
+            val file = sources.resolve("$module.rs")
+            if (!Files.isRegularFile(file)) {
+                // a part the task does not have is still named, under a condition that is settled below
+                if (module !in parts) {
+                    problems.add("the file of its module $module is not src/$module.rs")
+                }
+                match.value
             } else {
-                source.replace(Regex(attribute), "#[cfg(any())]")
+                val text = lines(file).joinToString("\n")
+                MODULE.find(text)?.let {
+                    problems.add("its module $module has a module in a file of its own, ${it.groupValues[3]}")
+                }
+                match.groupValues[1] + match.groupValues[2] + module + " {\n" + text + "\n}"
             }
         }
-        for (feature in Regex("#\\[cfg\\(not\\((feature\\s*=\\s*\"[^\"]*\")\\)\\)\\]").findAll(source).map { it.groupValues[1] }.toSet()) {
-            settle("not($feature)", false)
+        if (problems.isNotEmpty()) {
+            throw IOException(problems[0])
         }
-        for (feature in Regex("#\\[cfg\\((feature\\s*=\\s*\"[^\"]*\")\\)\\]").findAll(source).map { it.groupValues[1] }.toSet()) {
-            settle(feature, true)
+        fun settle(condition: String, holds: Boolean) {
+            for ((written, value) in listOf(condition to holds, "not\\s*\\(\\s*$condition\\s*\\)" to !holds)) {
+                source = if (value) {
+                    // the attribute goes: alone on its line with the line, otherwise just itself
+                    source.replace(Regex("(?m)^[ \\t]*${attribute(written)}[ \\t]*\\r?\\n"), "")
+                        .replace(Regex("${attribute(written)}[ \\t]*"), "")
+                } else {
+                    source.replace(Regex(attribute(written)), "#[cfg(any())]")
+                }
+            }
         }
-        for (part in RustTaskSettings.parts(workspace)) {
-            val file = RustTaskSettings.partFile(workspace, name, part)
-            val has = Files.isRegularFile(file)
-            settle(part, has)
-            if (has) {
-                val module = "mod $part {\n" + lines(file).joinToString("\n") + "\n}"
-                source = source.replace(Regex("(?m)^([ \\t]*)mod ${Regex.escape(part)};")) { module }
+        settle(FEATURE, true)
+        for (part in parts) {
+            settle(Regex.escape(part), Files.isRegularFile(RustTaskSettings.partFile(workspace, name, part)))
+        }
+        // what is left of them is written in a way that is not understood
+        val word = Regex("\\b(${(listOf("feature") + parts).joinToString("|") { Regex.escape(it) }})\\b")
+        for (use in Regex("\\bcfg(?:_attr)?\\s*!?\\s*\\(").findAll(source)) {
+            var depth = 1
+            var end = use.range.last + 1
+            while (end < source.length && depth > 0) {
+                when (source[end]) {
+                    '(' -> depth++
+                    ')' -> depth--
+                }
+                end++
+            }
+            val condition = source.substring(use.range.first, end)
+            val found = word.find(condition.substring(use.value.length))
+            if (found != null) {
+                val line = source.substring(0, use.range.first).count { it == '\n' } + 1
+                throw IOException("${found.value} is used in a condition that is not a plain #[cfg(...)] attribute: " +
+                    condition.replace(Regex("\\s+"), " ").take(80) + " (line $line of the task as one file)")
             }
         }
         return source
@@ -388,24 +441,34 @@ object RustTasks {
             val folder = String.format("%d.%02d.%02d - %s", date.year, date.monthValue, date.dayOfMonth, contest)
             val path = workspace.archive.resolve(date.year.toString())
                 .resolve(String.format("%02d", date.monthValue)).resolve(folder.trimEnd(' ', '.'))
+            // the test is made first: a task that cannot become one is left as it is
+            val test = if (mode != Archive.SOLUTION_AND_TESTS) null else {
+                val template = libraryTestTemplate(workspace)
+                    ?: throw IOException("The project does not say how a task becomes a test: it needs " +
+                        "the library_test.rs template, and unit tests switched on in the project settings")
+                val timeLimit = task?.string("timeLimit")?.toDoubleOrNull()?.toLong() ?: 2000L
+                try {
+                    libraryTest(workspace, name, template, timeLimit)
+                } catch (e: IOException) {
+                    throw IOException("it cannot be archived with tests: ${e.message}. Archive it without them", e)
+                }
+            }
             Files.createDirectories(path)
             writeLines(path.resolve("$name.rs"), main)
+            // the other files of the task, a part or a module, go next to it under its name: the folder
+            // is the one of the whole contest
             Files.newDirectoryStream(directory.resolve("src")).use { files ->
                 for (file in files) {
                     val fileName = file.fileName.toString()
-                    if (fileName.endsWith("rs") && fileName != "main.rs" && fileName != "tester.rs") {
-                        writeLines(path.resolve("$fileName.rs"), lines(file))
+                    if (Files.isRegularFile(file) && fileName.endsWith(".rs") && fileName != "main.rs" && fileName != "tester.rs") {
+                        writeLines(path.resolve("${name}_$fileName"), lines(file))
                     }
                 }
             }
-            if (mode == Archive.SOLUTION_AND_TESTS) {
-                val template = libraryTestTemplate(workspace)
-                    ?: throw IOException("The workspace does not say how a task becomes a test: it needs " +
-                        "the library_test.rs template, and unit tests switched on in the project settings")
-                val timeLimit = task?.string("timeLimit")?.toDoubleOrNull()?.toLong() ?: 2000L
+            if (test != null) {
                 val tests = workspace.libraryTests!!
                 Files.createDirectories(tests)
-                Files.writeString(tests.resolve("$name.rs"), libraryTest(workspace, name, template, timeLimit))
+                Files.writeString(tests.resolve("$name.rs"), test)
                 Files.move(directory.resolve("tests"), tests.resolve(name))
             }
         }

@@ -204,6 +204,49 @@ class PluginTest : LightJavaCodeInsightFixtureTestCase() {
         assertTrue(parser.parse("{\"name\": \"x\"}").isEmpty())
     }
 
+    fun testDebugAndReleaseBuilds() {
+        val debug = sampleTask("TaskA", "main.TaskA")
+        assertFalse("a task is run in the debug build to begin with", debug.release)
+        val release = debug.setRelease(true)
+        // the build is kept in the task file, and by whatever else changes the task
+        val restored = TaskUtilities.mapper.readValue(TaskUtilities.mapper.writeValueAsString(release), Task::class.java)
+        assertTrue(restored.release)
+        assertTrue(restored.setTests(restored.tests).setUrl("x").setGenerator(null).release)
+        val old = TaskUtilities.mapper.readValue(
+            TaskUtilities.mapper.writeValueAsString(release).replace(Regex(",?\\s*\"release\"\\s*:\\s*true"), ""), Task::class.java)
+        assertFalse("files written by older versions have no build", old.release)
+
+        // the debug build checks what the judge does not; the arguments of the task come last and can undo it
+        val common = listOf("-Dchelper.colors=true", "-XX:-OmitStackTraceInFastThrow")
+        fun arguments(task: Task, agent: String?) = net.egork.chelper.configurations.TaskConfiguration.vmArguments(task, agent)
+        fun with(vmArgs: String, failOnOverflow: Boolean) = Task(debug.name, debug.testType, debug.input, debug.output, debug.tests,
+            debug.location, vmArgs, debug.mainClass, debug.taskClass, debug.checkerClass, debug.checkerParameters, debug.testClasses,
+            debug.date, debug.contestName, debug.truncate, debug.inputClass, debug.outputClass, debug.includeLocale, failOnOverflow)
+        assertEquals(common + "-ea", arguments(debug, "agent.jar"))
+        assertEquals(common + listOf("-ea", "-javaagent:agent.jar=-Cints -Clongs -Ccasts -Cmath -Xb com.fasterxml.jackson."),
+            arguments(with("", true), "agent.jar"))
+        assertEquals("a Kotlin task has no overflow detection", common + "-ea", arguments(with("", true), null))
+        assertEquals(common, arguments(with("", true).setRelease(true), "agent.jar"))
+        assertEquals(common + listOf("-ea", "-Xmx64M", "-da"), arguments(with("-Xmx64M  -da", false), "agent.jar"))
+
+        // the toolbar switch is about the selected task
+        assertNull(BuildMode.isRelease(project))
+        val factory = ConfigurationTypeUtil.findConfigurationType(TaskConfigurationType::class.java).configurationFactories.single()
+        val manager = com.intellij.execution.RunManager.getInstance(project)
+        val settings = manager.createConfiguration(
+            net.egork.chelper.configurations.TaskConfiguration("TaskA", project, debug, factory), factory)
+        manager.addConfiguration(settings)
+        manager.selectedConfiguration = settings
+        try {
+            assertEquals(false, BuildMode.isRelease(project))
+            assertNull(BuildMode.setRelease(project, true))
+            assertEquals(true, BuildMode.isRelease(project))
+            assertTrue((settings.configuration as net.egork.chelper.configurations.TaskConfiguration).configuration.release)
+        } finally {
+            manager.removeConfiguration(settings)
+        }
+    }
+
     fun testRunIsShownAsTests() {
         val file = myFixture.addFileToProject("main/TaskA.java", "package main;\npublic class TaskA {}\n")
         val factory = ConfigurationTypeUtil.findConfigurationType(TaskConfigurationType::class.java).configurationFactories.single()

@@ -9,6 +9,9 @@ import java.util.Properties
  * project has, with `language=rust`. Directories and files are relative to the project.
  */
 class RustSettings(properties: Properties = Properties()) {
+    /** What the file says that cannot be: for each, the default is used and the user is told. */
+    val problems = ArrayList<String>()
+
     /** Where the crates of the tasks are. */
     var tasksDirectory = directory(properties, "defaultDirectory", "tasks")
 
@@ -25,8 +28,8 @@ class RustSettings(properties: Properties = Properties()) {
     var enableUnitTests = properties.getProperty("enableUnitTests", "false").trim().toBoolean()
     var testDirectory = directory(properties, "testDirectory", "")
 
-    var inputExtension = properties.getProperty("inputExtension", ".in").trim()
-    var answerExtension = properties.getProperty("answerExtension", ".ans").trim()
+    var inputExtension = extension(properties, "inputExtension", ".in")
+    var answerExtension = extension(properties, "answerExtension", ".ans")
 
     /** Extra arguments for `cargo run`, such as `--features x` or `--profile y`. */
     var cargoArguments = properties.getProperty("cargoArguments", "").trim()
@@ -35,8 +38,42 @@ class RustSettings(properties: Properties = Properties()) {
     var submitterCommand = properties.getProperty("submitterCommand", "submitter").trim()
     var rustSubmitLanguage = properties.getProperty("rustSubmitLanguage", "rust").trim()
 
+    init {
+        if (inputExtension == answerExtension) {
+            problems.add("inputExtension and answerExtension are the same")
+            inputExtension = ".in"
+            answerExtension = ".ans"
+        }
+    }
+
+    private fun directory(properties: Properties, key: String, default: String): String {
+        val value = normalized(properties.getProperty(key, default))
+        if (value.isNotEmpty() && !isInside(value)) {
+            problems.add("$key is not a path inside the project: $value")
+            return default
+        }
+        return value.ifEmpty { default }
+    }
+
+    private fun extension(properties: Properties, key: String, default: String): String {
+        val value = properties.getProperty(key, default).trim()
+        if (!value.matches(EXTENSION) || value == ".out") {
+            problems.add("$key is not a file extension such as $default: $value")
+            return default
+        }
+        return value
+    }
+
+    /**
+     * Writes the settings to the project's chelper.properties. What else the file holds, a key of another
+     * tool or of a later version, stays.
+     */
     fun save(root: Path) {
-        val properties = Properties()
+        val properties = try {
+            properties(root) ?: Properties()
+        } catch (e: Exception) {
+            Properties()
+        }
         properties.setProperty("language", LANGUAGE)
         properties.setProperty("defaultDirectory", tasksDirectory)
         properties.setProperty("templatesDirectory", templatesDirectory)
@@ -55,6 +92,7 @@ class RustSettings(properties: Properties = Properties()) {
     companion object {
         const val FILE = "chelper.properties"
         const val LANGUAGE = "rust"
+        private val EXTENSION = Regex("\\.[A-Za-z0-9_.-]+")
 
         /** The properties of the project, or null if it has no chelper.properties. */
         fun properties(root: Path): Properties? {
@@ -70,10 +108,14 @@ class RustSettings(properties: Properties = Properties()) {
         fun isRust(properties: Properties): Boolean =
             properties.getProperty("language", "").trim().lowercase() == LANGUAGE
 
-        /** A path inside the project: no leading or trailing slash, and no way out. */
-        private fun directory(properties: Properties, key: String, default: String): String {
-            val value = properties.getProperty(key, default).trim().replace('\\', '/').trim('/')
-            return if (value.split('/').any { it == ".." }) default else value
+        /** A path as the settings keep it: forward slashes, none at the end. */
+        fun normalized(path: String): String = path.trim().replace('\\', '/').trimEnd('/')
+
+        /** Whether the path stays inside the project: relative, with no drive and no way up. */
+        fun isInside(path: String): Boolean {
+            val value = normalized(path)
+            return value.isNotEmpty() && !value.startsWith("/") && !value.contains(':') &&
+                value.split('/').none { it == ".." || it == "." || it.isEmpty() }
         }
     }
 }

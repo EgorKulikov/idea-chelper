@@ -113,7 +113,8 @@ object RustActions {
                 }
                 workspace.virtualFile(workspace.submissionFile)?.let { VfsUtil.markDirtyAndRefresh(true, true, true, it) }
                 if (source == null) {
-                    Messenger.publishMessage("main/src/main.rs was not generated", NotificationType.ERROR)
+                    Messenger.publishMessage("${workspace.settings.outputFile} was not generated: the build script of " +
+                        "the task is the one to write it", NotificationType.ERROR)
                     return
                 }
                 then(source)
@@ -212,7 +213,7 @@ object RustActions {
     /** Edit CHelper Project Settings: where things are in the project; makes a cargo project a Rust project. */
     fun editSettings(project: Project) {
         val before = RustWorkspace.of(project)
-        val dialog = RustSettingsDialog(project, before?.settings ?: RustSettings())
+        val dialog = RustSettingsDialog(project, before?.settings ?: RustSettings(), before != null && RustWorkspace.hasTasks(before))
         if (dialog.showAndGet()) {
             try {
                 RustWorkspace.configure(project, dialog.result())
@@ -239,7 +240,7 @@ object RustActions {
         val problems = try {
             RustTaskSettings.write(workspace, task, settings)
         } catch (e: Exception) {
-            listOf("Could not save the task: ${e.message}")
+            listOf("Could not save the settings of $task: ${e.message}")
         }
         for (problem in problems) {
             Messenger.publishMessage(Messenger.escape(problem), NotificationType.WARNING)
@@ -265,7 +266,7 @@ object RustActions {
         try {
             RustTaskSettings.writeTests(workspace, task, dialog.result())
         } catch (e: Exception) {
-            Messenger.publishMessage("Could not save the tests: ${Messenger.escape(e.message)}", NotificationType.ERROR)
+            Messenger.publishMessage("Could not save the tests of $task: ${Messenger.escape(e.message)}", NotificationType.ERROR)
         }
         workspace.virtualFile(workspace.taskDirectory(task))?.let { VfsUtil.markDirtyAndRefresh(true, true, true, it) }
     }
@@ -282,7 +283,7 @@ object RustActions {
         val state = try {
             RustTaskSettings.prepareStress(workspace, task)
         } catch (e: Exception) {
-            Messenger.publishMessage("Could not prepare tester.rs: ${Messenger.escape(e.message)}", NotificationType.ERROR)
+            Messenger.publishMessage("Could not create the stress set of $task: ${Messenger.escape(e.message)}", NotificationType.ERROR)
             return
         }
         workspace.virtualFile(workspace.taskDirectory(task))?.let { VfsUtil.markDirtyAndRefresh(false, true, true, it) }
@@ -373,7 +374,7 @@ object RustActions {
                     RustTasks.archive(workspace, task, mode)
                     done.add(task)
                 } catch (e: Exception) {
-                    Messenger.publishMessage("Could not archive $task: ${e.message}", NotificationType.ERROR)
+                    Messenger.publishMessage("Could not archive $task: ${Messenger.escape(e.message)}", NotificationType.ERROR)
                 }
             }
             workspace.virtualFile(workspace.root)?.let { VfsUtil.markDirtyAndRefresh(true, true, true, it) }

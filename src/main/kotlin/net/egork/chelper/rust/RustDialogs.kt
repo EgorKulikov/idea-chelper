@@ -22,7 +22,8 @@ import javax.swing.JTextArea
 import javax.swing.ListSelectionModel
 
 /** Edit CHelper Project Settings for a Rust project: what chelper.properties holds. */
-class RustSettingsDialog(project: Project, private val settings: RustSettings) : DialogWrapper(project) {
+class RustSettingsDialog(project: Project, private val settings: RustSettings,
+                         private val hasTasks: Boolean = false) : DialogWrapper(project) {
     private val tasks = JBTextField(settings.tasksDirectory, 30)
     private val templates = JBTextField(settings.templatesDirectory, 30)
     private val archive = JBTextField(settings.archiveDirectory, 30)
@@ -42,12 +43,15 @@ class RustSettingsDialog(project: Project, private val settings: RustSettings) :
 
     override fun doValidate(): ValidationInfo? {
         for (field in listOf(tasks, templates, archive, output)) {
-            if (field.text.isBlank() || field.text.contains("..")) {
-                return ValidationInfo("A path inside the project", field)
+            if (!RustSettings.isInside(field.text)) {
+                return ValidationInfo("A path inside the project, such as a/b", field)
             }
         }
         return when {
-            unitTests.isSelected && (tests.text.isBlank() || tests.text.contains("..")) -> ValidationInfo("A directory inside the project", tests)
+            // the tasks are crates the workspace manifest names by their path: they do not move by themselves
+            hasTasks && RustSettings.normalized(tasks.text) != settings.tasksDirectory ->
+                ValidationInfo("There are tasks in ${settings.tasksDirectory}: archive them first", tasks)
+            unitTests.isSelected && !RustSettings.isInside(tests.text) -> ValidationInfo("A directory inside the project", tests)
             submitter.text.isBlank() -> ValidationInfo("The command that runs the submitter", submitter)
             else -> null
         }
@@ -64,6 +68,9 @@ class RustSettingsDialog(project: Project, private val settings: RustSettings) :
         .addLabeledComponent("Submitter command:", submitter)
         .addLabeledComponent("Submit language:", language)
         .panel
+
+    /** What is wrong with the fields, if anything. */
+    fun problem(): String? = doValidate()?.message
 
     /** Sets the fields as the user would. */
     fun fill(tasksDirectory: String, withTests: Boolean, testDirectory: String) {
@@ -94,8 +101,10 @@ class RustSettingsDialog(project: Project, private val settings: RustSettings) :
  * The settings of a Rust task as a form: its description, how it is built and run, and the parts it may
  * get. How tests are read and whether the task is interactive is settled when the task is created and lives
  * in its source from then on.
+ *
+ * @param createParts whether parts can be ticked to be created; otherwise the form only shows which are there
  */
-class RustTaskForm(private val settings: RustTaskSettings.Settings) {
+class RustTaskForm(private val settings: RustTaskSettings.Settings, private val createParts: Boolean = true) {
     val name = JBTextField(settings.name, 30)
     private val group = JBTextField(settings.group, 30)
     private val url = JBTextField(settings.url, 30)
@@ -107,7 +116,7 @@ class RustTaskForm(private val settings: RustTaskSettings.Settings) {
     private val parts = LinkedHashMap<String, JBCheckBox>().also { boxes ->
         for (part in settings.available) {
             val box = JBCheckBox("${RustTaskSettings.title(part)} (src/$part.rs)", part in settings.parts)
-            box.isEnabled = part !in settings.parts
+            box.isEnabled = createParts && part !in settings.parts
             boxes[part] = box
         }
     }
@@ -121,7 +130,7 @@ class RustTaskForm(private val settings: RustTaskSettings.Settings) {
             .addComponent(release)
             .addLabeledComponent("Arguments for cargo run:", cargo)
         if (parts.isNotEmpty()) {
-            form.addComponent(JBLabel("Parts of the task:"))
+            form.addComponent(JBLabel(if (createParts) "Parts of the task:" else "Parts of the task (Edit Task adds one):"))
             for (box in parts.values) {
                 form.addComponent(box)
             }
@@ -136,6 +145,25 @@ class RustTaskForm(private val settings: RustTaskSettings.Settings) {
     }
 
     fun isValid(): Boolean = validate() == null
+
+    /** Calls the listener whenever something in the form is changed. */
+    fun onChange(listener: () -> Unit) {
+        val documents = object : com.intellij.ui.DocumentAdapter() {
+            override fun textChanged(e: javax.swing.event.DocumentEvent) = listener()
+        }
+        for (field in listOf(name, group, url, timeLimit, cargo)) {
+            field.document.addDocumentListener(documents)
+        }
+        for (box in parts.values + release) {
+            box.addActionListener { listener() }
+        }
+    }
+
+    /** Sets the description, as the user would. */
+    fun describe(name: String, timeLimit: String) {
+        this.name.text = name
+        this.timeLimit.text = timeLimit
+    }
 
     /** Ticks a part to be created, as the user would. */
     fun tick(part: String) {

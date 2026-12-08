@@ -71,10 +71,20 @@ abstract class DispatchAction(private val jvmClass: String) : AnAction() {
 class EditProjectDispatch : DispatchAction("net.egork.chelper.actions.EditProjectProperties") {
     override fun rust(workspace: RustWorkspace) = RustActions.editSettings(workspace.project)
 
+    /**
+     * A project that is not set up yet gets the Rust settings if it is a cargo project: always where
+     * there is nothing else to set up, and next to Java when it has no chelper.properties to say otherwise.
+     */
+    private fun toBecomeRust(project: Project?): Boolean =
+        project != null && RustWorkspace.of(project) == null && RustWorkspace.hasManifest(project) &&
+            (!Jvm.available || !RustWorkspace.hasSettingsFile(project))
+
     override fun update(e: AnActionEvent) {
         val project = e.project
-        if (project != null && !Jvm.available && RustWorkspace.of(project) == null) {
-            e.presentation.isEnabledAndVisible = RustWorkspace.hasManifest(project)
+        if (toBecomeRust(project)) {
+            e.presentation.isEnabledAndVisible = true
+        } else if (project != null && !Jvm.available && RustWorkspace.of(project) == null) {
+            e.presentation.isEnabledAndVisible = false
         } else {
             super.update(e)
         }
@@ -82,7 +92,7 @@ class EditProjectDispatch : DispatchAction("net.egork.chelper.actions.EditProjec
 
     override fun actionPerformed(e: AnActionEvent) {
         val project = e.project
-        if (project != null && !Jvm.available && RustWorkspace.of(project) == null) {
+        if (project != null && toBecomeRust(project)) {
             RustActions.editSettings(project)
         } else {
             super.actionPerformed(e)

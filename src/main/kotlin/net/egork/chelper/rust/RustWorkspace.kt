@@ -101,21 +101,43 @@ class RustWorkspace private constructor(val project: Project, val rootPath: Stri
     }
 
     @Service(Service.Level.PROJECT)
-    class Holder(private val project: Project) {
+    class Holder(private val project: Project) : com.intellij.openapi.Disposable {
         @Volatile
         private var found: RustWorkspace? = null
 
         @Volatile
         private var checked = 0L
 
-        /** A workspace stays one; a project that is not a workspace is looked at again now and then. */
+        init {
+            // the settings are read again when their file changes, edited by hand or by another tool
+            project.messageBus.connect(this).subscribe(com.intellij.openapi.vfs.VirtualFileManager.VFS_CHANGES,
+                object : com.intellij.openapi.vfs.newvfs.BulkFileListener {
+                    override fun after(events: List<com.intellij.openapi.vfs.newvfs.events.VFileEvent>) {
+                        val file = (project.basePath ?: return) + "/" + RustSettings.FILE
+                        if (events.any { it.path == file }) {
+                            forget()
+                        }
+                    }
+                })
+        }
+
+        /**
+         * A workspace stays one until its settings change; a project that is not a workspace is looked at
+         * again now and then.
+         */
         val workspace: RustWorkspace?
             get() {
                 found?.let { return it }
                 val now = System.nanoTime()
                 if (checked == 0L || now - checked > 5_000_000_000L) {
-                    found = detect(project)
+                    val detected = detect(project)
+                    found = detected
                     checked = now
+                    if (detected != null && detected.settings.problems.isNotEmpty()) {
+                        net.egork.chelper.util.Messenger.publishMessage(RustSettings.FILE + ": " +
+                            net.egork.chelper.util.Messenger.escape(detected.settings.problems.joinToString("; ")) +
+                            ". The default is used instead.", com.intellij.notification.NotificationType.WARNING)
+                    }
                 }
                 return found
             }
@@ -123,6 +145,9 @@ class RustWorkspace private constructor(val project: Project, val rootPath: Stri
         fun forget() {
             found = null
             checked = 0L
+        }
+
+        override fun dispose() {
         }
     }
 
@@ -157,6 +182,21 @@ class RustWorkspace private constructor(val project: Project, val rootPath: Stri
             } catch (e: Exception) {
                 null
             }
+        }
+
+        /** Whether the project has a chelper.properties, by what the IDE knows already. */
+        fun hasSettingsFile(project: Project): Boolean {
+            val base = project.basePath ?: return false
+            return LocalFileSystem.getInstance().findFileByPath("$base/${RustSettings.FILE}") != null
+        }
+
+        /** Whether the tasks directory has a task in it. */
+        fun hasTasks(workspace: RustWorkspace): Boolean = try {
+            Files.isDirectory(workspace.tasks) && Files.newDirectoryStream(workspace.tasks).use { directories ->
+                directories.any { workspace.hasTask(it.fileName.toString()) }
+            }
+        } catch (e: Exception) {
+            false
         }
 
         /** Whether the project could be a Rust project: it has a cargo manifest. */

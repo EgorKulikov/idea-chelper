@@ -26,6 +26,12 @@ class RustDebugRunner : ProgramRunner<RunnerSettings> {
         executorId == DefaultDebugExecutor.EXECUTOR_ID && profile is RustTaskConfiguration && cargoType() != null
 
     override fun execute(environment: ExecutionEnvironment) {
+        ProgramRunnerUtil.executeConfiguration(handOver(environment), false, true)
+    }
+
+    /** The debug run of the cargo configuration that stands for the task. */
+    @Throws(ExecutionException::class)
+    fun handOver(environment: ExecutionEnvironment): ExecutionEnvironment {
         val configuration = environment.runProfile as? RustTaskConfiguration
             ?: throw ExecutionException("Not a Rust task")
         val project = configuration.project
@@ -38,9 +44,10 @@ class RustDebugRunner : ProgramRunner<RunnerSettings> {
             .createConfiguration("${configuration.name} (debug)", type.configurationFactories[0])
         val cargo = settings.configuration as? CommonProgramRunConfigurationParameters
             ?: throw ExecutionException("The Rust plugin's cargo configuration is not what it used to be")
-        cargo.programParameters = configuration.cargoCommand(workspace, false).drop(1).joinToString(" ")
+        cargo.programParameters = com.intellij.util.execution.ParametersListUtil.join(configuration.cargoCommand(workspace, false).drop(1))
         cargo.workingDirectory = workspace.rootPath
-        cargo.envs = debugEnvironment(configuration, workspace, environment.getUserData(RustTaskConfiguration.STRESS) == true)
+        // stress testing is started by its button, which runs and does not debug
+        cargo.envs = debugEnvironment(configuration, workspace, false)
         settings.isTemporary = true
         // The cargo configuration runs on targets of its own (its build profiles), not on the one that is
         // selected for the task, so it is given the first of its targets it accepts.
@@ -52,12 +59,12 @@ class RustDebugRunner : ProgramRunner<RunnerSettings> {
         if (target != null) {
             builder.target(target)
         }
-        ProgramRunnerUtil.executeConfiguration(builder.build(), false, true)
+        return builder.build()
     }
 
     companion object {
         /** The id of the Rust plugin's cargo run configuration type. */
-        private const val CARGO = "CargoCommandRunConfiguration"
+        const val CARGO = "CargoCommandRunConfiguration"
 
         private fun cargoType(): ConfigurationType? = ConfigurationTypeUtil.findConfigurationType(CARGO)
 

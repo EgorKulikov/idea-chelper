@@ -273,25 +273,9 @@ public class TaskConfiguration extends ModuleBasedConfiguration<JavaRunConfigura
                 }
                 parameters.setWorkingDirectory(project.getBasePath());
                 parameters.setMainClass("net.egork.chelper.tester.NewTester");
-                parameters.getVMParametersList().add("-Dchelper.colors=true");
-                // an exception thrown often enough still comes with its stack trace
-                parameters.getVMParametersList().add("-XX:-OmitStackTraceInFastThrow");
-                for (String parameter : task.vmArgs.split(" ")) {
-                    if (!parameter.isEmpty()) {
-                        parameters.getVMParametersList().add(parameter);
-                    }
-                }
-                // the debug build checks more than the judge does; the release build runs as the judge does
-                boolean release = task.release;
-                if (!release) {
-                    parameters.getVMParametersList().add("-ea");
-                }
-                if (!release && task.failOnOverflow && !TaskUtilities.isKotlinTask(project, task)) {
-                    String path = PathManager.getJarPathForClass(com.github.cojac.CojacAgent.class);
-                    if (path != null) {
-                        parameters.getVMParametersList().add("-javaagent:" + path + "=-Cints -Clongs -Ccasts -Cmath -Xb com.fasterxml.jackson.");
-                    }
-                }
+                String agent = TaskUtilities.isKotlinTask(project, task) ? null
+                        : PathManager.getJarPathForClass(com.github.cojac.CojacAgent.class);
+                parameters.getVMParametersList().addAll(vmArguments(task, agent));
                 parameters.getProgramParametersList().addAll(testerArguments(task, tests, stress));
                 return parameters;
             }
@@ -316,6 +300,32 @@ public class TaskConfiguration extends ModuleBasedConfiguration<JavaRunConfigura
      */
     public Task getConfiguration() {
         return configuration;
+    }
+
+    /**
+     * The options of the JVM a task is run with. The debug build checks more than the judge does:
+     * assertions are on and, for a task that asks for it, integer overflow is detected. The release build
+     * runs as the judge does. The arguments of the task come last, so that they can undo the rest (-da).
+     *
+     * @param overflowAgent the jar that detects integer overflow, null where there is none to use
+     */
+    public static java.util.List<String> vmArguments(Task task, String overflowAgent) {
+        java.util.List<String> arguments = new java.util.ArrayList<>();
+        arguments.add("-Dchelper.colors=true");
+        // an exception thrown often enough still comes with its stack trace
+        arguments.add("-XX:-OmitStackTraceInFastThrow");
+        if (!task.release) {
+            arguments.add("-ea");
+            if (task.failOnOverflow && overflowAgent != null) {
+                arguments.add("-javaagent:" + overflowAgent + "=-Cints -Clongs -Ccasts -Cmath -Xb com.fasterxml.jackson.");
+            }
+        }
+        for (String parameter : task.vmArgs.split(" ")) {
+            if (!parameter.isEmpty()) {
+                arguments.add(parameter);
+            }
+        }
+        return arguments;
     }
 
     /**

@@ -74,6 +74,8 @@ tasks.test {
     // RustTaskTest: a real rust-competitive-helper workspace to take templates from, and where to copy the result
     providers.gradleProperty("chelperTestRustWorkspace").orNull?.let { systemProperty("chelper.test.rustWorkspace", it) }
     providers.gradleProperty("chelperTestRustOutput").orNull?.let { systemProperty("chelper.test.rustOutput", it) }
+    // with a real workspace: a directory for cargo to build in, which makes the test compile what it archives
+    providers.gradleProperty("chelperTestRustCargo").orNull?.let { systemProperty("chelper.test.rustCargo", it) }
     // not the real port: an IDE with the plugin may be running on this machine
     systemProperty("chelper.port", "42437")
     outputs.upToDateWhen { false }

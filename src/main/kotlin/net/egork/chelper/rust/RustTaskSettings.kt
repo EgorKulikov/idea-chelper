@@ -114,8 +114,22 @@ object RustTaskSettings {
     fun isRelease(workspace: RustWorkspace, task: String): Boolean =
         RustTasks.load(workspace, task)?.text("release") == "true"
 
+    /**
+     * The description of the task to change and save: an empty one for a task that has no task.json. One
+     * that is there and cannot be read is not written over, as that would lose what is in it.
+     */
+    @Throws(java.io.IOException::class)
+    private fun descriptionToChange(workspace: RustWorkspace, task: String): JsonObject {
+        val loaded = RustTasks.load(workspace, task)
+        if (loaded == null && Files.exists(workspace.taskDirectory(task).resolve("task.json"))) {
+            throw java.io.IOException("task.json of $task cannot be read: it is not valid JSON. Fix or delete it first")
+        }
+        return loaded ?: JsonObject()
+    }
+
+    @Throws(java.io.IOException::class)
     fun setRelease(workspace: RustWorkspace, task: String, release: Boolean) {
-        val description = RustTasks.load(workspace, task) ?: return
+        val description = descriptionToChange(workspace, task)
         description.addProperty("release", release)
         RustTasks.save(workspace, task, description)
     }
@@ -146,10 +160,12 @@ object RustTaskSettings {
      * Writes the description to task.json and creates the parts asked for.
      *
      * @return what could not be done
+     * @throws java.io.IOException if the description could not be saved; nothing is changed then
      */
+    @Throws(java.io.IOException::class)
     fun write(workspace: RustWorkspace, task: String, settings: Settings): List<String> {
         val problems = ArrayList<String>()
-        val description = RustTasks.load(workspace, task) ?: JsonObject()
+        val description = descriptionToChange(workspace, task)
         description.addProperty("name", settings.name)
         description.addProperty("group", settings.group)
         description.addProperty("url", settings.url)
@@ -208,8 +224,12 @@ object RustTaskSettings {
     /**
      * Replaces the tests of the task. A test keeps its name, a new one gets the next free number; the
      * files of tests that are gone are removed, their outputs included.
+     *
+     * @throws java.io.IOException also when task.json cannot be read, before anything is changed
      */
+    @Throws(java.io.IOException::class)
     fun writeTests(workspace: RustWorkspace, task: String, tests: List<TestData>) {
+        val description = descriptionToChange(workspace, task)
         val directory = workspace.taskDirectory(task).resolve("tests")
         Files.createDirectories(directory)
         val extensions = listOf(workspace.inputExtension, workspace.answerExtension, ".out")
@@ -247,13 +267,15 @@ object RustTaskSettings {
                 disabled.add(name)
             }
         }
-        val description = RustTasks.load(workspace, task) ?: return
         if (disabled.size() == 0) {
             description.remove("disabledTests")
         } else {
             description.add("disabledTests", disabled)
         }
-        RustTasks.save(workspace, task, description)
+        // a task without a description does not get one just to say that no test is switched off
+        if (description.size() > 0) {
+            RustTasks.save(workspace, task, description)
+        }
     }
 
     // ---- stress testing ----

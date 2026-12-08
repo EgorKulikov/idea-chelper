@@ -1,0 +1,9 @@
+[package]
+name = "algo_lib"
+version = "0.1.0"
+edition = "2021"
+
+# What tasks archived with their tests need: they become tests of this crate.
+[dev-dependencies]
+tester = { path = "../tester", features = ["test"] }
+rand = "0.9"

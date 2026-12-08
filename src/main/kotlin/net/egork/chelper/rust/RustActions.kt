@@ -213,18 +213,43 @@ object RustActions {
     /** Edit CHelper Project Settings: where things are in the project; makes a cargo project a Rust project. */
     fun editSettings(project: Project) {
         val before = RustWorkspace.of(project)
-        val dialog = RustSettingsDialog(project, before?.settings ?: RustSettings(), before != null && RustWorkspace.hasTasks(before))
+        val root = java.nio.file.Path.of(project.basePath ?: return)
+        val dialog = RustSettingsDialog(project, before?.settings ?: RustSettings(), before != null && RustWorkspace.hasTasks(before),
+            RustStarter.isNeeded(root, before?.settings ?: RustSettings()))
         if (dialog.showAndGet()) {
-            try {
-                RustWorkspace.configure(project, dialog.result())
-                if (before == null && RustWorkspace.of(project) != null) {
-                    RustSupport.activate(project)
-                }
-                project.basePath?.let { com.intellij.openapi.vfs.LocalFileSystem.getInstance().refreshAndFindFileByPath("$it/${RustSettings.FILE}") }
-            } catch (e: Exception) {
-                Messenger.publishMessage("Could not save the project settings: ${e.message}", NotificationType.ERROR)
-            }
+            configure(project, dialog.result(), dialog.createStarter)
         }
+    }
+
+    /**
+     * Saves the settings, which makes the project a Rust project if it was none, and creates what a new
+     * project needs to have tasks if asked to.
+     */
+    fun configure(project: Project, settings: RustSettings, createStarter: Boolean) {
+        val before = RustWorkspace.of(project)
+        val root = java.nio.file.Path.of(project.basePath ?: return)
+        try {
+            RustWorkspace.configure(project, settings)
+            if (createStarter) {
+                val created = RustStarter.create(root, settings)
+                project.getService(RustWorkspace.Holder::class.java).forget()
+                if (created.isNotEmpty()) {
+                    val problem = RustStarter.layoutProblem(settings)
+                    Messenger.publishMessage("Created " + Messenger.escape(created.joinToString(", ")) +
+                        ". The project is ready for tasks" +
+                        (if (problem == null) "." else ", except that " + Messenger.escape(problem) + ": change the templates to fit."),
+                        if (problem == null) NotificationType.INFORMATION else NotificationType.WARNING)
+                }
+            }
+            if (before == null && RustWorkspace.of(project) != null) {
+                RustSupport.activate(project)
+            }
+        } catch (e: Exception) {
+            Messenger.publishMessage("Could not set the project up: ${Messenger.escape(e.message)}", NotificationType.ERROR)
+        }
+        // what was written is written behind the IDE's back
+        com.intellij.openapi.vfs.LocalFileSystem.getInstance().refreshAndFindFileByNioFile(root)
+            ?.let { VfsUtil.markDirtyAndRefresh(true, true, true, it) }
     }
 
     /** Edit Task: the description of the task, and the parts it may get. */

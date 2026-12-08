@@ -28,12 +28,16 @@ class RustTaskTest : JavaCodeInsightFixtureTestCase() {
     private val CARET_MARK = ""
     private lateinit var root: File
 
+    /** Where cargo builds, when asked to; only a real workspace has the crates for it. */
+    private val cargoDirectory: String?
+        get() = if (System.getProperty("chelper.test.rustWorkspace") == null) null else System.getProperty("chelper.test.rustCargo")
+
     override fun setUp() {
         super.setUp()
         root = File(project.basePath!!)
         root.mkdirs()
         val source = File(System.getProperty("chelper.test.rustWorkspace") ?: "src/test/testData/rust")
-        if (System.getProperty("chelper.test.rustCargo") != null) {
+        if (cargoDirectory != null) {
             // what cargo needs and nothing else: the crates of the workspace, less its tasks
             for (file in source.listFiles()!!) {
                 val crate = file.isDirectory && File(file, "Cargo.toml").isFile
@@ -151,7 +155,7 @@ class RustTaskTest : JavaCodeInsightFixtureTestCase() {
         System.getProperty("chelper.test.rustOutput")?.let {
             File(root, "algo_lib/tests/b_second.rs").copyTo(File(it, "archived_test.rs"), true)
         }
-        System.getProperty("chelper.test.rustCargo")?.let { target ->
+        cargoDirectory?.let { target ->
             // the real thing: the test compiles in the workspace it was made for
             val cargo = ProcessBuilder("bash", "-lc", "cargo test -p algo_lib --test b_second --no-run 2>&1")
                 .directory(root).redirectErrorStream(true)

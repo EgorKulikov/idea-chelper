@@ -23,7 +23,8 @@ import javax.swing.ListSelectionModel
 
 /** Edit CHelper Project Settings for a Rust project: what chelper.properties holds. */
 class RustSettingsDialog(project: Project, private val settings: RustSettings,
-                         private val hasTasks: Boolean = false) : DialogWrapper(project) {
+                         private val hasTasks: Boolean = false,
+                         private val offerStarter: Boolean = false) : DialogWrapper(project) {
     private val tasks = JBTextField(settings.tasksDirectory, 30)
     private val templates = JBTextField(settings.templatesDirectory, 30)
     private val archive = JBTextField(settings.archiveDirectory, 30)
@@ -33,6 +34,12 @@ class RustSettingsDialog(project: Project, private val settings: RustSettings,
     private val cargo = JBTextField(settings.cargoArguments, 30)
     private val submitter = JBTextField(settings.submitterCommand, 30)
     private val language = JBTextField(settings.rustSubmitLanguage, 30)
+
+    // for a project that has no templates yet, see RustStarter
+    private val starter = JBCheckBox("Create the templates, the library (input, output), the tester and Cargo.toml", offerStarter)
+
+    /** Whether what a new project needs is to be created. */
+    val createStarter: Boolean get() = offerStarter && starter.isSelected
 
     init {
         title = "CHelper Project Settings"
@@ -67,6 +74,7 @@ class RustSettingsDialog(project: Project, private val settings: RustSettings,
         .addLabeledComponent("Arguments for cargo run:", cargo)
         .addLabeledComponent("Submitter command:", submitter)
         .addLabeledComponent("Submit language:", language)
+        .also { if (offerStarter) it.addComponent(starter) }
         .panel
 
     /** What is wrong with the fields, if anything. */

@@ -1,0 +1,17 @@
+[package]
+name = "$TASK"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+algo_lib = { path = "../../algo_lib" }
+tester = { path = "../../tester" }
+# for the stress and extra tests of the task; no part of the submission
+rand = "0.9"
+
+[build-dependencies]
+rust_competitive_helper_util = { git = "https://github.com/rust-competitive-helper/rust-competitive-helper" }
+
+[features]
+local = []
+default = ["local"]

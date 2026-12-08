@@ -335,6 +335,43 @@ class TaskLayoutTest : JavaCodeInsightFixtureTestCase() {
         }
     }
 
+    /** Edit Project Settings on a project that is not set up, saved as it comes, is enough for a task. */
+    fun testProjectThatIsNotSetUp() {
+        val base = project.guessProjectDir()!!
+        val root = File(base.path)
+        runWriteAction {
+            PsiTestUtil.addSourceRoot(module, VfsUtil.createDirectoryIfMissing(base, "src/main/java"))
+            PsiTestUtil.addSourceRoot(module, VfsUtil.createDirectoryIfMissing(base, "src/test/java"), true)
+        }
+        assertNull(ProjectData.load(project))
+        val data = ProjectData.defaultsFor(project)
+        assertEquals("java", data.language)
+        assertEquals("src/main/java/tasks", data.defaultDirectory)
+        assertEquals("src/test/java", data.testDirectory)
+        assertEquals("java.util.Scanner", data.inputClass)
+
+        // what OK in the dialog does
+        data.save(project)
+        Utilities.activate(project, data)
+        assertTrue(File(root, "chelper.properties").isFile)
+        assertTrue(File(root, "templates/TaskClass.template").isFile)
+
+        val parsed = Task(
+            "A. Sum", TestType.SINGLE, StreamConfiguration.STANDARD, StreamConfiguration.STANDARD,
+            arrayOf(Test("1 2\n", "3\n")), null, "-Xmx256M", "Main", "ASum", TokenChecker::class.java.canonicalName, "",
+            arrayOfNulls<String>(0), null, "Codeforces - Probe", true, null, null, false, false
+        ).setUrl("https://codeforces.com/contest/1/problem/A")
+        NewTaskDefaultAction.createTaskInDefaultDirectory(project, parsed, true)
+        com.intellij.testFramework.PlatformTestUtil.dispatchAllEventsInIdeEventQueue()
+
+        val sources = File(root, "src/main/java/tasks").walkTopDown().filter { it.name == "ASum.java" }.toList()
+        assertEquals(1, sources.size)
+        val source = sources[0].readText()
+        assertTrue(source, source.contains("import java.util.Scanner;"))
+        assertTrue(source, source.contains("public void solve(int testNumber, Scanner in, PrintWriter out)"))
+        assertNotNull(RunManager.getInstance(project).selectedConfiguration)
+    }
+
     fun testTemplatesLiveInTheirDirectory() {
         val root = File(project.guessProjectDir()!!.path)
         // a project from before: its own task template in the root

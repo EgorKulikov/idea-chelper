@@ -25,6 +25,10 @@ public class EditProjectProperties extends AnAction {
     public void actionPerformed(AnActionEvent e) {
         final Project project = Utilities.getProject(e.getDataContext());
         ProjectData data = Utilities.getData(project);
+        if (data == null) {
+            // a project that is not set up yet: settings that fit it, to be looked at and saved
+            data = ProjectData.defaultsFor(project);
+        }
         ProjectData result = ProjectDataDialog.edit(project, data);
         if (result != null) {
             result.save(project);

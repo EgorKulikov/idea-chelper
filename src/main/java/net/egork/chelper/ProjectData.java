@@ -91,6 +91,66 @@ public class ProjectData {
         return this;
     }
 
+    /**
+     * Settings for a project that has none yet, such that saving them as they are is enough to start:
+     * tasks go to a package of the project's source root, the language is Kotlin if the project has Kotlin.
+     */
+    public static ProjectData defaultsFor(Project project) {
+        VirtualFile base = ProjectUtil.guessProjectDir(project);
+        java.util.List<VirtualFile> sources = new java.util.ArrayList<VirtualFile>();
+        java.util.List<VirtualFile> tests = new java.util.ArrayList<VirtualFile>();
+        if (base != null) {
+            for (com.intellij.openapi.module.Module module : com.intellij.openapi.module.ModuleManager.getInstance(project).getModules()) {
+                for (com.intellij.openapi.roots.ContentEntry entry : com.intellij.openapi.roots.ModuleRootManager.getInstance(module).getContentEntries()) {
+                    for (com.intellij.openapi.roots.SourceFolder folder : entry.getSourceFolders()) {
+                        VirtualFile file = folder.getFile();
+                        if (file == null || file.equals(base) || !FileUtilities.isChild(base, file)
+                                || folder.getRootType() instanceof org.jetbrains.jps.model.java.JavaResourceRootType) {
+                            continue;
+                        }
+                        (folder.isTestSource() ? tests : sources).add(file);
+                    }
+                }
+            }
+        }
+        boolean kotlin = named(sources, "kotlin") != null;
+        if (!kotlin && named(sources, "java") == null) {
+            try {
+                kotlin = com.intellij.psi.JavaPsiFacade.getInstance(project).findClass("kotlin.Unit",
+                        com.intellij.psi.search.GlobalSearchScope.allScope(project)) != null;
+            } catch (RuntimeException e) {
+                // the project is still being indexed: Java it is, the dialog has the choice
+                if (e instanceof com.intellij.openapi.progress.ProcessCanceledException) {
+                    throw e;
+                }
+            }
+        }
+        String language = kotlin ? "kotlin" : "java";
+        VirtualFile source = named(sources, language);
+        if (source == null && !sources.isEmpty()) {
+            source = sources.get(0);
+        }
+        VirtualFile test = named(tests, language);
+        if (test == null && !tests.isEmpty()) {
+            test = tests.get(0);
+        }
+        String sourcePath = source == null ? null : FileUtilities.getRelativePath(base, source);
+        String testPath = test == null ? null : FileUtilities.getRelativePath(base, test);
+        return new ProjectData(DEFAULT.inputClass, DEFAULT.outputClass, DEFAULT.excludedPackages, DEFAULT.outputDirectory,
+                DEFAULT.author, "archive", sourcePath == null ? DEFAULT.defaultDirectory : sourcePath + "/tasks",
+                testPath != null ? testPath : sourcePath == null ? DEFAULT.testDirectory : sourcePath + "/tests",
+                false, false, CURRENT_LIBRARY_VERSION, DEFAULT.smartTesting, DEFAULT.extensionProposed, language);
+    }
+
+    private static VirtualFile named(java.util.List<VirtualFile> roots, String name) {
+        for (VirtualFile root : roots) {
+            if (name.equals(root.getName())) {
+                return root;
+            }
+        }
+        return null;
+    }
+
     public boolean isKotlin() {
         return "kotlin".equals(language);
     }

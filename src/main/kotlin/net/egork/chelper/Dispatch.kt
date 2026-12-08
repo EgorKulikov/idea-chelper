@@ -65,26 +65,24 @@ abstract class DispatchAction(private val jvmClass: String) : AnAction() {
 }
 
 /**
- * Edit CHelper Project Settings. In an IDE without Java a project with a cargo manifest gets the Rust
- * settings, which is how it becomes a Rust project.
+ * Edit CHelper Project Settings. For a project that is not set up yet this is how it becomes a CHelper
+ * project, of Rust or of Java and Kotlin.
  */
 class EditProjectDispatch : DispatchAction("net.egork.chelper.actions.EditProjectProperties") {
     override fun rust(workspace: RustWorkspace) = RustActions.editSettings(workspace.project)
 
     /**
-     * A project that is not set up yet gets the Rust settings if it is a cargo project: always where
-     * there is nothing else to set up, and next to Java when it has no chelper.properties to say otherwise.
+     * A project that is not set up yet gets the Rust settings where there is nothing else to set up, an
+     * empty project included; next to Java, if it is a cargo project with no chelper.properties to say
+     * otherwise.
      */
     private fun toBecomeRust(project: Project?): Boolean =
-        project != null && RustWorkspace.of(project) == null && RustWorkspace.hasManifest(project) &&
-            (!Jvm.available || !RustWorkspace.hasSettingsFile(project))
+        project != null && RustWorkspace.of(project) == null &&
+            (!Jvm.available || (RustWorkspace.hasManifest(project) && !RustWorkspace.hasSettingsFile(project)))
 
     override fun update(e: AnActionEvent) {
-        val project = e.project
-        if (toBecomeRust(project)) {
+        if (toBecomeRust(e.project)) {
             e.presentation.isEnabledAndVisible = true
-        } else if (project != null && !Jvm.available && RustWorkspace.of(project) == null) {
-            e.presentation.isEnabledAndVisible = false
         } else {
             super.update(e)
         }

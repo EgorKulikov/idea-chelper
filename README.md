@@ -24,7 +24,12 @@ Install the zip with *Settings | Plugins | ⚙ | Install Plugin from Disk*.
 ## Setting up a project
 
 A project becomes a CHelper project once it has a `chelper.properties` file in its root. Create it with
-*Tools | CHelper | Edit CHelper Project Settings* (the actions are also on the main toolbar):
+*Tools | CHelper | Edit CHelper Project Settings* (the actions are also on the main toolbar). For a project
+that is not set up yet the dialog comes filled in to fit it, so that pressing OK is enough to start: tasks go
+to the `tasks` package of the project's source root, the language is Kotlin if the project has Kotlin, and
+the reader and writer are `java.util.Scanner` and `java.io.PrintWriter`. The templates new tasks, checkers
+and test generators are made from are written to `templates/` the first time; they are yours to change.
+(For a Rust project see [Rust](#rust).)
 
 | Setting | Meaning |
 |---|---|
@@ -249,6 +254,25 @@ by hand is picked up when the IDE sees it. The tasks directory cannot be changed
 tasks: they are crates the workspace manifest names by their path. The tester of the workspace has to find
 the tasks and their tests too, so it should read `defaultDirectory` and the two extensions from this file.
 
+### Starting from nothing
+
+In a project that has no templates yet, an empty directory or what `cargo init` made, the settings dialog
+offers to create what tasks need (the box is ticked; OK does it):
+
+- `templates/`: the templates of a task and of its parts, see [below](#what-a-workspace-provides);
+- `algo_lib/`: a small library with `Input`, `Output` and the test types, to grow your own in. What a
+  solution uses of it is put into its submission;
+- `tester/`: the crate that runs a task on its tests and talks to the IDE;
+- `main/`: where the submission of the task built last is written (`main/src/main.rs`);
+- `Cargo.toml`: a workspace of these, or, if the project has a manifest, the workspace section added to it.
+
+Nothing that is there already is written over, and from then on all of it belongs to the project: the plugin
+does not update it. Generated tests use the `rand` crate. The build script of a task takes the code that
+assembles the submission from the
+[rust-competitive-helper](https://github.com/rust-competitive-helper/rust-competitive-helper) repository
+(cargo downloads it on the first build); it expects tasks one directory below the root and the submission
+in `main/src/main.rs`, so for another layout the templates have to be changed.
+
 The defaults are the layout of a
 [rust-competitive-helper](https://github.com/rust-competitive-helper/rust-competitive-helper) workspace, and
 a cargo workspace that has `templates/main.rs` and no `chelper.properties` is taken for a Rust project with
@@ -373,6 +397,9 @@ there in RustRover and in IDEA with that plugin installed.
 - `RustTaskTest` creates and archives Rust tasks in a small workspace under `src/test/testData/rust`; pass
   `-PchelperTestRustWorkspace=/path/to/workspace` to take the templates from a real one, and with it
   `-PchelperTestRustCargo=/path/to/build/in` to have cargo compile the test a task is archived as.
+- `RustStarterTest` sets up empty Rust projects from the starter the plugin ships
+  (`src/main/resources/starter/rust`, whose `files.txt` lists its files); with `-PchelperTestRustCargo` it
+  also builds and runs a task there and compiles the submission.
 - `TaskLayoutTest` and `SubmissionsTest` cover the files of a task and the submissions window.
 
 ## Layout

@@ -1,0 +1,15 @@
+package %package%;
+
+import net.egork.chelper.tester.NewTester;
+
+import org.junit.Assert;
+import org.junit.Test;
+
+public class %TestClass% {
+    @Test
+    public void test() throws Exception {
+        if (!NewTester.test("%TaskFile%")) {
+            Assert.fail();
+        }
+    }
+}

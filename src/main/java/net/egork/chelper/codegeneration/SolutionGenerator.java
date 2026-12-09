@@ -448,107 +448,68 @@ public class SolutionGenerator {
         return true;
     }
 
+    /**
+     * The main class of the submission: the Main template of the project, filled with the pieces that fit
+     * where the task reads from and prints to.
+     */
     public static MainFileTemplate createMainClassTemplate(Task task, Project project) {
-        StringBuilder builder = new StringBuilder();
-        builder.append("%IMPORTS%\n");
-        builder.append("/**\n" +
-                " * Built using CHelper plug-in\n" +
-                " * Actual solution is at the top\n");
-        String author = Utilities.getData(project).author;
-        if (!author.isEmpty()) {
-            builder.append(" * @author ").append(author).append("\n");
-        }
-        builder.append("*/");
-        builder.append("public class ").append(task.mainClass).append(" {\n");
-        builder.append("\tpublic static void main(String[] args) {\n");
-        if (task.includeLocale) {
-            builder.append("\t\tLocale.setDefault(Locale.US);\n");
-        }
-        if (task.input.type == StreamConfiguration.StreamType.STANDARD) {
-            builder.append("\t\tInputStream inputStream = System.in;\n");
-        } else if (task.input.type != StreamConfiguration.StreamType.LOCAL_REGEXP) {
-            builder.append("\t\tInputStream inputStream;\n");
-            builder.append("\t\ttry {\n");
-            builder.append("\t\t\tinputStream = new FileInputStream(\"").append(literal(task.input.
-                getFileName(task.name, ".in"))).append("\");\n");
-            builder.append("\t\t} catch (IOException e) {\n");
-            builder.append("\t\t\tthrow new RuntimeException(e);\n");
-            builder.append("\t\t}\n");
-        } else {
-            builder.append("\t\tInputStream inputStream;\n");
-            builder.append("\t\ttry {\n");
-            builder.append("\t\t\tfinal String regex = \"").append(literal(task.input.fileName)).append("\";\n");
-            builder.append("\t\t\tFile directory = new File(\".\");\n" +
-                "\t\t\tFile[] candidates = directory.listFiles(new FilenameFilter() {\n" +
-                "\t\t\t\tpublic boolean accept(File dir, String name) {\n" +
-                "\t\t\t\t\treturn name.matches(regex);\n" +
-                "\t\t\t\t}\n" +
-                "\t\t\t});\n" +
-                "\t\t\tFile toRun = null;\n" +
-                "\t\t\tfor (File candidate : candidates) {\n" +
-                "\t\t\t\tif (toRun == null || candidate.lastModified() > toRun.lastModified())\n" +
-                "\t\t\t\t\ttoRun = candidate;\n" +
-                "\t\t\t}\n" +
-                "\t\t\tinputStream = new FileInputStream(toRun);\n");
-            builder.append("\t\t} catch (IOException e) {\n");
-            builder.append("\t\t\tthrow new RuntimeException(e);\n");
-            builder.append("\t\t}\n");
-        }
-        if (task.output.type == StreamConfiguration.StreamType.STANDARD) {
-            builder.append("\t\tOutputStream outputStream = System.out;\n");
-        } else {
-            builder.append("\t\tOutputStream outputStream;\n");
-            builder.append("\t\ttry {\n");
-            builder.append("\t\t\toutputStream = new FileOutputStream(\"").append(literal(task.output.getFileName(task.name,
-                ".out"))).append("\");\n");
-            builder.append("\t\t} catch (IOException e) {\n");
-            builder.append("\t\t\tthrow new RuntimeException(e);\n");
-            builder.append("\t\t}\n");
-        }
+        Map<String, String> snippets = Snippets.of(project, false);
         String className = CodeGenerationUtilities.getSimpleName(task.taskClass);
         // a task whose run method takes the streams makes its input and output itself
         boolean ownStreams = streamRunMethod(task, project) != null;
-        if (!ownStreams) {
-            String inputClass = CodeGenerationUtilities.getSimpleName(task.inputClass);
-            builder.append("\t\t").append(inputClass).append(" in = new ").append(inputClass).
-                    append("(inputStream);\n");
-            String outputClass = CodeGenerationUtilities.getSimpleName(task.outputClass);
-            builder.append("\t\t").append(outputClass).append(" out = new ").append(outputClass).
-                    append("(outputStream);\n");
-        }
-        builder.append("\t\t").append(className).append(" solver = new ").append(className).append("();\n");
         // a task with a run method reads its test cases itself; the test type is for tasks without one
         boolean hasRun = ownStreams || runMethod(task, project) != null;
+        StringBuilder solve = new StringBuilder();
         if (ownStreams) {
-            builder.append("\t\tsolver.run(inputStream, outputStream);\n");
-        } else if (hasRun) {
-            builder.append("\t\tsolver.run(in, out);\n");
-            builder.append("\t\tout.close();\n");
-        } else switch (task.testType) {
-            case SINGLE:
-                builder.append("\t\tsolver.solve(1, in, out);\n");
-                builder.append("\t\tout.close();\n");
-                break;
-            case MULTI_EOF:
-                builder.append("\t\ttry {\n");
-                builder.append("\t\t\tint testNumber = 1;\n");
-                builder.append("\t\t\twhile (true)\n");
-                builder.append("\t\t\t\tsolver.solve(testNumber++, in, out);\n");
-                // readers signal the end of input in different ways; the tester accepts both as well
-                builder.append("\t\t} catch (UnknownError | java.util.NoSuchElementException e) {\n");
-                builder.append("\t\t\tout.close();\n");
-                builder.append("\t\t}\n");
-                break;
-            case MULTI_NUMBER:
-                builder.append("\t\tint testCount = Integer.parseInt(in.next());\n");
-                builder.append("\t\tfor (int i = 1; i <= testCount; i++)\n");
-                builder.append("\t\t\tsolver.solve(i, in, out);\n");
-                builder.append("\t\tout.close();\n");
-                break;
+            solve.append(snippets.get("main/run"));
+        } else {
+            // a task from older templates: the main makes the input and the output
+            String inputClass = CodeGenerationUtilities.getSimpleName(task.inputClass);
+            solve.append(inputClass).append(" in = new ").append(inputClass).append("(inputStream);\n");
+            String outputClass = CodeGenerationUtilities.getSimpleName(task.outputClass);
+            solve.append(outputClass).append(" out = new ").append(outputClass).append("(outputStream);\n");
+            solve.append(className).append(" solver = new ").append(className).append("();\n");
+            if (hasRun) {
+                solve.append("solver.run(in, out);\n");
+                solve.append("out.close();");
+            } else switch (task.testType) {
+                case SINGLE:
+                    solve.append("solver.solve(1, in, out);\n");
+                    solve.append("out.close();");
+                    break;
+                case MULTI_EOF:
+                    solve.append("try {\n");
+                    solve.append("    int testNumber = 1;\n");
+                    solve.append("    while (true)\n");
+                    solve.append("        solver.solve(testNumber++, in, out);\n");
+                    // readers signal the end of input in different ways; the tester accepts both as well
+                    solve.append("} catch (UnknownError | java.util.NoSuchElementException e) {\n");
+                    solve.append("    out.close();\n");
+                    solve.append("}");
+                    break;
+                case MULTI_NUMBER:
+                    solve.append("int testCount = Integer.parseInt(in.next());\n");
+                    solve.append("for (int i = 1; i <= testCount; i++)\n");
+                    solve.append("    solver.solve(i, in, out);\n");
+                    solve.append("out.close();");
+                    break;
+            }
         }
-        builder.append("\t}\n");
-        builder.append("%INLINED_SOURCE%");
-        builder.append("}\n\n");
+        String input = snippets.get(task.input.type == StreamConfiguration.StreamType.STANDARD ? "main/stdin"
+                : task.input.type == StreamConfiguration.StreamType.LOCAL_REGEXP ? "main/regex" : "main/file_in");
+        String output = snippets.get(task.output.type == StreamConfiguration.StreamType.STANDARD ? "main/stdout"
+                : "main/file_out");
+        String template = CodeGenerationUtilities.templateText(project, "Main.template");
+        template = Snippets.fill(template, "Locale", task.includeLocale ? snippets.get("main/locale") : null);
+        template = Snippets.fill(template, "Input", input);
+        template = Snippets.fill(template, "Output", output);
+        template = Snippets.fill(template, "Solve", solve.toString());
+        template = template.replace("%MainClass%", task.mainClass).replace("%TaskClass%", className);
+        // what comes from outside goes in last: nothing in it is a placeholder
+        template = Snippets.fillLine(template, "Author", Utilities.getData(project).author);
+        template = template.replace("%Pattern%", literal(task.input.fileName));
+        template = template.replace("%InputFile%", literal(task.input.getFileName(task.name, ".in")));
+        template = template.replace("%OutputFile%", literal(task.output.getFileName(task.name, ".out")));
         List<PsiElement> entryPoints = new ArrayList<PsiElement>();
         if (!ownStreams) {
             entryPoints.add(MainFileTemplate.getInputConstructor(project));
@@ -558,24 +519,10 @@ public class SolutionGenerator {
         if (!hasRun && task.testType == TestType.MULTI_NUMBER) {
             entryPoints.add(MainFileTemplate.getMethod(project, Utilities.getData(project).inputClass, "next", "java.lang.String"));
         }
-        Set<String> toImport = new HashSet<String>();
-        toImport.add("java.io.InputStream");
-        toImport.add("java.io.OutputStream");
-        toImport.add("java.io.IOException");
-        if (task.input.type != StreamConfiguration.StreamType.STANDARD) {
-            toImport.add("java.io.FileInputStream");
-        }
-        if (task.output.type != StreamConfiguration.StreamType.STANDARD) {
-            toImport.add("java.io.FileOutputStream");
-        }
-        if (task.input.type == StreamConfiguration.StreamType.LOCAL_REGEXP) {
-            toImport.add("java.io.File");
-            toImport.add("java.io.FilenameFilter");
-        }
-        if (task.includeLocale) {
-            toImport.add("java.util.Locale");
-        }
-        return new MainFileTemplate(builder.toString(), entryPoints, toImport);
+        // imported whatever the code refers to, as the main always has
+        Set<String> toImport = new HashSet<String>(Arrays.asList("java.io.InputStream", "java.io.OutputStream",
+                "java.io.IOException"));
+        return new MainFileTemplate(template, entryPoints, toImport);
     }
 
     /**

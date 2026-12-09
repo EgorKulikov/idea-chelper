@@ -127,32 +127,48 @@ class KotlinSolutionGenerator private constructor(
         }
         checkNameClashes()
 
-        val source = StringBuilder()
+        val header = StringBuilder()
         for (annotation in fileAnnotations) {
-            source.append(annotation).append('\n')
+            header.append(annotation).append('\n')
         }
         if (fileAnnotations.isNotEmpty()) {
-            source.append('\n')
+            header.append('\n')
         }
         for (import in imports) {
-            source.append(import).append('\n')
+            header.append(import).append('\n')
         }
-        if (imports.isNotEmpty()) {
-            source.append('\n')
-        }
-        source.append("/**\n * Built using CHelper plug-in\n * Actual solution is at the top\n")
-        val author = Utilities.getData(project)?.author.orEmpty()
-        if (author.isNotEmpty()) {
-            source.append(" * @author ").append(author).append('\n')
-        }
-        source.append(" */\n")
-        source.append(taskFileBody().trim()).append("\n\n")
-        source.append(mainFunction(inputInlined, outputInlined)).append('\n')
+        val inlined = StringBuilder()
         val ordered = units.sortedWith(compareBy({ it.containingKtFile.virtualFile?.path.orEmpty() }, { it.textOffset }))
         for (unit in ordered) {
-            source.append('\n').append(render(unit)).append('\n')
+            inlined.append(render(unit)).append("\n\n")
         }
-        return Result(source.toString(), problems.toList())
+        // the Main template of the project, filled with the pieces that fit the task
+        val snippets = Snippets.of(project, true)
+        var source = CodeGenerationUtilities.templateText(project, "MainKotlin.template")
+        source = Snippets.fill(source, "Locale", if (task.includeLocale) snippets["main/locale"] else null)
+        source = Snippets.fill(source, "Input", snippets[when (task.input.type) {
+            StreamConfiguration.StreamType.STANDARD -> "main/stdin"
+            StreamConfiguration.StreamType.LOCAL_REGEXP -> "main/regex"
+            else -> "main/file_in"
+        }])
+        source = Snippets.fill(source, "Output",
+            snippets[if (task.output.type == StreamConfiguration.StreamType.STANDARD) "main/stdout" else "main/file_out"])
+        source = Snippets.fill(source, "Solve",
+            if (ownStreams) snippets["main/run"] else olderSolve(inputInlined, outputInlined))
+        source = source.replace("%TaskClass%", simpleName(task.taskClass))
+        // what comes from outside and the sources go in last: nothing in them is a placeholder
+        source = Snippets.fillLine(source, "Author", Utilities.getData(project)?.author.orEmpty())
+        val values = mapOf(
+            "%Pattern%" to literalBody(task.input.fileName.orEmpty()),
+            "%InputFile%" to literalBody(task.input.getFileName(task.name, ".in").orEmpty()),
+            "%OutputFile%" to literalBody(task.output.getFileName(task.name, ".out").orEmpty()),
+            "%IMPORTS%" to header.toString().trimEnd(),
+            "%TASK_SOURCE%" to taskFileBody().trim(),
+            "%INLINED_SOURCE%" to inlined.toString().trimEnd()
+        )
+        source = Regex("%(Pattern|InputFile|OutputFile|IMPORTS|TASK_SOURCE|INLINED_SOURCE)%").replace(source) { values.getValue(it.value) }
+        source = source.trim() + "\n"
+        return Result(source, problems.toList())
     }
 
     private fun taskFileBody(): String {
@@ -502,70 +518,45 @@ class KotlinSolutionGenerator private constructor(
         }
     }
 
-    private fun mainFunction(inputInlined: Boolean, outputInlined: Boolean): String {
+    /** For a task from older templates: the main makes the input and the output. */
+    private fun olderSolve(inputInlined: Boolean, outputInlined: Boolean): String {
         val builder = StringBuilder()
-        builder.append("fun main() {\n")
-        if (task.includeLocale) {
-            builder.append("    java.util.Locale.setDefault(java.util.Locale.US)\n")
-        }
-        when (task.input.type) {
-            StreamConfiguration.StreamType.STANDARD -> builder.append("    val inputStream: java.io.InputStream = System.`in`\n")
-            StreamConfiguration.StreamType.LOCAL_REGEXP -> {
-                builder.append("    val inputStream: java.io.InputStream = java.io.FileInputStream(\n")
-                builder.append("        java.io.File(\".\").listFiles { _, name -> name.matches(Regex(")
-                    .append(literal(task.input.fileName)).append(")) }!!\n")
-                builder.append("            .maxByOrNull { it.lastModified() }!!\n")
-                builder.append("    )\n")
-            }
-
-            else -> builder.append("    val inputStream: java.io.InputStream = java.io.FileInputStream(")
-                .append(literal(task.input.getFileName(task.name, ".in"))).append(")\n")
-        }
-        if (task.output.type == StreamConfiguration.StreamType.STANDARD) {
-            builder.append("    val outputStream: java.io.OutputStream = System.out\n")
-        } else {
-            builder.append("    val outputStream: java.io.OutputStream = java.io.FileOutputStream(")
-                .append(literal(task.output.getFileName(task.name, ".out"))).append(")\n")
-        }
-        if (ownStreams) {
-            builder.append("    ").append(simpleName(task.taskClass)).append("().run(inputStream, outputStream)\n")
-            builder.append("}\n")
-            return builder.toString()
-        }
         val inputClass = if (inputInlined) simpleName(task.inputClass) else task.inputClass
         val outputClass = if (outputInlined) simpleName(task.outputClass) else task.outputClass
-        builder.append("    val inp = ").append(inputClass).append("(inputStream)\n")
-        builder.append("    val out = ").append(outputClass).append("(outputStream)\n")
-        builder.append("    val solver = ").append(simpleName(task.taskClass)).append("()\n")
+        builder.append("val inp = ").append(inputClass).append("(inputStream)\n")
+        builder.append("val out = ").append(outputClass).append("(outputStream)\n")
+        builder.append("val solver = ").append(simpleName(task.taskClass)).append("()\n")
         when (if (hasRun) null else task.testType) {
-            null -> builder.append("    solver.run(inp, out)\n")
+            null -> builder.append("solver.run(inp, out)\n")
 
             TestType.MULTI_NUMBER -> {
-                builder.append("    val testCount = inp.next().toInt()\n")
-                builder.append("    for (i in 1..testCount) {\n")
-                builder.append("        solver.solve(i, inp, out)\n")
-                builder.append("    }\n")
+                builder.append("val testCount = inp.next().toInt()\n")
+                builder.append("for (i in 1..testCount) {\n")
+                builder.append("    solver.solve(i, inp, out)\n")
+                builder.append("}\n")
             }
 
             TestType.MULTI_EOF -> {
-                builder.append("    try {\n")
-                builder.append("        var testNumber = 1\n")
-                builder.append("        while (true) {\n")
-                builder.append("            solver.solve(testNumber++, inp, out)\n")
-                builder.append("        }\n")
-                builder.append("    } catch (e: UnknownError) {\n")
-                builder.append("    } catch (e: java.util.NoSuchElementException) {\n")
+                builder.append("try {\n")
+                builder.append("    var testNumber = 1\n")
+                builder.append("    while (true) {\n")
+                builder.append("        solver.solve(testNumber++, inp, out)\n")
                 builder.append("    }\n")
+                builder.append("} catch (e: UnknownError) {\n")
+                builder.append("} catch (e: java.util.NoSuchElementException) {\n")
+                builder.append("}\n")
             }
 
-            else -> builder.append("    solver.solve(1, inp, out)\n")
+            else -> builder.append("solver.solve(1, inp, out)\n")
         }
-        builder.append("    out.close()\n")
-        builder.append("}\n")
+        builder.append("out.close()")
         return builder.toString()
     }
 
     private fun simpleName(fqn: String) = fqn.substringAfterLast('.')
+
+    /** The inside of a Kotlin string literal with the given value. */
+    private fun literalBody(value: String): String = literal(value).let { it.substring(1, it.length - 1) }
 
     /** A Kotlin string literal with the given value: file names and patterns come from outside. */
     private fun literal(value: String): String {

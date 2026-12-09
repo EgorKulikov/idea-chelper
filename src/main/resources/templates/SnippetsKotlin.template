@@ -1,0 +1,51 @@
+// The short pieces the templates are filled with. Each starts at its "//=== name" line and runs to the
+// next one; blank lines at its end are dropped. A piece that is missing here is the one of the plugin.
+//
+// single, multi_number, multi_eof: %Run% of the task template, by how the tests of the task are read
+// main/stdin, main/file_in, main/regex: %Input% of the main template, by where the input comes from
+// main/stdout, main/file_out: %Output% of the main template
+// main/locale: %Locale% of the main template, for a task that asks for it
+// main/run: %Solve% of the main template
+
+//=== single
+solve(1, inp, out)
+
+//=== multi_number
+val testCount = inp.next().toInt()
+for (i in 1..testCount) {
+    solve(i, inp, out)
+}
+
+//=== multi_eof
+var testNumber = 1
+try {
+    while (true) {
+        solve(testNumber++, inp, out)
+    }
+} catch (e: java.util.NoSuchElementException) {
+} catch (e: UnknownError) {
+}
+
+//=== main/stdin
+val inputStream: java.io.InputStream = System.`in`
+
+//=== main/stdout
+val outputStream: java.io.OutputStream = System.out
+
+//=== main/file_in
+val inputStream: java.io.InputStream = java.io.FileInputStream("%InputFile%")
+
+//=== main/file_out
+val outputStream: java.io.OutputStream = java.io.FileOutputStream("%OutputFile%")
+
+//=== main/regex
+val inputStream: java.io.InputStream = java.io.FileInputStream(
+    java.io.File(".").listFiles { _, name -> name.matches(Regex("%Pattern%")) }!!
+        .maxByOrNull { it.lastModified() }!!
+)
+
+//=== main/locale
+java.util.Locale.setDefault(java.util.Locale.US)
+
+//=== main/run
+%TaskClass%().run(inputStream, outputStream)

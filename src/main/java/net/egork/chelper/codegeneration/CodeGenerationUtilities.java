@@ -1,5 +1,6 @@
 package net.egork.chelper.codegeneration;
 
+import java.util.Map;
 import com.intellij.openapi.project.ProjectUtil;
 import com.intellij.openapi.application.ApplicationManager;
 import com.intellij.openapi.project.Project;
@@ -69,36 +70,49 @@ public class CodeGenerationUtilities {
         }
         boolean kotlin = Utilities.getData(project).isKotlin();
         // Run and TestType first: what Run expands to has no placeholders
-        // the body follows the indentation of the line %Run% is on
-        String run = runBody(task.testType, kotlin);
-        java.util.regex.Matcher place = java.util.regex.Pattern.compile("(?m)^([ \\t]*)%Run%").matcher(template);
-        if (place.find()) {
-            run = run.replace("\n        ", "\n" + place.group(1));
-        }
-        return new Template(template).apply("Run", run, "TestType", task.testType.name(),
+        // Run and TestType first: what Run expands to has no placeholders
+        template = Snippets.fill(template, "Run", runBody(project, task.testType, kotlin));
+        return new Template(template).apply("TestType", task.testType.name(),
                 "package", packageName, "InputClass", inputClassShort, "InputClassFQN",
                 inputClass, "OutputClass", outputClassShort, "OutputClassFQN", outputClass, "TaskClass", name);
     }
 
     /**
      * What %Run% in a task template becomes: the body of the run method for the test type the task is
-     * created with, indented for a method of a top level class ([createStub] fits it to where %Run% is).
-     * It only needs next() from the input class.
+     * created with, a piece of the snippets file. The pieces of the plugin only need next() from the input
+     * class.
      */
-    static String runBody(TestType testType, boolean kotlin) {
-        String in = kotlin ? "inp" : "in";
-        String end = kotlin ? "" : ";";
+    static String runBody(Project project, TestType testType, boolean kotlin) {
+        Map<String, String> snippets = Snippets.of(project, kotlin);
         switch (testType) {
             case MULTI_NUMBER:
-                return kotlin
-                        ? "val testCount = inp.next().toInt()\n        for (i in 1..testCount) {\n            solve(i, inp, out)\n        }"
-                        : "int testCount = Integer.parseInt(in.next());\n        for (int i = 1; i <= testCount; i++) {\n            solve(i, in, out);\n        }";
+                return snippets.get("multi_number");
             case MULTI_EOF:
-                return kotlin
-                        ? "var testNumber = 1\n        try {\n            while (true) {\n                solve(testNumber++, inp, out)\n            }\n        } catch (e: java.util.NoSuchElementException) {\n        } catch (e: UnknownError) {\n        }"
-                        : "int testNumber = 1;\n        try {\n            while (true) {\n                solve(testNumber++, in, out);\n            }\n        } catch (java.util.NoSuchElementException | UnknownError e) {\n        }";
+                return snippets.get("multi_eof");
             default:
-                return "solve(1, " + in + ", out)" + end;
+                return snippets.get("single");
+        }
+    }
+
+    /** The text of a template of the project, or of the plugin's when the project has none; nothing is written. */
+    public static String templateText(Project project, String name) {
+        VirtualFile file = templateFile(project, name);
+        String text = file == null ? null : FileUtilities.readTextFile(file);
+        return text != null ? text.replace("\r\n", "\n") : bundledTemplate(name);
+    }
+
+    public static String bundledTemplate(String name) {
+        return defaultTemplate(name);
+    }
+
+    /** The templates that are not asked for by a method of their own: the main file, the pieces, the unit test. */
+    public static void createCommonTemplatesIfNeeded(Project project) {
+        boolean kotlin = isKotlin(project);
+        for (String name : kotlin ? new String[]{"MainKotlin.template", Snippets.KOTLIN, "UnitTestKotlin.template"}
+                : new String[]{"Main.template", Snippets.JAVA, "UnitTest.template"}) {
+            if (templateFile(project, name) == null) {
+                writeTemplate(project, name, defaultTemplate(name));
+            }
         }
     }
 
@@ -418,6 +432,9 @@ public class CodeGenerationUtilities {
         // copying the files is plain file work: off the UI thread, behind a progress window
         final String testPath = path;
         final Task original = task;
+        // which of the two it is depends on the sources of the task
+        final String javaUnitTest = templateText(project, "UnitTest.template");
+        final String kotlinUnitTest = templateText(project, "UnitTestKotlin.template");
         com.intellij.openapi.util.ThrowableComputable<Boolean, java.io.IOException> copying = () -> {
             Task task1 = original;
                 // the sources of the task, those in its sub-directories included, move to the new package
@@ -458,23 +475,10 @@ public class CodeGenerationUtilities {
                     testName = getSimpleName(task1.taskClass) + "Test" + i;
                 }
                 String taskFileLiteral = com.intellij.openapi.util.text.StringUtil.escapeStringCharacters(taskFile);
-                if (kotlin) {
-                    net.egork.chelper.task.TaskFiles.write(new java.io.File(target, testName + ".kt"),
-                            "package " + newPackage + "\n\n" +
-                            "import net.egork.chelper.tester.NewTester\n" +
-                            "import kotlin.test.Test\n" +
-                            "import kotlin.test.assertTrue\n\n" +
-                            "class " + testName + " {\n" +
-                            "    @Test\n" +
-                            "    fun test() {\n" +
-                            "        assertTrue(NewTester.test(\"" + taskFileLiteral.replace("$", "\\$") + "\"))\n" +
-                            "    }\n" +
-                            "}\n");
-                } else {
-                    net.egork.chelper.task.TaskFiles.write(new java.io.File(target, testName + ".java"),
-                            "package " + newPackage + ";\n\n" +
-                            generateTester(taskFileLiteral).replace("public class Main {", "public class " + testName + " {"));
-                }
+                String template = kotlin ? kotlinUnitTest : javaUnitTest;
+                String literal = kotlin ? taskFileLiteral.replace("$", "\\$") : taskFileLiteral;
+                net.egork.chelper.task.TaskFiles.write(new java.io.File(target, testName + (kotlin ? ".kt" : ".java")),
+                        new Template(template).apply("package", newPackage, "TestClass", testName, "TaskFile", literal));
             return true;
         };
         try {

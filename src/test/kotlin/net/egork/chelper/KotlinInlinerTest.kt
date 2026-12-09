@@ -192,5 +192,27 @@ class KotlinInlinerTest : LightJavaCodeInsightFixtureTestCase() {
         assertTrue(source, source.contains("fun next()"))
         assertFalse(source, source.contains("fun unused()"))
         assertFalse(source, source.contains("import lib."))
+        assertTrue(source, source.contains(" * Built using CHelper plug-in\n * Actual solution is at the top\n */\nclass TaskX"))
+        assertTrue(source, source.contains("fun main() {\n    val inputStream: java.io.InputStream = System.`in`\n" +
+            "    val outputStream: java.io.OutputStream = System.out\n    TaskX().run(inputStream, outputStream)\n}\n"))
+
+        // the templates of the project are what the submission is made from: its main, and the pieces it
+        // has; a piece it does not have is the plugin's
+        myFixture.addFileToProject("templates/MainKotlin.template",
+            "%IMPORTS%\n// my main\n%TASK_SOURCE%\n\nfun main() {\n    %Locale%\n    %Input%\n    %Output%\n    %Solve%\n}\n\n%INLINED_SOURCE%\n")
+        myFixture.addFileToProject("templates/SnippetsKotlin.template",
+            "// mine\n//=== main/file_in\nval inputStream = java.io.File(\"%InputFile%\")\n    .inputStream()\n\n//=== main/run\n%TaskClass%().run(inputStream, outputStream) // mine\n")
+        val fromFile = Task(
+            task.name, task.testType, StreamConfiguration(StreamConfiguration.StreamType.CUSTOM, "in\$put.txt"),
+            task.output, task.tests, task.location, task.vmArgs, task.mainClass, task.taskClass, task.checkerClass,
+            task.checkerParameters, task.testClasses, task.date, task.contestName, task.truncate, task.inputClass,
+            task.outputClass, task.includeLocale, task.failOnOverflow
+        )
+        net.egork.chelper.util.TaskUtilities.createSourceFile(fromFile, project)
+        val custom = String(net.egork.chelper.util.FileUtilities.getFile(project, "output/Main.kt")!!.contentsToByteArray())
+        assertTrue(custom, custom.contains("// my main\nclass TaskX"))
+        assertFalse(custom, custom.contains("Built using"))
+        assertTrue(custom, custom.contains("fun main() {\n    val inputStream = java.io.File(\"in\\\$put.txt\")\n        .inputStream()\n" +
+            "    val outputStream: java.io.OutputStream = System.out\n    TaskX().run(inputStream, outputStream) // mine\n}\n"))
     }
 }

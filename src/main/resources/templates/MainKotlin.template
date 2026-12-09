@@ -1,0 +1,16 @@
+%IMPORTS%
+/**
+ * Built using CHelper plug-in
+ * Actual solution is at the top
+ * @author %Author%
+ */
+%TASK_SOURCE%
+
+fun main() {
+    %Locale%
+    %Input%
+    %Output%
+    %Solve%
+}
+
+%INLINED_SOURCE%

@@ -355,6 +355,9 @@ class TaskLayoutTest : JavaCodeInsightFixtureTestCase() {
         Utilities.activate(project, data)
         assertTrue(File(root, "chelper.properties").isFile)
         assertTrue(File(root, "templates/TaskClass.template").isFile)
+        for (template in listOf("Main.template", "Snippets.template", "UnitTest.template", "CheckerClass.template")) {
+            assertTrue(template, File(root, "templates/$template").isFile)
+        }
 
         val parsed = Task(
             "A. Sum", TestType.SINGLE, StreamConfiguration.STANDARD, StreamConfiguration.STANDARD,

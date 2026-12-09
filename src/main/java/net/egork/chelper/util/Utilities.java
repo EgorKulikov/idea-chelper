@@ -85,6 +85,7 @@ public class Utilities {
         }
         CodeGenerationUtilities.createCheckerClassTemplateIfNeeded(project);
         CodeGenerationUtilities.createTestCaseClassTemplateIfNeeded(project);
+        CodeGenerationUtilities.createCommonTemplatesIfNeeded(project);
     }
 
     public static PsiElement getPsiElement(Project project, String classFQN) {

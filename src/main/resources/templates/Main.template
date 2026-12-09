@@ -1,0 +1,14 @@
+%IMPORTS%
+/**
+ * Built using CHelper plug-in
+ * Actual solution is at the top
+ * @author %Author%
+ */
+public class %MainClass% {
+    public static void main(String[] args) {
+        %Locale%
+        %Input%
+        %Output%
+        %Solve%
+    }
+%INLINED_SOURCE%}

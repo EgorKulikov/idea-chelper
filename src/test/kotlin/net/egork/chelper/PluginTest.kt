@@ -43,6 +43,21 @@ class PluginTest : LightJavaCodeInsightFixtureTestCase() {
         assertNull(old.url)
     }
 
+    fun testSnippets() {
+        val snippets = net.egork.chelper.codegeneration.Snippets.parse(
+            "// a comment\n\n//=== single\nsolve(1);\n\n//=== main/file_in ===\ntry {\n    open();\n}\n\n\n//=== empty\n")
+        assertEquals(mapOf("single" to "solve(1);", "main/file_in" to "try {\n    open();\n}", "empty" to ""), snippets)
+        val fill = net.egork.chelper.codegeneration.Snippets::fill
+        // alone on its line a placeholder gives its indentation to every line, and no value takes the line away
+        assertEquals("a {\n    try {\n        open();\n    }\n}\n", fill("a {\n    %X%\n}\n", "X", snippets["main/file_in"]))
+        assertEquals("a {\n}\n", fill("a {\n    %X%\n}\n", "X", null))
+        assertEquals("a(solve(1);)", fill("a(%X%)", "X", "solve(1);"))
+        assertEquals("a \$1 b\n", fill("%X%\n", "X", "a \$1 b"))
+        val line = net.egork.chelper.codegeneration.Snippets::fillLine
+        assertEquals("/**\n * @author me\n */", line("/**\n * @author %A%\n */", "A", "me"))
+        assertEquals("/**\n */", line("/**\n * @author %A%\n */", "A", ""))
+    }
+
     fun testJavaInliner() {
         myFixture.addFileToProject(
             "lib/io/Reader.java", """

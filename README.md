@@ -103,10 +103,20 @@ of a task (single test, number of tests first, until the end of input) only deci
 when the task is created; to change it afterwards, edit `run`. A task class without `run` is treated as
 before: `solve` is called according to the test type stored with the task.
 
-Templates live in the `templates` directory of the project: `TaskClass.template` (Java) or
-`TaskClassKotlin.template` (Kotlin) for new task files, and the checker, test case, test generator and
-interactor templates next to them. They are created with defaults when first needed; edit them to taste.
-Templates a project still has in its root are moved there when the project is opened. Besides the class and package names, a template can use `%Run%`, the body of `run`
+Templates live in the `templates` directory of the project. They are created with defaults when first
+needed; edit them to taste. Templates a project still has in its root are moved there when the project is
+opened. Java templates are named as below, Kotlin ones have `Kotlin` before the extension
+(`TaskClassKotlin.template`). The set is the same as for [Rust](#what-a-workspace-provides):
+
+| Template | What it is | Rust |
+| --- | --- | --- |
+| `TaskClass.template` | a new task | `main.rs`, `sites/` |
+| `Main.template` | the submission: `%Input%`, `%Output%`, `%Locale%` and `%Solve%` are filled with pieces, `%IMPORTS%` and `%INLINED_SOURCE%` (and `%TASK_SOURCE%` in Kotlin) with the code | `main.rs` |
+| `Snippets.template` | the short pieces, each after its `//=== <piece>` line: `single`, `multi_number`, `multi_eof` for `%Run%` of a task; `main/stdin`, `main/file_in`, `main/regex`, `main/stdout`, `main/file_out`, `main/locale`, `main/run` for the main (`%InputFile%`, `%OutputFile%` and `%Pattern%` are the task's). A piece the file does not have is the plugin's | `snippets.rs` |
+| `UnitTest.template` | the test a task archived with its tests becomes (`%package%`, `%TestClass%`, `%TaskFile%`) | `library_test.rs` |
+| `CheckerClass.template`, `InteractorClass.template`, `TestGeneratorClass.template`, `TestCaseClass.template` | the optional parts of a task | `parts/` |
+
+Besides the class and package names, a task template can use `%Run%`, the body of `run`
 for the test type of the new task, and `%TestType%`, its name (`SINGLE`, `MULTI_NUMBER`, `MULTI_EOF`), for
 templates that keep the type in a constant and dispatch on it themselves.
 

@@ -68,11 +68,21 @@ class RustStarterTest : JavaCodeInsightFixtureTestCase() {
         // nothing of the project is written over when it is set up again
         File(root, "templates/main.rs").appendText("// mine\n")
         File(root, "algo_lib/src/lib.rs").appendText("// mine\n")
-        File(root, "templates/single.rs").delete()
+        File(root, "templates/snippets.rs").delete()
         assertEquals(listOf("the templates in templates"), RustStarter.create(root.toPath(), workspace.settings))
         assertTrue(File(root, "templates/main.rs").readText().endsWith("// mine\n"))
         assertTrue(File(root, "algo_lib/src/lib.rs").readText().endsWith("// mine\n"))
-        assertEquals("Single", File(root, "templates/single.rs").readText())
+        val snippets = RustTasks.snippets(File(root, "templates/snippets.rs").readText())
+        assertEquals("Single", snippets["single"])
+        assertEquals("    let input = algo_lib::io::input::Input::stdin();", snippets["main/stdin"])
+        assertTrue(snippets.getValue("main/regex").endsWith("Input::file(in_file);"))
+        assertEquals(10, snippets.size)
+
+        // a file of its own is used instead of the piece
+        File(root, "templates/multi_number.rs").writeText("MultiEof")
+        val other = RustTasks.create(workspace, RustTasks.parse(task.replace("A. Sum", "B. Sum").replace("problem/A", "problem/B")))
+        assertTrue(File(root, "tasks/${other.task}/src/main.rs").readText().contains("TestType::MultiEof;"))
+        File(root, "templates/multi_number.rs").delete()
         assertEquals(1, Regex("\"algo_lib\"").findAll(File(root, "Cargo.toml").readText()).count())
 
         cargo(workspace)

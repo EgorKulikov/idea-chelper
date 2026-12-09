@@ -85,6 +85,34 @@ object RustTasks {
         return if (value == null || !value.isJsonPrimitive) default else value.asString
     }
 
+    /** The file of the templates directory with the short pieces of the templates, see [snippets]. */
+    const val SNIPPETS = "snippets.rs"
+    private const val SNIPPET_START = "//==="
+
+    /**
+     * The pieces of a snippets file by name: a piece starts after its "//=== name" line and runs to the
+     * next such line, without the blank lines at its end. What is before the first piece is a comment.
+     */
+    fun snippets(text: String?): Map<String, String> {
+        val result = HashMap<String, String>()
+        var name: String? = null
+        val piece = ArrayList<String>()
+        fun close() {
+            name?.let { result[it] = piece.dropLastWhile(String::isBlank).joinToString("\n") }
+            piece.clear()
+        }
+        for (line in text.orEmpty().lines()) {
+            if (line.startsWith(SNIPPET_START)) {
+                close()
+                name = line.removePrefix(SNIPPET_START).trim().trim('=').trim()
+            } else {
+                piece.add(line)
+            }
+        }
+        close()
+        return result
+    }
+
     /**
      * The text as the inside of a Rust string literal. File names and patterns of a task come from the
      * browser and are put between quotes by the templates.
@@ -186,7 +214,10 @@ object RustTasks {
             name = base + "_" + suffix++
         }
         val templates = workspace.templates
-        fun template(path: String): String? = RustWorkspace.readOrNull(templates.resolve(path))
+        val snippets = snippets(RustWorkspace.readOrNull(templates.resolve(SNIPPETS)))
+        // a file of its own first, as in the workspaces of the command line tool, then the piece of snippets.rs
+        fun template(path: String): String? =
+            RustWorkspace.readOrNull(templates.resolve(path)) ?: snippets[path.removeSuffix(".rs")]
         fun required(path: String): String = template(path) ?: throw IOException("templates/$path not found")
 
         val members = manifest.indexOf("members = [")

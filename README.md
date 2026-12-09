@@ -338,7 +338,10 @@ there in RustRover and in IDEA with that plugin installed.
 
 - **Task templates**, as the command line tool uses them: `templates/main.rs`, `Cargo.toml`, `build.rs`,
   `sites/<site>.rs`, the pieces for the test type and for input and output, with their `$TASK`, `$SOLVE`,
-  `$CARET` and other placeholders.
+  `$CARET` and other placeholders. The short pieces (`single`, `multi_number`, `multi_eof`, `classic`,
+  `interactive`, `main/stdin`, `main/stdout`, `main/file_in`, `main/file_out`, `main/regex`) are either a
+  file each, `templates/<piece>.rs`, as the command line tool has them, or sections of one file,
+  `templates/snippets.rs`, each after its `//=== <piece>` line; a file of its own wins.
 - **Part templates** in `templates/parts/<part>.rs`, with `$TASK`. How a part gets used is the workspace's
   business. One way is for the `build.rs` template to set `--cfg <part>` for each part file a task has and
   for the `main.rs` template to use the parts under `#[cfg(<part>)]`.

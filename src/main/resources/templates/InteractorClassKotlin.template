@@ -9,7 +9,7 @@ import net.egork.chelper.tester.Verdict
 class %InteractorClass% : Interactor {
     override fun interact(input: String, expected: String?, runner: SolutionRunner): Verdict {
         // Ready-made interactions, to return instead of writing one below.
-        // You type what the solution reads; "@@@" starts the solution anew:
+        // You type what the solution reads; "@@@" ends the interaction:
         // return runner.stdin()
         // "Run twice" task; pass true when the input starts with the number of test cases:
         // return runner.runTwice(input, expected, false)

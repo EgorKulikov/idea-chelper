@@ -13,19 +13,18 @@ pub(crate) fn run(mut input: Input, mut output: Output) -> bool {
     eprint!("\x1B[33m\x1B[03m");
 
     let mut pre_calc = ();
-    // output.set_bool_output(BoolOutput::YesNo);
 
     match TEST_TYPE {
         TestType::Single => solve(&mut input, &mut output, 1, &mut pre_calc),
         TestType::MultiNumber => {
-            let t = input.read();
+            let t: usize = input.read();
             for i in 1..=t {
                 solve(&mut input, &mut output, i, &mut pre_calc);
             }
         }
         TestType::MultiEof => {
             let mut i = 1;
-            while input.peek().is_some() {
+            while !input.is_exhausted() {
                 solve(&mut input, &mut output, i, &mut pre_calc);
                 i += 1;
             }
@@ -36,5 +35,6 @@ pub(crate) fn run(mut input: Input, mut output: Output) -> bool {
     }
     eprint!("\x1B[0m");
     output.flush();
-    input.check_empty()
+    // an interactive solution does not wait for the end of its input
+    matches!(TASK_TYPE, TaskType::Interactive) || input.is_exhausted()
 }

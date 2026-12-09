@@ -206,6 +206,8 @@ pub(crate) fn run_twice<I: Io>(
     let (mut sol, mut out) = runner.run_raw();
     let message = [b"first\n".as_slice(), &head, rest].concat();
     out.write_all(&message).map_err(|e| e.to_string())?;
+    // that is all the run is given: its input ends here
+    drop(out);
     while !runner.is_finished() {
         yield_now();
     }
@@ -215,6 +217,8 @@ pub(crate) fn run_twice<I: Io>(
     let (mut sol, mut out) = runner.run_raw();
     let message = [b"second\n".as_slice(), &head, &first_output].concat();
     out.write_all(&message).map_err(|e| e.to_string())?;
+    // that is all the run is given: its input ends here
+    drop(out);
     let mut answer = Vec::new();
     sol.read_to_end(&mut answer).unwrap();
     crate::classic::check(checker, rest, expected, &answer)

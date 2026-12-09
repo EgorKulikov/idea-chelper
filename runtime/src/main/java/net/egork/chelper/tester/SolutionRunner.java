@@ -167,8 +167,8 @@ public final class SolutionRunner {
     }
 
     /**
-     * You are the interactor: lines typed in the console go to the solution, "@@@" restarts it. Ends when
-     * the solution finishes or the console input does.
+     * You are the interactor: lines typed in the console go to the solution, "@@@" ends the
+     * interaction, as do the end of the solution and of the console input.
      */
     public Verdict stdin() throws IOException, InterruptedException {
         Interaction interaction = run();
@@ -189,8 +189,7 @@ public final class SolutionRunner {
             String text = line.toString("UTF-8").replace("\r", "");
             line.reset();
             if ("@@@".equals(text.trim())) {
-                interaction = run();
-                continue;
+                break;
             }
             interaction.toSolution.write((text + "\n").getBytes(StandardCharsets.UTF_8));
             interaction.toSolution.flush();

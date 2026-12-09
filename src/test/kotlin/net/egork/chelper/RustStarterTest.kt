@@ -74,8 +74,8 @@ class RustStarterTest : JavaCodeInsightFixtureTestCase() {
         assertTrue(File(root, "algo_lib/src/lib.rs").readText().endsWith("// mine\n"))
         val snippets = RustTasks.snippets(File(root, "templates/snippets.rs").readText())
         assertEquals("Single", snippets["single"])
-        assertEquals("    let input = algo_lib::io::input::Input::stdin();", snippets["main/stdin"])
-        assertTrue(snippets.getValue("main/regex").endsWith("Input::file(in_file);"))
+        assertEquals("    let input = algo_lib::io::input::Input::new(Box::new(std::io::stdin()));", snippets["main/stdin"])
+        assertTrue(snippets.getValue("main/regex").endsWith("Input::new(Box::new(in_file));"))
         assertEquals(10, snippets.size)
 
         // a file of its own is used instead of the piece
@@ -92,7 +92,7 @@ class RustStarterTest : JavaCodeInsightFixtureTestCase() {
     private fun cargo(workspace: RustWorkspace) {
         val target = System.getProperty("chelper.test.rustCargo") ?: return
         val main = File(root, "tasks/a_sum/src/main.rs")
-        main.writeText(main.readText().replaceFirst("    \n", "    let a: i64 = input.read();\n    let b: i64 = input.read();\n    out.print_line(a + b);\n"))
+        main.writeText(main.readText().replaceFirst("    \n", "    let a: i64 = input.read();\n    let b: i64 = input.read();\n    out.println(a + b);\n"))
         fun run(vararg command: String, input: String = ""): String {
             val builder = ProcessBuilder(*command).directory(root).redirectErrorStream(true)
             builder.environment()["CARGO_TARGET_DIR"] = target

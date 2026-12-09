@@ -166,7 +166,7 @@ interactions, as classes to choose or as one-line calls on the runner:
 
 | Class | Call | What it does |
 |---|---|---|
-| `StdinInteractor` (the default) | `runner.stdin()` | you type what the solution reads; `@@@` starts the solution anew |
+| `StdinInteractor` (the default) | `runner.stdin()` | you type what the solution reads; `@@@` ends the interaction |
 | `RunTwiceInteractor`, `RunTwiceMultiInteractor` | `runner.runTwice(input, expected, multiNumber)` | runs the solution on `first` + the test, then on `second` + what the first run printed (after the number of test cases for the "multi" kind), and gives the second output to the checker of the task |
 | | `runner.external(command, inputFile, input)` | a setters' interactor program talking over its standard input and output (testlib style); its exit status is the verdict |
 | | `runner.externalTool(command, inputFile, input)` | a setters' testing tool that starts the solution itself (Kattis, Code Jam); needs python |
@@ -260,7 +260,8 @@ In a project that has no templates yet, an empty directory or what `cargo init` 
 offers to create what tasks need (the box is ticked; OK does it):
 
 - `templates/`: the templates of a task and of its parts, see [below](#what-a-workspace-provides);
-- `algo_lib/`: a small library with `Input`, `Output` and the test types, to grow your own in. What a
+- `algo_lib/`: the least of a library, to grow your own in: an `Input` over any reader with `read()` and
+  `read_line()`, an `Output` over any writer with `print`, `println` and `flush`, and the test types. What a
   solution uses of it is put into its submission;
 - `tester/`: the crate that runs a task on its tests and talks to the IDE. It does not depend on the
   library: `main.rs` of a task tells it what the input and the output of a solution are and how to make

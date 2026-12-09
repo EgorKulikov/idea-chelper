@@ -29,19 +29,19 @@ impl tester::Io for TaskIo {
     type Output<'a> = Output<'a>;
 
     fn input_from_slice(data: &[u8]) -> Input {
-        Input::slice(data)
+        Input::new(Box::new(std::io::Cursor::new(data.to_vec())))
     }
 
     fn input_from_read(read: Box<dyn std::io::Read + Send>) -> Input {
-        Input::delegate(read)
+        Input::new(read)
     }
 
     fn output_to_vec(buf: &mut Vec<u8>) -> Output<'_> {
-        Output::buf(buf)
+        Output::new(Box::new(buf))
     }
 
     fn output_to_write(write: Box<dyn std::io::Write>) -> Output<'static> {
-        Output::delegate(write)
+        Output::new(write)
     }
 
     fn flush(output: &mut Output) {

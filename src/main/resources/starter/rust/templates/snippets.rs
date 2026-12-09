@@ -23,18 +23,18 @@ Classic
 Interactive
 
 //=== main/stdin
-    let input = algo_lib::io::input::Input::stdin();
+    let input = algo_lib::io::input::Input::new(Box::new(std::io::stdin()));
 
 //=== main/stdout
-    let output = algo_lib::io::output::Output::stdout();
+    let output = algo_lib::io::output::Output::new(Box::new(std::io::stdout()));
 
 //=== main/file_in
     let in_file = std::fs::File::open("$IN_FILE").unwrap();
-    let input = algo_lib::io::input::Input::file(in_file);
+    let input = algo_lib::io::input::Input::new(Box::new(in_file));
 
 //=== main/file_out
     let out_file = std::fs::File::create("$OUT_FILE").unwrap();
-    let output = algo_lib::io::output::Output::file(out_file);
+    let output = algo_lib::io::output::Output::new(Box::new(out_file));
 
 //=== main/regex
     let paths = std::fs::read_dir(".").unwrap();
@@ -54,4 +54,4 @@ Interactive
         }
     }
     let in_file = std::fs::File::open(result.unwrap()).unwrap();
-    let input = algo_lib::io::input::Input::file(in_file);
+    let input = algo_lib::io::input::Input::new(Box::new(in_file));

@@ -161,9 +161,9 @@ pub(crate) fn run_single_test_interactive<I: Io>(
 }
 
 /// The interactor of a task that has none: what is typed in the console goes to the solution,
-/// and the line `@@@` starts the solution anew.
+/// and the line `@@@` ends the interaction.
 pub(crate) fn std_interactor<I: Io>(mut runner: SolutionRunner<I>) -> Result<Option<i64>, String> {
-    let (mut _sol, mut out) = runner.run_raw();
+    let (_sol, mut out) = runner.run_raw();
     for line in std::io::stdin().lock().split(b'\n') {
         let Ok(line) = line else { break };
         let mut line = line.trim_ascii_start().to_vec();
@@ -177,7 +177,7 @@ pub(crate) fn std_interactor<I: Io>(mut runner: SolutionRunner<I>) -> Result<Opt
             break;
         }
         if line.as_slice() == b"@@@" {
-            (_sol, out) = runner.run_raw();
+            break;
         }
         line.push(b'\n');
         if out.write_all(&line).is_err() {

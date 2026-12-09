@@ -1,6 +1,4 @@
-#[allow(dead_code)]
-use algo_lib::io::input::Input;
-use algo_lib::io::output::Output;
+use crate::Io;
 use std::fmt::Display;
 #[cfg(not(feature = "test"))]
 use std::fs::File;
@@ -154,23 +152,33 @@ impl TestSet for SampleTests {
     }
 }
 
-pub trait GeneratedTestSet {
+/// Tests that are made, not stored: a stress set, or tests run after the sample tests every time.
+pub trait GeneratedTestSet<I: Io> {
     type TestId: Display + Clone;
 
     // 1.75
     fn tests(&self) -> impl Iterator<Item = Self::TestId>;
-    fn input(&self, test: &Self::TestId, input: &mut Output);
-    fn output(&self, test: &Self::TestId, input: &mut Input, output: &mut Output) -> bool;
+    /// Prints the test.
+    fn input(&self, test: &Self::TestId, input: &mut I::Output<'_>);
+    /// Prints the answer to the test and returns true, or returns false when there is no answer
+    /// to compare with.
+    fn output(
+        &self,
+        test: &Self::TestId,
+        input: &mut I::Input<'_>,
+        output: &mut I::Output<'_>,
+    ) -> bool;
 }
 
 #[allow(dead_code)]
-pub(crate) struct GeneratedTests<TestSet: GeneratedTestSet> {
+pub(crate) struct GeneratedTests<I: Io, Set: GeneratedTestSet<I>> {
     pub(crate) name: String,
     pub(crate) print_details: bool,
-    pub(crate) set: TestSet,
+    pub(crate) set: Set,
+    pub(crate) io: std::marker::PhantomData<I>,
 }
 
-impl<Set: GeneratedTestSet> TestSet for GeneratedTests<Set>
+impl<I: Io, Set: GeneratedTestSet<I>> TestSet for GeneratedTests<I, Set>
 where
     Set::TestId: 'static,
 {
@@ -189,19 +197,19 @@ where
 
     fn input(&self, test: &Self::TestId) -> Vec<u8> {
         let mut input_container = Vec::new();
-        let mut input = Output::buf(&mut input_container);
+        let mut input = I::output_to_vec(&mut input_container);
         self.set.input(test, &mut input);
-        input.flush();
+        I::flush(&mut input);
         drop(input);
         input_container
     }
 
     fn output(&self, test: &Self::TestId, input: &[u8]) -> Option<Vec<u8>> {
         let mut output_container = Vec::new();
-        let mut input = Input::slice(input);
-        let mut output = Output::buf(&mut output_container);
+        let mut input = I::input_from_slice(input);
+        let mut output = I::output_to_vec(&mut output_container);
         if self.set.output(test, &mut input, &mut output) {
-            output.flush();
+            I::flush(&mut output);
             drop(output);
             Some(output_container)
         } else {

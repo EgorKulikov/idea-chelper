@@ -1,8 +1,12 @@
 //! Testing a task without a tester file of its own: `main.rs` of the task says what the solution
-//! is and how its tests are read, and names the optional parts the task has.
+//! is and what its input and output are (`TaskIo`, see [`crate::Io`]), and names the optional parts
+//! the task has.
 //!
 //! ```ignore
-//! let mut tester = tester::Task::new("a_task", run, &TEST_TYPE, &TASK_TYPE);
+//! let mut tester = tester::Task::<TaskIo>::new("a_task", run);
+//! if matches!(TASK_TYPE, TaskType::Interactive) {
+//!     tester.interactive();
+//! }
 //! #[cfg(checker)]
 //! tester.checker(checker::check);
 //! #[cfg(interactor)]
@@ -18,54 +22,55 @@
 //! interactive task is talked to from the console, and a "run twice" task is run twice with the
 //! output of the first run given to the second. The time limit comes from `task.json` of the task.
 
-use crate::classic::default_checker;
-use crate::interactive::{std_interactor, SolutionRunner};
+use crate::interactive::SolutionRunner;
 use crate::test_set::GeneratedTestSet;
-use crate::{read_line, Tester};
-use algo_lib::io::input::Input;
-use algo_lib::io::output::Output;
-use algo_lib::misc::test_type::{TaskType, TestType};
+use crate::{Checker, Interactor, Io, Runner, Solution, Tester};
 use std::io::{Read, Write};
 use std::thread::yield_now;
 
-type Checker = fn(Input, Option<Input>, Input) -> Result<Option<i64>, String>;
-type Interactor = fn(Input, Option<Input>, SolutionRunner) -> Result<Option<i64>, String>;
-type TestSetRun = Box<dyn FnOnce(&Tester) -> bool>;
+type TestSetRun<I> = Box<dyn FnOnce(&Tester<I>) -> bool>;
 
 const PRINT_LIMIT: usize = 1000;
 const DEFAULT_TIME_LIMIT: u64 = 2000;
 
-pub struct Task {
+pub struct Task<I: Io> {
     name: String,
-    solution: fn(Input, Output) -> bool,
-    test_type: &'static TestType,
-    task_type: &'static TaskType,
+    solution: Solution<I>,
+    interactive: bool,
+    run_twice: Option<bool>,
     time_limit: Option<u64>,
-    checker: Option<Checker>,
-    interactor: Option<Interactor>,
-    stress: Option<TestSetRun>,
-    extra: Vec<TestSetRun>,
+    checker: Option<Checker<I>>,
+    interactor: Option<Interactor<I>>,
+    stress: Option<TestSetRun<I>>,
+    extra: Vec<TestSetRun<I>>,
 }
 
-impl Task {
+impl<I: Io> Task<I> {
     /// `name` is the directory of the task among the tasks of the workspace.
-    pub fn new(
-        name: &str,
-        solution: fn(Input, Output) -> bool,
-        test_type: &'static TestType,
-        task_type: &'static TaskType,
-    ) -> Self {
+    pub fn new(name: &str, solution: Solution<I>) -> Self {
         Self {
             name: name.to_string(),
             solution,
-            test_type,
-            task_type,
+            interactive: false,
+            run_twice: None,
             time_limit: None,
             checker: None,
             interactor: None,
             stress: None,
             extra: Vec::new(),
         }
+    }
+
+    /// The task is interactive: the solution talks to the interactor, or to the console when the
+    /// task has none.
+    pub fn interactive(&mut self) {
+        self.interactive = true;
+    }
+
+    /// The task is a "run twice" one: see [`Runner::RunTwice`]. With `multi` the test starts with
+    /// the number of test cases.
+    pub fn run_twice(&mut self, multi: bool) {
+        self.run_twice = Some(multi);
     }
 
     /// Time limit in milliseconds, for when it should not be the one in `task.json`.
@@ -75,18 +80,18 @@ impl Task {
 
     /// The checker of the task: `Ok(None)` accepts, `Ok(Some(score))` accepts with a score,
     /// `Err(message)` is a wrong answer.
-    pub fn checker(&mut self, checker: Checker) {
+    pub fn checker(&mut self, checker: Checker<I>) {
         self.checker = Some(checker);
     }
 
     /// The interactor of an interactive task; it starts the solution through the runner.
-    pub fn interactor(&mut self, interactor: Interactor) {
+    pub fn interactor(&mut self, interactor: Interactor<I>) {
         self.interactor = Some(interactor);
     }
 
     /// The stress set: run instead of the sample tests when stress testing is asked for
     /// (`tester::stress_requested()`), until a generated test fails.
-    pub fn stress<Set: GeneratedTestSet + 'static>(&mut self, set: Set)
+    pub fn stress<Set: GeneratedTestSet<I> + 'static>(&mut self, set: Set)
     where
         Set::TestId: 'static,
     {
@@ -96,7 +101,7 @@ impl Task {
     }
 
     /// A set of generated tests that is run, in full detail, after the sample tests every time.
-    pub fn extra_tests<Set: GeneratedTestSet + 'static>(&mut self, name: &str, set: Set)
+    pub fn extra_tests<Set: GeneratedTestSet<I> + 'static>(&mut self, name: &str, set: Set)
     where
         Set::TestId: 'static,
     {
@@ -130,43 +135,27 @@ impl Task {
             .time_limit
             .or_else(|| self.stored_time_limit())
             .unwrap_or(DEFAULT_TIME_LIMIT);
-        let checker = self.checker.unwrap_or(default_checker);
-        let run_twice = matches!(
-            self.test_type,
-            TestType::RunTwiceSingle | TestType::RunTwiceMultiNumber
-        );
-        let interactive = matches!(self.task_type, TaskType::Interactive) || run_twice;
-        let tester = match self.interactor {
-            Some(interactor) if interactive => Tester::new_interactive(
-                time_limit,
-                PRINT_LIMIT,
-                self.name.clone(),
-                self.solution,
-                interactor,
-            ),
-            None if run_twice => Tester::new_run_twice(
-                time_limit,
-                PRINT_LIMIT,
-                self.name.clone(),
-                self.solution,
-                matches!(self.test_type, TestType::RunTwiceMultiNumber),
-                checker,
-            ),
-            None if interactive => Tester::new_interactive(
-                time_limit,
-                PRINT_LIMIT,
-                self.name.clone(),
-                self.solution,
-                std_interactor,
-            ),
-            _ => Tester::new_classic(
-                time_limit,
-                PRINT_LIMIT,
-                self.name.clone(),
-                self.solution,
-                checker,
-            ),
+        let interactive = self.interactive || self.run_twice.is_some();
+        let runner = match (self.interactor, self.run_twice) {
+            (Some(interactor), _) if interactive => Runner::Interactive {
+                interactor: Some(interactor),
+            },
+            (None, Some(multi)) => Runner::RunTwice {
+                multi,
+                checker: self.checker,
+            },
+            _ if interactive => Runner::Interactive { interactor: None },
+            _ => Runner::Classic {
+                checker: self.checker,
+            },
         };
+        let tester = Tester::new(
+            time_limit,
+            PRINT_LIMIT,
+            self.name.clone(),
+            self.solution,
+            runner,
+        );
         if crate::stress_requested() {
             return match self.stress {
                 Some(stress) => stress(&tester),
@@ -194,42 +183,47 @@ impl Task {
 
 /// The solution is run on "first" and the test, then on "second" and what the first run printed;
 /// the output of the second run goes to the checker.
-pub(crate) fn run_twice(
+pub(crate) fn run_twice<I: Io>(
     multi: bool,
-    checker: Checker,
-    mut input: Input,
-    expected: Option<Input>,
-    mut runner: SolutionRunner,
+    checker: Option<Checker<I>>,
+    input: &[u8],
+    expected: Option<&[u8]>,
+    mut runner: SolutionRunner<I>,
 ) -> Result<Option<i64>, String> {
-    let (mut sol, mut out) = runner.run();
     // the test starts with the line "first", as the statement shows it
-    read_line(&mut input);
-    out.print_line("first");
-    let test_count = if multi {
-        let t = input.read_size();
-        out.print_line(t);
-        Some(t)
-    } else {
-        None
-    };
-    let mut rest = Vec::new();
-    input.read_to_end(&mut rest).unwrap();
-    out.write_all(&rest).unwrap();
-    out.flush();
+    let mut rest = after_line(input);
+    let mut head = Vec::new();
+    if multi {
+        // the number of test cases, which both runs are given
+        let from = rest.iter().position(|c| !c.is_ascii_whitespace()).unwrap_or(rest.len());
+        let count = &rest[from..];
+        let len = count.iter().position(|c| c.is_ascii_whitespace()).unwrap_or(count.len());
+        head.extend_from_slice(&count[..len]);
+        head.push(b'\n');
+        rest = after_line(&count[len..]);
+    }
+
+    let (mut sol, mut out) = runner.run_raw();
+    let message = [b"first\n".as_slice(), &head, rest].concat();
+    out.write_all(&message).map_err(|e| e.to_string())?;
     while !runner.is_finished() {
         yield_now();
     }
     let mut first_output = Vec::new();
     sol.read_to_end(&mut first_output).unwrap();
 
-    let (mut sol, mut out) = runner.run();
-    out.print_line("second");
-    if let Some(t) = test_count {
-        out.print_line(t);
-    }
-    out.write_all(&first_output).unwrap();
-    out.flush();
+    let (mut sol, mut out) = runner.run_raw();
+    let message = [b"second\n".as_slice(), &head, &first_output].concat();
+    out.write_all(&message).map_err(|e| e.to_string())?;
     let mut answer = Vec::new();
     sol.read_to_end(&mut answer).unwrap();
-    checker(Input::slice(&rest), expected, Input::slice(&answer))
+    crate::classic::check(checker, rest, expected, &answer)
+}
+
+/// What follows the end of the current line; `\r\n` counts as one end of line.
+fn after_line(data: &[u8]) -> &[u8] {
+    match data.iter().position(|&c| c == b'\n') {
+        Some(at) => &data[at + 1..],
+        None => &[],
+    }
 }

@@ -3,7 +3,6 @@
 #![allow(unused_imports)]
 
 use algo_lib::io::input::Input;
-use tester::classic::EPS;
 
 /// The checker of the task: `input` is the test, `expected` the answer stored with it if there is
 /// one, `output` what the solution printed. `Ok(None)` accepts, `Ok(Some(score))` accepts with a
@@ -13,6 +12,8 @@ pub(crate) fn check(
     expected: Option<Input>,
     mut output: Input,
 ) -> Result<Option<i64>, String> {
-    // EPS.set(1e-6); return tester::classic::default_checker(input, expected, output);
+    // The output against the answer token by token, numbers within 1e-6 of each other (or check_eps_rel,
+    // or check_tokens for equal tokens):
+    // return tester::classic::check_eps_abs(1e-6);
     Ok(None)
 }

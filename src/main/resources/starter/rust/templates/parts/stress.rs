@@ -2,6 +2,7 @@
 #![allow(unused_mut)]
 #![allow(unused_imports)]
 
+use crate::TaskIo;
 use algo_lib::io::input::Input;
 use algo_lib::io::output::Output;
 use rand::Rng;
@@ -11,7 +12,7 @@ use tester::test_set::GeneratedTestSet;
 /// one, and that one is kept with the tests of the task.
 pub(crate) struct StressTest;
 
-impl GeneratedTestSet for StressTest {
+impl GeneratedTestSet<TaskIo> for StressTest {
     type TestId = usize;
 
     fn tests(&self) -> impl Iterator<Item = Self::TestId> {

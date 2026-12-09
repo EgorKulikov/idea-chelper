@@ -1,7 +1,5 @@
 use crate::print::print_interacting;
-use crate::{process_error, read_line, Outcome, Tester};
-use algo_lib::io::input::Input;
-use algo_lib::io::output::{Output, Writable};
+use crate::{process_error, Io, Outcome, Solution, Tester};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
@@ -11,14 +9,16 @@ use std::thread;
 use std::thread::JoinHandle;
 use std::time::Instant;
 
-pub struct SolutionRunner {
+/// Starts the solution for an interactor, and knows the test it is started on.
+pub struct SolutionRunner<I: Io> {
     handle: Option<JoinHandle<()>>,
     print_limit: usize,
-    solution: fn(Input, Output) -> bool,
+    solution: Solution<I>,
     task_dir: PathBuf,
+    test: Vec<u8>,
 }
 
-impl SolutionRunner {
+impl<I: Io> SolutionRunner<I> {
     /// Directory of the task being tested (`<workspace>/tasks/<task>`), where
     /// setters' interactor scripts and binaries are expected to live.
     pub fn task_dir(&self) -> &Path {
@@ -28,40 +28,50 @@ impl SolutionRunner {
     /// Runs the solution against an external interactor supplied by the
     /// problem setters: `command` is its command line (`["python3",
     /// "interactor.py", "input.txt"]`, `["./interactor", "input.txt",
-    /// "answer.txt"]`, ...), `input_file` the file it reads the test from, and
-    /// `input` the test data to put there. Relative paths resolve against
+    /// "answer.txt"]`, ...) and `input_file` the file it reads the test from,
+    /// where the test is put. Relative paths resolve against
     /// [`Self::task_dir`], which is also the interactor's working directory.
     /// See [`external_interactor`] for the wiring and the verdict rules.
     pub fn external(
         &mut self,
         command: &[&str],
         input_file: &str,
-        input: &mut Input,
     ) -> Result<Option<i64>, String> {
         let dir = self.task_dir.clone();
-        let (sol, out) = self.run();
-        external_interactor(&dir, command, input_file, input, sol, out)
+        let (sol, out) = self.run_raw();
+        external_interactor(&dir, command, input_file, &self.test, sol, out)
     }
 
     /// Runs the solution under a setters' *testing tool* of the Code Jam /
     /// Kattis kind, i.e. a script that starts the solution itself
     /// (`python3 testing_tool.py -f input.txt <program>`). Put the token
     /// `{solution}` where the tool expects the program to run (it is appended
-    /// when absent); `input` is written to `input_file`, which is also fed to
+    /// when absent); the test is written to `input_file`, which is also fed to
     /// the tool's stdin for tools that read the test from there. See
     /// [`external_testing_tool`] for the mechanism and the verdict rules.
     pub fn external_tool(
         &mut self,
         command: &[&str],
         input_file: &str,
-        input: &mut Input,
     ) -> Result<Option<i64>, String> {
         let dir = self.task_dir.clone();
-        let (sol, out) = self.run();
-        external_testing_tool(&dir, command, input_file, input, sol, out)
+        let (sol, out) = self.run_raw();
+        external_testing_tool(&dir, command, input_file, &self.test, sol, out)
     }
 
-    pub fn run(&mut self) -> (Input, Output<'static>) {
+    /// Starts the solution, after waiting for the one started before to finish, and returns what
+    /// it prints, to be read, and what it reads, to be printed to.
+    pub fn run(&mut self) -> (I::Input<'static>, I::Output<'static>) {
+        let (sol, out) = self.run_raw();
+        (
+            I::input_from_read(Box::new(sol)),
+            I::output_to_write(Box::new(out)),
+        )
+    }
+
+    /// As [`Self::run`], with what the solution prints and reads as plain streams. Every `write`
+    /// reaches the solution at once.
+    pub fn run_raw(&mut self) -> (impl Read + Send + 'static, impl Write + Send + 'static) {
         self.join();
         let (snd1, rcv1) = std::sync::mpsc::channel();
         let (snd2, rcv2) = std::sync::mpsc::channel();
@@ -71,16 +81,18 @@ impl SolutionRunner {
             let read_delegate = ReadDelegate::new(rcv2);
             let write_delegate = WriteDelegate::new(snd1, "> ", pl);
             sol(
-                Input::delegate(read_delegate),
-                Output::delegate(write_delegate),
+                I::input_from_read(Box::new(read_delegate)),
+                I::output_to_write(Box::new(write_delegate)),
             );
         }));
         let read_delegate = ReadDelegate::new(rcv1);
         let write_delegate = WriteDelegate::new(snd2, "< ", self.print_limit);
-        (
-            Input::delegate(read_delegate),
-            Output::delegate(write_delegate),
-        )
+        (read_delegate, write_delegate)
+    }
+
+    /// The test the solution is being run on.
+    pub fn test(&self) -> &[u8] {
+        &self.test
     }
 
     pub fn join(&mut self) {
@@ -94,15 +106,15 @@ impl SolutionRunner {
     }
 }
 
-impl Drop for SolutionRunner {
+impl<I: Io> Drop for SolutionRunner<I> {
     fn drop(&mut self) {
         self.join();
     }
 }
 
-pub(crate) fn run_single_test_interactive(
-    tester: &Tester,
-    interactor: impl Fn(Input, Option<Input>, SolutionRunner) -> Result<Option<i64>, String>
+pub(crate) fn run_single_test_interactive<I: Io>(
+    tester: &Tester<I>,
+    interactor: impl Fn(&[u8], Option<&[u8]>, SolutionRunner<I>) -> Result<Option<i64>, String>
         + std::panic::RefUnwindSafe,
     input: &[u8],
     expected: Option<&[u8]>,
@@ -119,8 +131,9 @@ pub(crate) fn run_single_test_interactive(
             print_limit,
             solution,
             task_dir: PathBuf::from(crate::task_directory(&tester.task_folder)),
+            test: input.to_vec(),
         };
-        interactor(Input::slice(input), expected.map(Input::slice), runner)
+        interactor(input, expected, runner)
     }) {
         Ok(res) => match res {
             Ok(score) => {
@@ -147,30 +160,36 @@ pub(crate) fn run_single_test_interactive(
     }
 }
 
-pub fn std_interactor(
-    _sol_input: Input,
-    _expected: Option<Input>,
-    mut runner: SolutionRunner,
-) -> Result<Option<i64>, String> {
-    let (mut _sol, mut out) = runner.run();
-    let mut input = Input::stdin();
-    while !input.is_exhausted() {
-        let line = read_line(&mut input);
+/// The interactor of a task that has none: what is typed in the console goes to the solution,
+/// and the line `@@@` starts the solution anew.
+pub(crate) fn std_interactor<I: Io>(mut runner: SolutionRunner<I>) -> Result<Option<i64>, String> {
+    let (mut _sol, mut out) = runner.run_raw();
+    for line in std::io::stdin().lock().split(b'\n') {
+        let Ok(line) = line else { break };
+        let mut line = line.trim_ascii_start().to_vec();
+        if line.last() == Some(&b'\r') {
+            line.pop();
+        }
+        if line.is_empty() {
+            continue;
+        }
         if runner.is_finished() {
             break;
         }
         if line.as_slice() == b"@@@" {
-            (_sol, out) = runner.run();
+            (_sol, out) = runner.run_raw();
         }
-        out.print_line(Bytes(&line));
-        out.flush();
+        line.push(b'\n');
+        if out.write_all(&line).is_err() {
+            break;
+        }
     }
     Ok(None)
 }
 
 /// Runs an external interactor process and connects it with the solution.
 ///
-/// 1. `input` is written to `input_file` (the test the interactor works from).
+/// 1. `test` is written to `input_file` (the test the interactor works from).
 /// 2. `command[0]` is spawned with `command[1..]` as arguments and `dir` as the
 ///    working directory; relative paths in `command[0]` and `input_file` are
 ///    resolved against `dir`.
@@ -183,21 +202,21 @@ pub fn std_interactor(
 ///    wrong answer with the interactor's stderr as the message. Its stderr is
 ///    echoed on success too, since testlib prints the "ok" comment there.
 ///
-/// `sol` and `out` are the pair returned by [`SolutionRunner::run`]; use
+/// `sol` and `out` are the pair returned by [`SolutionRunner::run_raw`]; use
 /// [`SolutionRunner::external`] unless you need to build the streams yourself
 /// (for example to run the solution several times against one interactor).
 pub fn external_interactor(
     dir: &Path,
     command: &[&str],
     input_file: &str,
-    input: &mut Input,
-    sol: Input,
-    out: Output<'static>,
+    test: &[u8],
+    sol: impl Read + Send + 'static,
+    out: impl Write,
 ) -> Result<Option<i64>, String> {
     let (program, args) = command
         .split_first()
         .ok_or_else(|| "external interactor: empty command line".to_string())?;
-    write_test_file(dir, input_file, input)?;
+    write_test_file(dir, input_file, test)?;
     let program_path = resolve_program(dir, program);
     let mut child = Command::new(&program_path)
         .args(args)
@@ -217,7 +236,7 @@ pub fn external_interactor(
     let stderr_reader = collect(child.stderr.take().unwrap());
     // solution -> interactor (dropping the pipe at the end gives it EOF)
     let to_interactor = pump_solution(sol, child_stdin, |_| {});
-    // interactor -> solution, on this thread (`Output` is not `Send`)
+    // interactor -> solution, on this thread
     pump_to_solution(child_stdout, out);
     // the solution has its EOF now; once it finishes, its side of the pipe is
     // dropped and the interactor sees EOF too (needed before waiting on it)
@@ -228,13 +247,9 @@ pub fn external_interactor(
 }
 
 /// Writes the test to `dir/input_file` and returns the path.
-fn write_test_file(dir: &Path, input_file: &str, input: &mut Input) -> Result<PathBuf, String> {
-    let mut test = Vec::new();
-    input
-        .read_to_end(&mut test)
-        .map_err(|e| format!("external interactor: cannot read test input: {e}"))?;
+fn write_test_file(dir: &Path, input_file: &str, test: &[u8]) -> Result<PathBuf, String> {
     let input_path = dir.join(input_file);
-    std::fs::write(&input_path, &test).map_err(|e| {
+    std::fs::write(&input_path, test).map_err(|e| {
         format!(
             "external interactor: cannot write {}: {e}",
             input_path.display()
@@ -254,22 +269,24 @@ fn resolve_program(dir: &Path, program: &str) -> PathBuf {
     }
 }
 
-/// Forwards the solution's output line by line into `sink` until the solution
+/// Forwards the solution's output, as it is flushed, into `sink` until the solution
 /// finishes or the sink is closed, then calls `finish` (e.g. to half-close a
 /// socket so the other side sees EOF) and returns the sink.
 fn pump_solution<W: Write + Send + 'static>(
-    mut sol: Input,
+    mut sol: impl Read + Send + 'static,
     mut sink: W,
     finish: fn(&mut W),
 ) -> JoinHandle<W> {
     thread::spawn(move || {
-        while !sol.is_exhausted() {
-            let line = read_line(&mut sol);
-            if sink.write_all(&line).is_err()
-                || sink.write_all(b"\n").is_err()
-                || sink.flush().is_err()
-            {
-                break;
+        let mut buf = [0u8; 1 << 12];
+        loop {
+            match sol.read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(len) => {
+                    if sink.write_all(&buf[..len]).is_err() || sink.flush().is_err() {
+                        break;
+                    }
+                }
             }
         }
         finish(&mut sink);
@@ -278,14 +295,16 @@ fn pump_solution<W: Write + Send + 'static>(
 }
 
 /// Forwards lines from `source` to the solution's input, then closes it.
-fn pump_to_solution<R: Read>(source: R, mut out: Output<'static>) {
+fn pump_to_solution<R: Read>(source: R, mut out: impl Write) {
     for line in BufReader::new(source).split(b'\n') {
         let Ok(mut line) = line else { break };
         if line.last() == Some(&b'\r') {
             line.pop();
         }
-        out.print_line(Bytes(&line));
-        out.flush();
+        line.push(b'\n');
+        if out.write_all(&line).is_err() {
+            break;
+        }
     }
     drop(out);
 }
@@ -392,14 +411,14 @@ pub fn external_testing_tool(
     dir: &Path,
     command: &[&str],
     input_file: &str,
-    input: &mut Input,
-    sol: Input,
-    out: Output<'static>,
+    test: &[u8],
+    sol: impl Read + Send + 'static,
+    out: impl Write,
 ) -> Result<Option<i64>, String> {
     let (program, args) = command
         .split_first()
         .ok_or_else(|| "testing tool: empty command line".to_string())?;
-    let input_path = write_test_file(dir, input_file, input)?;
+    let input_path = write_test_file(dir, input_file, test)?;
     let listener = TcpListener::bind("127.0.0.1:0")
         .map_err(|e| format!("testing tool: cannot open a local socket: {e}"))?;
     let port = listener.local_addr().unwrap().port().to_string();
@@ -495,15 +514,6 @@ fn wait_child(child: &mut Child) -> Result<std::process::ExitStatus, String> {
         .map_err(|e| format!("external interactor: wait failed: {e}"))
 }
 
-/// Raw bytes as a [`Writable`] line, for forwarding the interactor's output verbatim.
-pub(crate) struct Bytes<'a>(pub &'a [u8]);
-
-impl Writable for Bytes<'_> {
-    fn write(&self, output: &mut Output) {
-        output.write_all(self.0).unwrap();
-    }
-}
-
 struct ReadDelegate {
     rcv: Receiver<Vec<u8>>,
     cur_buf: Vec<u8>,
@@ -573,7 +583,10 @@ impl Write for WriteDelegate {
                 }
             }
         }
-        self.snd.send(buf.to_vec()).unwrap();
+        // the other side may be gone: a solution that finished reads nothing more
+        if self.snd.send(buf.to_vec()).is_err() {
+            return Err(std::io::ErrorKind::BrokenPipe.into());
+        }
         Ok(buf.len())
     }
 
@@ -585,30 +598,74 @@ impl Write for WriteDelegate {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use algo_lib::io::input::Input;
-    use algo_lib::io::output::Output;
+
+    /// The least there can be of an input and an output: the tests need no more.
+    struct Input(Box<dyn Read + Send>);
+    struct Output(Box<dyn Write>);
+    struct TestIo;
+
+    impl Io for TestIo {
+        type Input<'a> = Input;
+        type Output<'a> = Output;
+
+        fn input_from_slice(data: &[u8]) -> Input {
+            Input(Box::new(std::io::Cursor::new(data.to_vec())))
+        }
+
+        fn input_from_read(read: Box<dyn Read + Send>) -> Input {
+            Input(read)
+        }
+
+        fn output_to_vec(_buf: &mut Vec<u8>) -> Output {
+            unreachable!()
+        }
+
+        fn output_to_write(write: Box<dyn Write>) -> Output {
+            Output(write)
+        }
+
+        fn flush(_output: &mut Output) {}
+    }
+
+    impl Input {
+        /// The next number: digits up to the end of the line.
+        fn read(&mut self) -> i64 {
+            let mut number = String::new();
+            let mut c = [0u8];
+            while self.0.read(&mut c).unwrap() == 1 && c[0] != b'\n' {
+                number.push(c[0] as char);
+            }
+            number.trim().parse().unwrap()
+        }
+    }
+
+    impl Output {
+        fn print_line(&mut self, line: String) {
+            let _ = self.0.write_all(format!("{line}\n").as_bytes());
+        }
+    }
 
     /// Reads `n` from the interactor and answers `2n`.
     fn doubler(mut input: Input, mut out: Output) -> bool {
-        let n: i64 = input.read();
-        out.print_line(2 * n);
-        out.flush();
+        let n = input.read();
+        out.print_line((2 * n).to_string());
         true
     }
 
     /// Answers `n + 1` instead.
     fn off_by_one(mut input: Input, mut out: Output) -> bool {
-        let n: i64 = input.read();
-        out.print_line(n + 1);
-        out.flush();
+        let n = input.read();
+        out.print_line((n + 1).to_string());
         true
     }
 
     /// A shell interactor: reads `n` from the test file given as `$1`, sends it
     /// to the solution, and accepts exactly `2n` back.
+    const TEST: &[u8] = b"21\n";
+
     const INTERACTOR: &str = r#"read n < "$1"; echo "$n"; read ans; if [ "$ans" = "$((n * 2))" ]; then echo "ok $ans" >&2; exit 0; fi; echo "wrong answer: expected $((n * 2)), got $ans" >&2; exit 1"#;
 
-    fn runner(solution: fn(Input, Output) -> bool, name: &str) -> SolutionRunner {
+    fn runner(solution: Solution<TestIo>, name: &str, test: &[u8]) -> SolutionRunner<TestIo> {
         // one directory per test: they run in parallel and all write input.txt
         let dir =
             std::env::temp_dir().join(format!("tester_external_{}_{name}", std::process::id()));
@@ -618,18 +675,16 @@ mod tests {
             print_limit: 0,
             solution,
             task_dir: dir,
+            test: test.to_vec(),
         }
     }
 
     #[test]
     fn external_interactor_accepts_correct_solution() {
-        let mut runner = runner(doubler, "external_interactor_accepts_correct_solution");
-        let mut input = Input::slice(b"21\n");
+        let mut runner = runner(doubler, "external_interactor_accepts_correct_solution", TEST);
         let res = runner.external(
             &["sh", "-c", INTERACTOR, "sh", "input.txt"],
-            "input.txt",
-            &mut input,
-        );
+            "input.txt");
         assert_eq!(res, Ok(None));
         assert_eq!(
             std::fs::read_to_string(runner.task_dir().join("input.txt")).unwrap(),
@@ -639,13 +694,10 @@ mod tests {
 
     #[test]
     fn external_interactor_reports_wrong_answer() {
-        let mut runner = runner(off_by_one, "external_interactor_reports_wrong_answer");
-        let mut input = Input::slice(b"21\n");
+        let mut runner = runner(off_by_one, "external_interactor_reports_wrong_answer", TEST);
         let res = runner.external(
             &["sh", "-c", INTERACTOR, "sh", "input.txt"],
-            "input.txt",
-            &mut input,
-        );
+            "input.txt");
         let err = res.unwrap_err();
         assert!(err.contains("expected 42, got 22"), "{err}");
     }
@@ -670,7 +722,7 @@ print(f"wrong answer: expected {2 * n}, got {ans}"); sys.exit(1)
         vec!["python3", tool_file, "-f", "input.txt", "{solution}"]
     }
 
-    fn write_tool(runner: &SolutionRunner) -> String {
+    fn write_tool(runner: &SolutionRunner<TestIo>) -> String {
         let path = runner.task_dir().join("mock_tool.py");
         std::fs::write(&path, TOOL).unwrap();
         path.to_string_lossy().into_owned()
@@ -678,30 +730,25 @@ print(f"wrong answer: expected {2 * n}, got {ans}"); sys.exit(1)
 
     #[test]
     fn external_tool_accepts_correct_solution() {
-        let mut runner = runner(doubler, "external_tool_accepts_correct_solution");
+        let mut runner = runner(doubler, "external_tool_accepts_correct_solution", TEST);
         let tool = write_tool(&runner);
-        let mut input = Input::slice(b"21\n");
-        let res = runner.external_tool(&tool_cmd(&tool), "input.txt", &mut input);
+        let res = runner.external_tool(&tool_cmd(&tool), "input.txt");
         assert_eq!(res, Ok(None));
     }
 
     #[test]
     fn external_tool_reports_wrong_answer() {
-        let mut runner = runner(off_by_one, "external_tool_reports_wrong_answer");
+        let mut runner = runner(off_by_one, "external_tool_reports_wrong_answer", TEST);
         let tool = write_tool(&runner);
-        let mut input = Input::slice(b"21\n");
         let err = runner
-            .external_tool(&tool_cmd(&tool), "input.txt", &mut input)
+            .external_tool(&tool_cmd(&tool), "input.txt")
             .unwrap_err();
         assert!(err.contains("expected 42, got 22"), "{err}");
     }
 
     #[test]
     fn external_tool_reports_tool_that_never_starts_the_solution() {
-        let mut runner = runner(
-            doubler,
-            "external_tool_reports_tool_that_never_starts_the_solution",
-        );
+        let mut runner = runner(doubler, "external_tool_reports_tool_that_never_starts_the_solution", TEST);
         let path = runner.task_dir().join("broken_tool.py");
         std::fs::write(
             &path,
@@ -709,9 +756,8 @@ print(f"wrong answer: expected {2 * n}, got {ans}"); sys.exit(1)
         )
         .unwrap();
         let tool = path.to_string_lossy().into_owned();
-        let mut input = Input::slice(b"21\n");
         let err = runner
-            .external_tool(&["python3", &tool, "{solution}"], "input.txt", &mut input)
+            .external_tool(&["python3", &tool, "{solution}"], "input.txt")
             .unwrap_err();
         assert!(err.contains("bad input"), "{err}");
     }
@@ -720,18 +766,17 @@ print(f"wrong answer: expected {2 * n}, got {ans}"); sys.exit(1)
     /// number of balls, answers each guess with the squared distance to the
     /// closest remaining ball, and expects the solution to exit once all are found.
     fn dragon_balls_cheater(mut input: Input, mut out: Output) -> bool {
-        let n: usize = input.read();
+        let n = input.read() as usize;
         let balls = [(10, 20), (100023, 43)];
         for &(x, y) in balls.iter().take(n) {
-            out.print_line((x, y));
-            out.flush();
-            let _d: i64 = input.read();
+            out.print_line(format!("{x} {y}"));
+            let _d = input.read();
         }
         true
     }
 
     fn dragon_balls_quitter(mut input: Input, _out: Output) -> bool {
-        let _n: usize = input.read();
+        let _n = input.read();
         true
     }
 
@@ -742,13 +787,11 @@ print(f"wrong answer: expected {2 * n}, got {ans}"); sys.exit(1)
             return;
         };
         let cmd = ["python3", tool.as_str(), "-f", "balls.txt", "{solution}"];
-        let mut ok = runner(dragon_balls_cheater, "dragonballs_ok");
-        let mut input = Input::slice(b"2\n10 20\n100023 43\n");
-        assert_eq!(ok.external_tool(&cmd, "balls.txt", &mut input), Ok(None));
-        let mut quit = runner(dragon_balls_quitter, "dragonballs_quit");
-        let mut input = Input::slice(b"2\n10 20\n100023 43\n");
+        let mut ok = runner(dragon_balls_cheater, "dragonballs_ok", b"2\n10 20\n100023 43\n");
+        assert_eq!(ok.external_tool(&cmd, "balls.txt"), Ok(None));
+        let mut quit = runner(dragon_balls_quitter, "dragonballs_quit", b"2\n10 20\n100023 43\n");
         let err = quit
-            .external_tool(&cmd, "balls.txt", &mut input)
+            .external_tool(&cmd, "balls.txt")
             .unwrap_err();
         assert!(
             err.contains("closed output pipe") || err.contains("points remaining"),
@@ -758,14 +801,11 @@ print(f"wrong answer: expected {2 * n}, got {ans}"); sys.exit(1)
 
     #[test]
     fn external_interactor_reports_missing_program() {
-        let mut runner = runner(doubler, "external_interactor_reports_missing_program");
-        let mut input = Input::slice(b"1\n");
+        let mut runner = runner(doubler, "external_interactor_reports_missing_program", b"1\n");
         let err = runner
             .external(
                 &["./no_such_interactor", "input.txt"],
-                "input.txt",
-                &mut input,
-            )
+                "input.txt")
             .unwrap_err();
         assert!(err.contains("cannot start"), "{err}");
     }

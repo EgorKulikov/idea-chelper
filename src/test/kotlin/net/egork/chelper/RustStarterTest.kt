@@ -108,7 +108,7 @@ class RustStarterTest : JavaCodeInsightFixtureTestCase() {
         assertFalse(output, output.contains("failed"))
         val submission = File(root, "main/src/main.rs").readText()
         assertTrue(submission, submission.contains("fn solve(") && submission.contains("pub struct Input"))
-        assertFalse(submission, submission.contains("tester::"))
+        assertFalse(submission, submission.contains("tester::") || submission.contains("TaskIo"))
         assertEquals("7\n", run("cargo", "run", "--quiet", "--package", "main", input = "1\n3 4\n").takeLast(2))
     }
 

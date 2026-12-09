@@ -262,7 +262,10 @@ offers to create what tasks need (the box is ticked; OK does it):
 - `templates/`: the templates of a task and of its parts, see [below](#what-a-workspace-provides);
 - `algo_lib/`: a small library with `Input`, `Output` and the test types, to grow your own in. What a
   solution uses of it is put into its submission;
-- `tester/`: the crate that runs a task on its tests and talks to the IDE;
+- `tester/`: the crate that runs a task on its tests and talks to the IDE. It does not depend on the
+  library: `main.rs` of a task tells it what the input and the output of a solution are and how to make
+  them (`TaskIo`, an implementation of `tester::Io`: an input from bytes and from a reader, an output to a
+  vector and to a writer, and flushing an output), so with another library only the templates change;
 - `main/`: where the submission of the task built last is written (`main/src/main.rs`);
 - `Cargo.toml`: a workspace of these, or, if the project has a manifest, the workspace section added to it.
 

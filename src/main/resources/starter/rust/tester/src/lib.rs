@@ -6,8 +6,7 @@ use std::time::Duration;
 
 use crate::classic::run_single_test_classic;
 use crate::interactive::{run_single_test_interactive, SolutionRunner};
-use algo_lib::io::input::Input;
-use algo_lib::io::output::Output;
+use std::io::Read;
 #[cfg(not(feature = "test"))]
 use test_set::GeneratedTests;
 use test_set::{GeneratedTestSet, SampleTests, TestSet};
@@ -19,6 +18,62 @@ mod task;
 pub mod test_set;
 
 pub use task::Task;
+
+/// The input and output types of the solutions, and how the tester makes them. The tester knows
+/// nothing else about them: it deals in bytes, and hands the solution, the checker, the interactor
+/// and the test generators of a task what these functions make. `main.rs` of a task implements it
+/// for the library the workspace has:
+///
+/// ```ignore
+/// struct TaskIo;
+///
+/// impl tester::Io for TaskIo {
+///     type Input<'a> = Input;
+///     type Output<'a> = Output<'a>;
+///
+///     fn input_from_slice(data: &[u8]) -> Input {
+///         Input::slice(data)
+///     }
+///     ...
+/// }
+/// ```
+pub trait Io: 'static {
+    type Input<'a>;
+    type Output<'a>;
+
+    /// An input that reads the bytes.
+    fn input_from_slice(data: &[u8]) -> Self::Input<'_>;
+    /// An input that reads from the reader as it is asked to: the other side of an interaction.
+    fn input_from_read(read: Box<dyn Read + Send>) -> Self::Input<'static>;
+    /// An output that prints to the vector.
+    fn output_to_vec(buf: &mut Vec<u8>) -> Self::Output<'_>;
+    /// An output that prints to the writer: the other side of an interaction.
+    fn output_to_write(write: Box<dyn Write>) -> Self::Output<'static>;
+    /// Writes out what the output still holds. The tester calls it for an output a test generator
+    /// printed to; a solution, a checker and an interactor own their outputs and flush them.
+    fn flush(output: &mut Self::Output<'_>);
+}
+
+/// The solution of a task: reads the input, prints to the output and flushes it, and says whether
+/// the input was read to its end.
+pub type Solution<I> = for<'a> fn(<I as Io>::Input<'a>, <I as Io>::Output<'a>) -> bool;
+
+/// A checker gets the test, the answer stored with it if there is one, and what the solution
+/// printed. `Ok(None)` accepts, `Ok(Some(score))` accepts with a score, `Err(message)` is a wrong
+/// answer.
+pub type Checker<I> = for<'a> fn(
+    <I as Io>::Input<'a>,
+    Option<<I as Io>::Input<'a>>,
+    <I as Io>::Input<'a>,
+) -> Result<Option<i64>, String>;
+
+/// An interactor gets the test, the answer stored with it if there is one, and the runner that
+/// starts the solution.
+pub type Interactor<I> = for<'a> fn(
+    <I as Io>::Input<'a>,
+    Option<<I as Io>::Input<'a>>,
+    SolutionRunner<I>,
+) -> Result<Option<i64>, String>;
 
 /// Absolute path of the cargo workspace root, located by walking up from the
 /// process's current working directory until a `Cargo.toml` with a
@@ -153,92 +208,55 @@ pub enum Outcome {
     },
 }
 
-pub enum Runner {
-    Classic {
-        checker: fn(Input, Option<Input>, Input) -> Result<Option<i64>, String>,
-    },
-    Interactive {
-        interactor: fn(Input, Option<Input>, SolutionRunner) -> Result<Option<i64>, String>,
-    },
-    /// The solution is run twice, the second time on what the first run printed: see
-    /// [`Tester::new_run_twice`].
+/// How the solution is run on a test and judged.
+pub enum Runner<I: Io> {
+    /// On the test, its output given to the checker; without one the output is compared with the
+    /// answer token by token.
+    Classic { checker: Option<Checker<I>> },
+    /// By the interactor; without one the solution is talked to from the console.
+    Interactive { interactor: Option<Interactor<I>> },
+    /// Twice, the second time on what the first run printed: the solution is run on the line
+    /// `first` and the test, then on the line `second` and what the first run printed, and the
+    /// checker gets the output of the second run. With `multi` the test starts with the number of
+    /// test cases, which both runs are given.
     RunTwice {
         multi: bool,
-        checker: fn(Input, Option<Input>, Input) -> Result<Option<i64>, String>,
+        checker: Option<Checker<I>>,
     },
 }
 
-pub struct Tester {
+impl<I: Io> Clone for Runner<I> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<I: Io> Copy for Runner<I> {}
+
+pub struct Tester<I: Io> {
     pub(crate) time_limit: u64,
     pub(crate) print_limit: usize,
     pub(crate) task_folder: String,
-    pub(crate) solution: fn(Input, Output) -> bool,
-    runner: Runner,
+    pub(crate) solution: Solution<I>,
+    runner: Runner<I>,
 }
 
-impl Tester {
-    /// Construct a classic-mode tester.
-    ///
-    /// `checker` returns `Ok(None)` when the test passes without a score,
-    /// `Ok(Some(n))` when it passes with score `n`, or `Err(msg)` when the
-    /// answer is wrong (terminates the test set with that message). Heuristic
-    /// problems that should keep running on invalid output return
-    /// `Ok(Some(0))` instead of `Err`.
-    pub fn new_classic(
+impl<I: Io> Tester<I> {
+    /// `time_limit` is in milliseconds, `print_limit` is how much of a test and of an output is
+    /// shown, `task_folder` the directory of the task among the tasks of the workspace.
+    pub fn new(
         time_limit: u64,
         print_limit: usize,
         task_folder: String,
-        solution: fn(Input, Output) -> bool,
-        checker: fn(Input, Option<Input>, Input) -> Result<Option<i64>, String>,
+        solution: Solution<I>,
+        runner: Runner<I>,
     ) -> Self {
         Self {
             time_limit,
             print_limit,
             task_folder,
             solution,
-            runner: Runner::Classic { checker },
-        }
-    }
-
-    /// Construct an interactive-mode tester.
-    ///
-    /// `interactor` returns `Ok(None)` when the test passes without a score,
-    /// `Ok(Some(n))` when it passes with score `n`, or `Err(msg)` when the
-    /// session is wrong (terminates the test set with that message).
-    pub fn new_interactive(
-        time_limit: u64,
-        print_limit: usize,
-        task_folder: String,
-        solution: fn(Input, Output) -> bool,
-        interactor: fn(Input, Option<Input>, SolutionRunner) -> Result<Option<i64>, String>,
-    ) -> Self {
-        Self {
-            time_limit,
-            print_limit,
-            task_folder,
-            solution,
-            runner: Runner::Interactive { interactor },
-        }
-    }
-
-    /// Construct a tester for a "run twice" task: the solution is run on the line `first` and the
-    /// test, then on the line `second` and what the first run printed, and `checker` gets the
-    /// output of the second run. With `multi` the test starts with the number of test cases,
-    /// which both runs are given.
-    pub fn new_run_twice(
-        time_limit: u64,
-        print_limit: usize,
-        task_folder: String,
-        solution: fn(Input, Output) -> bool,
-        multi: bool,
-        checker: fn(Input, Option<Input>, Input) -> Result<Option<i64>, String>,
-    ) -> Self {
-        Self {
-            time_limit,
-            print_limit,
-            task_folder,
-            solution,
-            runner: Runner::RunTwice { multi, checker },
+            runner,
         }
     }
 
@@ -250,7 +268,7 @@ impl Tester {
     }
 
     #[cfg(feature = "test")]
-    pub fn test_generated<Set: GeneratedTestSet>(
+    pub fn test_generated<Set: GeneratedTestSet<I>>(
         &self,
         _name: &str,
         _print_details: bool,
@@ -260,7 +278,7 @@ impl Tester {
     }
 
     #[cfg(not(feature = "test"))]
-    pub fn test_generated<Set: GeneratedTestSet>(
+    pub fn test_generated<Set: GeneratedTestSet<I>>(
         &self,
         name: &str,
         print_details: bool,
@@ -273,6 +291,7 @@ impl Tester {
             name: name.to_string(),
             print_details,
             set,
+            io: std::marker::PhantomData::<I>,
         };
         self.test(test_set)
     }
@@ -501,7 +520,14 @@ impl Tester {
             }
             Runner::Interactive { interactor } => run_single_test_interactive(
                 self,
-                interactor,
+                move |input, expected, runner| match interactor {
+                    Some(interactor) => interactor(
+                        I::input_from_slice(input),
+                        expected.map(I::input_from_slice),
+                        runner,
+                    ),
+                    None => interactive::std_interactor(runner),
+                },
                 input,
                 expected,
                 test_set.print_details(),
@@ -518,7 +544,7 @@ impl Tester {
         }
     }
 
-    fn trim<'a>(&self, s: &'a [u8]) -> &'a [u8] {
+    pub(crate) fn trim<'a>(&self, s: &'a [u8]) -> &'a [u8] {
         if s.len() > self.print_limit {
             &s[..self.print_limit]
         } else {
@@ -536,16 +562,4 @@ pub(crate) fn process_error(err: Box<dyn Any + Send>) -> Outcome {
             panic_reason: String::new(),
         },
     }
-}
-
-/// The rest of the current line, without its end; `\r\n` counts as one end of line.
-pub(crate) fn read_line(input: &mut Input) -> Vec<u8> {
-    let mut line = Vec::new();
-    while let Some(c) = input.get() {
-        if c == b'\n' {
-            break;
-        }
-        line.push(c);
-    }
-    line
 }

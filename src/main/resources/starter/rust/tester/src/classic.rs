@@ -1,13 +1,11 @@
 use crate::print::{print_diff, print_output};
 use crate::test_set::TestSet;
-use crate::{process_error, Outcome, Tester};
-use algo_lib::io::input::Input;
-use algo_lib::io::output::Output;
-use std::cell::Cell;
+use crate::{process_error, Checker, Io, Outcome, Tester};
+use std::cell::RefCell;
 
-pub(crate) fn run_single_test_classic<T: TestSet>(
-    tester: &Tester,
-    checker: fn(Input, Option<Input>, Input) -> Result<Option<i64>, String>,
+pub(crate) fn run_single_test_classic<I: Io, T: TestSet>(
+    tester: &Tester<I>,
+    checker: Option<Checker<I>>,
     input: &[u8],
     expected: Option<&[u8]>,
     test_set: &T,
@@ -18,18 +16,14 @@ pub(crate) fn run_single_test_classic<T: TestSet>(
         let input = *input;
         let started = std::time::Instant::now();
         let mut output = Vec::new();
-        let is_exhausted = (tester.solution)(Input::slice(input), Output::buf(&mut output));
+        let is_exhausted =
+            (tester.solution)(I::input_from_slice(input), I::output_to_vec(&mut output));
         let res = started.elapsed();
         (output, res, is_exhausted)
     }) {
         Ok((output, duration, is_exhausted)) => {
             test_set.save_output(test_id, &output);
-            let input = *input;
-            let checker_result = (checker)(
-                Input::slice(input),
-                expected.map(Input::slice),
-                Input::slice(output.as_slice()),
-            );
+            let checker_result = check(checker, input, expected, &output);
             if let Err(checker_output) = checker_result {
                 (
                     Outcome::WrongAnswer {
@@ -69,107 +63,111 @@ pub(crate) fn run_single_test_classic<T: TestSet>(
     outcome
 }
 
-pub fn default_checker(
-    _input: Input,
-    expected: Option<Input>,
-    mut actual: Input,
-) -> Result<Option<i64>, String> {
-    if expected.is_none() {
-        return Ok(None);
-    }
-    let mut expected = expected.unwrap();
-    let mut token_num = 0;
-    loop {
-        let expected_token = expected.next_token();
-        let actual_token = actual.next_token();
-        if expected_token != actual_token {
-            if expected_token.is_none() {
-                return Err(format!("Expected has only {} tokens", token_num));
-            } else if actual_token.is_none() {
-                return Err(format!("Actual has only {} tokens", token_num));
-            } else {
-                return Err(format!(
-                    "Token #{} differs, expected {}, actual {}",
-                    token_num,
-                    String::from_utf8(expected_token.unwrap()).unwrap(),
-                    String::from_utf8(actual_token.unwrap()).unwrap()
-                ));
-            }
-        }
-        token_num += 1;
-        if actual_token.is_none() {
-            break;
-        }
-    }
-    Ok(None)
-}
-
 thread_local! {
-    pub static EPS: Cell<f64> = const { Cell::new(1e-9) };
+    /// The answer and the output of the test being checked, for the checkers below.
+    static CHECKED: RefCell<Option<(Option<Vec<u8>>, Vec<u8>)>> = const { RefCell::new(None) };
 }
 
-fn default_checker_eps(
-    expected: Option<Input>,
-    mut actual: Input,
-    check_real: impl Fn(f64, f64) -> bool,
+/// Runs the checker of the task on a test, or compares the tokens when the task has none.
+pub(crate) fn check<I: Io>(
+    checker: Option<Checker<I>>,
+    input: &[u8],
+    expected: Option<&[u8]>,
+    output: &[u8],
 ) -> Result<Option<i64>, String> {
-    if expected.is_none() {
+    let Some(checker) = checker else {
+        return compare(expected, output, |_, _| false);
+    };
+    CHECKED.with(|checked| {
+        *checked.borrow_mut() = Some((expected.map(|e| e.to_vec()), output.to_vec()));
+    });
+    checker(
+        I::input_from_slice(input),
+        expected.map(I::input_from_slice),
+        I::input_from_slice(output),
+    )
+}
+
+fn compare_checked(same_real: impl Fn(f64, f64) -> bool) -> Result<Option<i64>, String> {
+    CHECKED.with(|checked| match checked.borrow().as_ref() {
+        Some((expected, output)) => compare(expected.as_deref(), output, same_real),
+        None => Err("No test is being checked".to_string()),
+    })
+}
+
+/// For a checker to return: compares what the solution printed on the test being checked with the
+/// answer of the test token by token, as is done for a task without a checker. A test without an
+/// answer passes.
+pub fn check_tokens() -> Result<Option<i64>, String> {
+    compare_checked(|_, _| false)
+}
+
+/// As [`check_tokens`], but tokens that are numbers may differ by `eps`.
+pub fn check_eps_abs(eps: f64) -> Result<Option<i64>, String> {
+    compare_checked(|expected, actual| (expected - actual).abs() < eps)
+}
+
+/// As [`check_tokens`], but tokens that are numbers may differ by `eps`, relative to the expected
+/// number when that is more than 1.
+pub fn check_eps_rel(eps: f64) -> Result<Option<i64>, String> {
+    compare_checked(|expected, actual| (expected - actual).abs() < eps * expected.abs().max(1.))
+}
+
+fn tokens(data: &[u8]) -> impl Iterator<Item = &[u8]> {
+    data.split(|c| c.is_ascii_whitespace())
+        .filter(|token| !token.is_empty())
+}
+
+fn compare(
+    expected: Option<&[u8]>,
+    actual: &[u8],
+    same_real: impl Fn(f64, f64) -> bool,
+) -> Result<Option<i64>, String> {
+    let Some(expected) = expected else {
         return Ok(None);
-    }
-    let mut expected = expected.unwrap();
+    };
+    let mut expected = tokens(expected);
+    let mut actual = tokens(actual);
     let mut token_num = 0;
     loop {
-        let expected_token = expected.next_token();
-        let actual_token = actual.next_token();
-        if expected_token != actual_token {
-            match (expected_token.as_ref(), actual_token.as_ref()) {
-                (None, _) => return Err(format!("Expected has only {} tokens", token_num)),
-                (_, None) => return Err(format!("Actual has only {} tokens", token_num)),
-                (Some(expected_token), Some(actual_token)) => {
-                    let expected_token = String::from_utf8(expected_token.clone()).unwrap();
-                    let actual_token = String::from_utf8(actual_token.clone()).unwrap();
-                    let mut failed = true;
-                    if let Ok(expected) = expected_token.parse::<f64>() {
-                        if let Ok(actual) = actual_token.parse::<f64>() {
-                            if check_real(expected, actual) {
-                                failed = false;
-                            }
-                        }
-                    }
-                    if failed {
+        match (expected.next(), actual.next()) {
+            (None, None) => return Ok(None),
+            (None, Some(_)) => return Err(format!("Expected has only {} tokens", token_num)),
+            (Some(_), None) => return Err(format!("Actual has only {} tokens", token_num)),
+            (Some(expected), Some(actual)) => {
+                if expected != actual {
+                    let expected = String::from_utf8_lossy(expected);
+                    let actual = String::from_utf8_lossy(actual);
+                    let same = match (expected.parse::<f64>(), actual.parse::<f64>()) {
+                        (Ok(expected), Ok(actual)) => same_real(expected, actual),
+                        _ => false,
+                    };
+                    if !same {
                         return Err(format!(
                             "Token #{} differs, expected {}, actual {}",
-                            token_num, expected_token, actual_token,
+                            token_num, expected, actual
                         ));
                     }
                 }
             }
         }
         token_num += 1;
-        if actual_token.is_none() {
-            break;
-        }
     }
-    Ok(None)
 }
 
-pub fn default_checker_eps_rel(
-    _input: Input,
-    expected: Option<Input>,
-    actual: Input,
-) -> Result<Option<i64>, String> {
-    default_checker_eps(expected, actual, |expected, actual| {
-        let by = expected.abs().max(1.);
-        (expected - actual).abs() < EPS.with(|eps| eps.get()) * by
-    })
-}
+#[cfg(test)]
+mod tests {
+    use super::compare;
 
-pub fn default_checker_eps_abs(
-    _input: Input,
-    expected: Option<Input>,
-    actual: Input,
-) -> Result<Option<i64>, String> {
-    default_checker_eps(expected, actual, |expected, actual| {
-        (expected - actual).abs() < EPS.with(|eps| eps.get())
-    })
+    #[test]
+    fn tokens_are_compared() {
+        assert_eq!(compare(None, b"1", |_, _| false), Ok(None));
+        assert_eq!(compare(Some(b"1 2\n"), b" 1\r\n2", |_, _| false), Ok(None));
+        assert!(compare(Some(b"1 2"), b"1", |_, _| false).unwrap_err().contains("Actual has only 1"));
+        assert!(compare(Some(b"1"), b"1 2", |_, _| false).unwrap_err().contains("Expected has only 1"));
+        assert!(compare(Some(b"1 x"), b"1 y", |_, _| false).unwrap_err().contains("Token #1"));
+        let close = |a: f64, b: f64| (a - b).abs() < 1e-6;
+        assert_eq!(compare(Some(b"0.5"), b"0.5000001", close), Ok(None));
+        assert!(compare(Some(b"0.5"), b"0.6", close).is_err());
+    }
 }

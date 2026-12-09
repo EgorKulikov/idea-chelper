@@ -18,11 +18,50 @@ mod stress;
 #[cfg(extra_tests)]
 mod extra_tests;
 
+/// The input and the output of the solutions, as the tester is to make them: change it here when
+/// the library changes. The tester knows nothing else about them.
+#[cfg(feature = "local")]
+pub(crate) struct TaskIo;
+
+#[cfg(feature = "local")]
+impl tester::Io for TaskIo {
+    type Input<'a> = Input;
+    type Output<'a> = Output<'a>;
+
+    fn input_from_slice(data: &[u8]) -> Input {
+        Input::slice(data)
+    }
+
+    fn input_from_read(read: Box<dyn std::io::Read + Send>) -> Input {
+        Input::delegate(read)
+    }
+
+    fn output_to_vec(buf: &mut Vec<u8>) -> Output<'_> {
+        Output::buf(buf)
+    }
+
+    fn output_to_write(write: Box<dyn std::io::Write>) -> Output<'static> {
+        Output::delegate(write)
+    }
+
+    fn flush(output: &mut Output) {
+        output.flush();
+    }
+}
+
 /// The tester of the task, with the parts the task has.
 #[cfg(feature = "local")]
-fn tester() -> tester::Task {
+fn tester() -> tester::Task<TaskIo> {
     #[allow(unused_mut)]
-    let mut tester = tester::Task::new("$TASK", run, &TEST_TYPE, &TASK_TYPE);
+    let mut tester = tester::Task::<TaskIo>::new("$TASK", run);
+    if matches!(TASK_TYPE, TaskType::Interactive) {
+        tester.interactive();
+    }
+    match TEST_TYPE {
+        TestType::RunTwiceSingle => tester.run_twice(false),
+        TestType::RunTwiceMultiNumber => tester.run_twice(true),
+        _ => {}
+    }
     #[cfg(checker)]
     tester.checker(checker::check);
     #[cfg(interactor)]

@@ -2,6 +2,7 @@
 #![allow(unused_mut)]
 #![allow(unused_imports)]
 
+use crate::TaskIo;
 use algo_lib::io::input::Input;
 use algo_lib::io::output::Output;
 use rand::rngs::StdRng;
@@ -11,7 +12,7 @@ use tester::test_set::GeneratedTestSet;
 /// Generated tests that are run after the sample tests every time: a maximal test, say.
 pub(crate) struct ExtraTests;
 
-impl GeneratedTestSet for ExtraTests {
+impl GeneratedTestSet<TaskIo> for ExtraTests {
     type TestId = usize;
 
     fn tests(&self) -> impl Iterator<Item = Self::TestId> {

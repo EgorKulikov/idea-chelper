@@ -296,7 +296,7 @@ class TaskLayoutTest : JavaCodeInsightFixtureTestCase() {
             assertEquals("21\n", File(directory, "tests/1.in").readText())
             val source = File(directory, "CDoubling.kt")
             assertTrue(source.readText(), source.readText().contains("package tasks.c_doubling"))
-            assertTrue(source.readText(), source.readText().contains("fun run(inp: Reader, out: Writer)"))
+            assertTrue(source.readText(), source.readText().contains("fun run(input: InputStream, output: OutputStream)"))
             assertEquals("CDoubling.kt", FileEditorManager.getInstance(project).selectedFiles.single().name)
             val settings = RunManager.getInstance(project).selectedConfiguration!!
             assertEquals("C. Doubling", (settings.configuration as TaskConfiguration).configuration.name)

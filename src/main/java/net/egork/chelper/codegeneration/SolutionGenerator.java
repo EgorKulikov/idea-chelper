@@ -505,17 +505,23 @@ public class SolutionGenerator {
             builder.append("\t\t\tthrow new RuntimeException(e);\n");
             builder.append("\t\t}\n");
         }
-        String inputClass = CodeGenerationUtilities.getSimpleName(task.inputClass);
-        builder.append("\t\t").append(inputClass).append(" in = new ").append(inputClass).
-                append("(inputStream);\n");
-        String outputClass = CodeGenerationUtilities.getSimpleName(task.outputClass);
-        builder.append("\t\t").append(outputClass).append(" out = new ").append(outputClass).
-                append("(outputStream);\n");
         String className = CodeGenerationUtilities.getSimpleName(task.taskClass);
+        // a task whose run method takes the streams makes its input and output itself
+        boolean ownStreams = streamRunMethod(task, project) != null;
+        if (!ownStreams) {
+            String inputClass = CodeGenerationUtilities.getSimpleName(task.inputClass);
+            builder.append("\t\t").append(inputClass).append(" in = new ").append(inputClass).
+                    append("(inputStream);\n");
+            String outputClass = CodeGenerationUtilities.getSimpleName(task.outputClass);
+            builder.append("\t\t").append(outputClass).append(" out = new ").append(outputClass).
+                    append("(outputStream);\n");
+        }
         builder.append("\t\t").append(className).append(" solver = new ").append(className).append("();\n");
         // a task with a run method reads its test cases itself; the test type is for tasks without one
-        boolean hasRun = runMethod(task, project) != null;
-        if (hasRun) {
+        boolean hasRun = ownStreams || runMethod(task, project) != null;
+        if (ownStreams) {
+            builder.append("\t\tsolver.run(inputStream, outputStream);\n");
+        } else if (hasRun) {
             builder.append("\t\tsolver.run(in, out);\n");
             builder.append("\t\tout.close();\n");
         } else switch (task.testType) {
@@ -543,9 +549,12 @@ public class SolutionGenerator {
         builder.append("\t}\n");
         builder.append("%INLINED_SOURCE%");
         builder.append("}\n\n");
-        List<PsiElement> entryPoints = new ArrayList<PsiElement>(Arrays.asList(MainFileTemplate.getInputConstructor(project),
-                MainFileTemplate.getOutputConstructor(project)));
-        entryPoints.add(MainFileTemplate.getMethod(project, Utilities.getData(project).outputClass, "close", "void"));
+        List<PsiElement> entryPoints = new ArrayList<PsiElement>();
+        if (!ownStreams) {
+            entryPoints.add(MainFileTemplate.getInputConstructor(project));
+            entryPoints.add(MainFileTemplate.getOutputConstructor(project));
+            entryPoints.add(MainFileTemplate.getMethod(project, Utilities.getData(project).outputClass, "close", "void"));
+        }
         if (!hasRun && task.testType == TestType.MULTI_NUMBER) {
             entryPoints.add(MainFileTemplate.getMethod(project, Utilities.getData(project).inputClass, "next", "java.lang.String"));
         }
@@ -576,6 +585,10 @@ public class SolutionGenerator {
         return text == null ? "" : com.intellij.openapi.util.text.StringUtil.escapeStringCharacters(text);
     }
 
+    private static PsiMethod streamRunMethod(Task task, Project project) {
+        return MainFileTemplate.getMethod(project, task.taskClass, "run", "void", "java.io.InputStream", "java.io.OutputStream");
+    }
+
     private static PsiMethod runMethod(Task task, Project project) {
         return MainFileTemplate.getMethod(project, task.taskClass, "run", "void", task.inputClass, task.outputClass);
     }
@@ -594,7 +607,10 @@ public class SolutionGenerator {
         // Following the references of the solution through the library takes a while: it is done under
         // a read action with a progress window, and only the writing of the result blocks everything.
         final ThrowableComputable<String, RuntimeException> computation = () -> ReadAction.compute(() -> {
-            PsiMethod entryPoint = runMethod(task, project);
+            PsiMethod entryPoint = streamRunMethod(task, project);
+            if (entryPoint == null) {
+                entryPoint = runMethod(task, project);
+            }
             if (entryPoint == null) {
                 entryPoint = MainFileTemplate.getMethod(project, task.taskClass, "solve", "void", "int",
                         task.inputClass, task.outputClass);

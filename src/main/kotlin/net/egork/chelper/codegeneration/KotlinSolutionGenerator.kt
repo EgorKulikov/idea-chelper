@@ -81,6 +81,17 @@ class KotlinSolutionGenerator private constructor(
         .filter { it.name == simpleName(task.taskClass) }
         .any { aClass -> aClass.declarations.any { it is KtNamedFunction && it.name == "run" && it.valueParameters.size == 2 } }
 
+    /** A run method that takes the streams makes the input and the output of the task itself. */
+    private val ownStreams: Boolean = taskFile.declarations.filterIsInstance<KtClassOrObject>()
+        .filter { it.name == simpleName(task.taskClass) }
+        .any { aClass ->
+            aClass.declarations.any {
+                it is KtNamedFunction && it.name == "run" &&
+                    it.valueParameters.map { parameter -> parameter.typeReference?.text?.substringAfterLast('.') } ==
+                    listOf("InputStream", "OutputStream")
+            }
+        }
+
     private fun generate(): Result {
         for (declaration in taskFile.declarations) {
             scan(declaration)
@@ -96,9 +107,9 @@ class KotlinSolutionGenerator private constructor(
                 }
             }
         }
-        val inputInlined = addClass(task.inputClass,
+        val inputInlined = !ownStreams && addClass(task.inputClass,
             if (!hasRun && task.testType == TestType.MULTI_NUMBER) setOf("next") else emptySet())
-        val outputInlined = addClass(task.outputClass, setOf("close"))
+        val outputInlined = !ownStreams && addClass(task.outputClass, setOf("close"))
         do {
             while (queue.isNotEmpty()) {
                 scan(queue.removeFirst())
@@ -515,6 +526,11 @@ class KotlinSolutionGenerator private constructor(
         } else {
             builder.append("    val outputStream: java.io.OutputStream = java.io.FileOutputStream(")
                 .append(literal(task.output.getFileName(task.name, ".out"))).append(")\n")
+        }
+        if (ownStreams) {
+            builder.append("    ").append(simpleName(task.taskClass)).append("().run(inputStream, outputStream)\n")
+            builder.append("}\n")
+            return builder.toString()
         }
         val inputClass = if (inputInlined) simpleName(task.inputClass) else task.inputClass
         val outputClass = if (outputInlined) simpleName(task.outputClass) else task.outputClass

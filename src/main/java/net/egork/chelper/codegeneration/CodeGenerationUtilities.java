@@ -69,14 +69,21 @@ public class CodeGenerationUtilities {
         }
         boolean kotlin = Utilities.getData(project).isKotlin();
         // Run and TestType first: what Run expands to has no placeholders
-        return new Template(template).apply("Run", runBody(task.testType, kotlin), "TestType", task.testType.name(),
+        // the body follows the indentation of the line %Run% is on
+        String run = runBody(task.testType, kotlin);
+        java.util.regex.Matcher place = java.util.regex.Pattern.compile("(?m)^([ \\t]*)%Run%").matcher(template);
+        if (place.find()) {
+            run = run.replace("\n        ", "\n" + place.group(1));
+        }
+        return new Template(template).apply("Run", run, "TestType", task.testType.name(),
                 "package", packageName, "InputClass", inputClassShort, "InputClassFQN",
                 inputClass, "OutputClass", outputClassShort, "OutputClassFQN", outputClass, "TaskClass", name);
     }
 
     /**
      * What %Run% in a task template becomes: the body of the run method for the test type the task is
-     * created with, indented for a method of a top level class. It only needs next() from the input class.
+     * created with, indented for a method of a top level class ([createStub] fits it to where %Run% is).
+     * It only needs next() from the input class.
      */
     static String runBody(TestType testType, boolean kotlin) {
         String in = kotlin ? "inp" : "in";
@@ -114,13 +121,22 @@ public class CodeGenerationUtilities {
                 "\n" +
                 "import %InputClassFQN%;\n" +
                 "import %OutputClassFQN%;\n" +
+                "import java.io.InputStream;\n" +
+                "import java.io.OutputStream;\n" +
                 "\n" +
                 "public class %TaskClass% {\n" +
                 "    public void solve(int testNumber, %InputClass% in, %OutputClass% out) {\n" +
                 "    }\n" +
                 "\n" +
-                "    public void run(%InputClass% in, %OutputClass% out) {\n" +
-                "        %Run%\n" +
+                "    // What the task reads with and prints with is made here, and nowhere else.\n" +
+                "    public void run(InputStream input, OutputStream output) {\n" +
+                "        %InputClass% in = new %InputClass%(input);\n" +
+                "        %OutputClass% out = new %OutputClass%(output);\n" +
+                "        try {\n" +
+                "            %Run%\n" +
+                "        } finally {\n" +
+                "            out.close();\n" +
+                "        }\n" +
                 "    }\n" +
                 "}\n";
         writeTemplate(project, "TaskClass.template", template);
@@ -273,13 +289,22 @@ public class CodeGenerationUtilities {
                 "\n" +
                 "import %InputClassFQN%\n" +
                 "import %OutputClassFQN%\n" +
+                "import java.io.InputStream\n" +
+                "import java.io.OutputStream\n" +
                 "\n" +
                 "class %TaskClass% {\n" +
                 "    fun solve(testNumber: Int, inp: %InputClass%, out: %OutputClass%) {\n" +
                 "    }\n" +
                 "\n" +
-                "    fun run(inp: %InputClass%, out: %OutputClass%) {\n" +
-                "        %Run%\n" +
+                "    // What the task reads with and prints with is made here, and nowhere else.\n" +
+                "    fun run(input: InputStream, output: OutputStream) {\n" +
+                "        val inp = %InputClass%(input)\n" +
+                "        val out = %OutputClass%(output)\n" +
+                "        try {\n" +
+                "            %Run%\n" +
+                "        } finally {\n" +
+                "            out.close()\n" +
+                "        }\n" +
                 "    }\n" +
                 "}\n";
         writeTemplate(project, KOTLIN_TEMPLATE, template);

@@ -142,9 +142,11 @@ public class NewTester {
             }
         }
         String writerFQN = task.outputClass;
-        Class readerClass = Class.forName(readerFQN);
-        Class writerClass = Class.forName(writerFQN);
         Class taskClass = Class.forName(fqn);
+        // a task that makes its input and output itself needs neither class
+        boolean ownStreams = streamRun(taskClass) != null;
+        Class readerClass = ownStreams ? null : Class.forName(readerFQN);
+        Class writerClass = ownStreams ? null : Class.forName(writerFQN);
         Class checkerClass = Class.forName(task.checkerClass);
         Class interactorClass = task.interactor == null ? null : Class.forName(task.interactor);
         TestType testType = task.testType;
@@ -229,6 +231,15 @@ public class NewTester {
         SolutionRunner.Solution solution = new SolutionRunner.Solution() {
             @Override
             public void run(InputStream input, OutputStream output) throws Throwable {
+                Method streams = streamRun(taskClass);
+                if (streams != null) {
+                    try {
+                        streams.invoke(taskClass.getConstructor().newInstance(), input, output);
+                    } catch (InvocationTargetException e) {
+                        throw e.getCause();
+                    }
+                    return;
+                }
                 Object in = readerClass.getConstructor(InputStream.class).newInstance(input);
                 Object out = writerClass.getConstructor(OutputStream.class).newInstance(output);
                 try {
@@ -287,9 +298,12 @@ public class NewTester {
     }
 
     private static void runClassicTask(List<Verdict> verdicts, Task task, Class readerClass, Class writerClass, Class taskClass, Class checkerClass, TestType testType, boolean truncate, Test test) throws InstantiationException, IllegalAccessException, InvocationTargetException, NoSuchMethodException {
-        Object in = readerClass.getConstructor(InputStream.class).newInstance(new StringInputStream(test.input));
+        Method streams = streamRun(taskClass);
+        java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
         StringWriter writer = new StringWriter(test.output == null ? 16 : test.output.length());
-        Object out = writerClass.getConstructor(Writer.class).newInstance(writer);
+        Object in = streams != null ? null
+                : readerClass.getConstructor(InputStream.class).newInstance(new StringInputStream(test.input));
+        Object out = streams != null ? null : writerClass.getConstructor(Writer.class).newInstance(writer);
         System.out.println(label("Input:"));
         print(test.input, truncate);
         System.out.println(label("Expected output:"));
@@ -297,11 +311,17 @@ public class NewTester {
         System.out.println(label("Execution result:"));
         long time = System.currentTimeMillis();
         try {
-            run(in, out, taskClass, readerClass, writerClass, testType);
-            flush(out);
+            if (streams != null) {
+                streams.invoke(taskClass.getConstructor().newInstance(),
+                        new java.io.ByteArrayInputStream(test.input.getBytes(java.nio.charset.StandardCharsets.UTF_8)), bytes);
+            } else {
+                run(in, out, taskClass, readerClass, writerClass, testType);
+                flush(out);
+            }
             time = System.currentTimeMillis() - time;
             maximalTime = Math.max(time, maximalTime);
-            String result = writer.getBuffer().toString();
+            String result = streams != null ? new String(bytes.toByteArray(), java.nio.charset.StandardCharsets.UTF_8)
+                    : writer.getBuffer().toString();
             lastOutput = result;
             print(result, truncate);
             System.out.print(label("Verdict: "));
@@ -407,6 +427,18 @@ public class NewTester {
                 lastReport = now;
                 console.println((iteration + 1) + " tests passed in " + (now - start) / 1000 + " s.");
             }
+        }
+    }
+
+    /**
+     * The run method of a task that makes its input and output itself, run(InputStream, OutputStream):
+     * such a task is given the streams, and what it reads with and prints with is its own business.
+     */
+    private static Method streamRun(Class taskClass) {
+        try {
+            return taskClass.getMethod("run", InputStream.class, OutputStream.class);
+        } catch (NoSuchMethodException e) {
+            return null;
         }
     }
 

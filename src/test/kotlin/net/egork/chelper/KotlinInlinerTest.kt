@@ -139,7 +139,6 @@ class KotlinInlinerTest : LightJavaCodeInsightFixtureTestCase() {
                     "    fun neverUsed() { }\n}\n\n" +
                     "class Out : BaseOut {\n" +
                     "    constructor(stream: OutputStream) : super(PrintWriter(stream))\n" +
-                    "    constructor(writer: Writer) : super(PrintWriter(writer))\n" +
                     "    fun printLine(x: Int) { writer.println(x) }\n    fun flush() { writer.flush() }\n}\n"
         )
         val data = ProjectData(
@@ -181,10 +180,12 @@ class KotlinInlinerTest : LightJavaCodeInsightFixtureTestCase() {
         assertTrue(source, source.contains("fun main()"))
         assertTrue(source, source.contains("class TaskX"))
         assertTrue(source, source.contains("val testCount = inp.next().toInt()"))
-        // the task class from the default template has a run method, and the generated main calls it
-        assertTrue(source, source.contains("solver.run(inp, out)"))
+        // the task class from the default template makes its input and output itself in a run method,
+        // and the generated main gives it the streams
+        assertTrue(source, source.contains("TaskX().run(inputStream, outputStream)"))
+        assertTrue(source, source.contains("val inp = In(input)") && source.contains("val out = Out(output)"))
         assertTrue(source, source.contains("for (i in 1..testCount)"))
-        // close() is inherited: the generated main needs it although the solution never mentions it
+        // close() is inherited: the run method calls it although the solution never mentions it
         assertTrue(source, source.contains("open class BaseOut") && source.contains("fun close()"))
         assertFalse(source, source.contains("neverUsed"))
         assertEquals("", Programs.kotlin(source, "1\n5\n").trim())

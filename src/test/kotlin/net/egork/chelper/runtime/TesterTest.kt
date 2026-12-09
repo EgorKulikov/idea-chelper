@@ -100,6 +100,45 @@ class GuessTask {
     }
 }
 
+/**
+ * Makes its input and output itself, of what the JDK has: the tester gives it the streams and knows
+ * neither class.
+ */
+class StreamSumTask {
+    fun solve(testNumber: Int, inp: java.util.Scanner, out: PrintWriter) {
+        out.println(inp.nextInt() + inp.nextInt())
+    }
+
+    fun run(input: InputStream, output: OutputStream) {
+        val inp = java.util.Scanner(input)
+        val out = PrintWriter(output)
+        try {
+            for (i in 1..inp.nextInt()) {
+                solve(i, inp, out)
+            }
+        } finally {
+            out.flush()
+        }
+    }
+}
+
+class StreamGuessTask {
+    fun run(input: InputStream, output: OutputStream) {
+        val inp = java.util.Scanner(input)
+        val out = PrintWriter(output)
+        var low = 1
+        var high = inp.nextInt() + 1
+        while (high - low > 1) {
+            val middle = (low + high) / 2
+            out.println("? $middle")
+            out.flush()
+            if (inp.next() == "<") high = middle else low = middle
+        }
+        out.println("! $low")
+        out.flush()
+    }
+}
+
 class CrashTask {
     fun solve(testNumber: Int, inp: Reader, out: Printer) {
         inp.int()
@@ -248,13 +287,14 @@ class SumGenerator : net.egork.chelper.tester.TestGenerator {
  * tasks and external interactors.
  */
 class TesterTest : TestCase() {
-    private fun run(taskClass: Class<*>, testType: TestType, interactor: Class<*>?, vararg tests: Test): Boolean {
+    private fun run(taskClass: Class<*>, testType: TestType, interactor: Class<*>?, vararg tests: Test,
+                    reader: String = Reader::class.java.name, writer: String = Printer::class.java.name): Boolean {
         val directory = Files.createTempDirectory("chelper-tester").toFile()
         val file = File(directory, "task.json")
         val task = Task(
             taskClass.simpleName, testType, StreamConfiguration.STANDARD, StreamConfiguration.STANDARD, tests,
             "src/" + directory.name, "", "Main", taskClass.name, TokenChecker::class.java.name, "", arrayOf<String>(),
-            null, "", true, Reader::class.java.name, Printer::class.java.name, false, false, null,
+            null, "", true, reader, writer, false, false, null,
             interactor != null, interactor?.name
         )
         TaskFiles.save(file, task)
@@ -383,6 +423,19 @@ class TesterTest : TestCase() {
     fun testRunMethodDecidesHowTestsAreRead() {
         assertTrue(run(SumTask::class.java, TestType.SINGLE, null, Test("2\n1 2\n3 4\n", "3\n7\n")))
         assertFalse(run(SumTask::class.java, TestType.SINGLE, null, Test("2\n1 2\n3 4\n", "3\n8\n")))
+    }
+
+    fun testTaskThatMakesItsInputAndOutput() {
+        // the classes the task file names are not even there
+        assertTrue(run(StreamSumTask::class.java, TestType.SINGLE, null, Test("2\n1 2\n3 4\n", "3\n7\n"),
+            reader = "no.such.Reader", writer = "no.such.Writer"))
+        assertFalse(run(StreamSumTask::class.java, TestType.SINGLE, null, Test("2\n1 2\n3 4\n", "3\n8\n"),
+            reader = "no.such.Reader", writer = "no.such.Writer"))
+        // a crash is a failed test
+        assertFalse(run(StreamSumTask::class.java, TestType.SINGLE, null, Test("2\n1 2\n", "3\n"),
+            reader = "no.such.Reader", writer = "no.such.Writer"))
+        assertTrue(run(StreamGuessTask::class.java, TestType.SINGLE, GuessInteractor::class.java,
+            Test("100 37\n", null), reader = "no.such.Reader", writer = "no.such.Writer"))
     }
 
     fun testTaskWithoutRunUsesTestType() {

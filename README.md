@@ -77,19 +77,28 @@ versions before this layout (one json file per task, tests inside) keep working 
 
 ```kotlin
 class TaskA {
-    fun solve(testNumber: Int, inp: InputReader, out: OutputWriter) {
+    fun solve(testNumber: Int, inp: Scanner, out: PrintWriter) {
     }
 
-    fun run(inp: InputReader, out: OutputWriter) {
-        val testCount = inp.next().toInt()
-        for (i in 1..testCount) {
-            solve(i, inp, out)
+    // What the task reads with and prints with is made here, and nowhere else.
+    fun run(input: InputStream, output: OutputStream) {
+        val inp = Scanner(input)
+        val out = PrintWriter(output)
+        try {
+            val testCount = inp.next().toInt()
+            for (i in 1..testCount) {
+                solve(i, inp, out)
+            }
+        } finally {
+            out.close()
         }
     }
 }
 ```
 
-The tester and the generated `main` call `run`, which reads the test cases and calls `solve`. The test type
+The tester and the generated `main` give `run` the streams; `run` makes the input and the output, reads the
+test cases, calls `solve` and closes the output. Nothing else touches the input and output classes, so for
+classes of your own that are made or closed differently only the template changes. The test type
 of a task (single test, number of tests first, until the end of input) only decides what `run` looks like
 when the task is created; to change it afterwards, edit `run`. A task class without `run` is treated as
 before: `solve` is called according to the test type stored with the task.
@@ -101,9 +110,14 @@ Templates a project still has in its root are moved there when the project is op
 for the test type of the new task, and `%TestType%`, its name (`SINGLE`, `MULTI_NUMBER`, `MULTI_EOF`), for
 templates that keep the type in a constant and dispatch on it themselves.
 
-The input class needs a constructor taking an `InputStream` and, for the "number of tests in the first line"
-test type, a `next(): String` method. The output class needs constructors taking an `OutputStream` and a
-`Writer`, and `close()`; if it buffers, give it a `flush()`.
+What `%Run%` becomes calls `next(): String` on the input for the "number of tests in the first line" test
+type; a template for an input class without it reads the count its own way instead of using `%Run%`.
+
+Tasks made from older templates, whose `run` takes the input and the output themselves, keep working. For
+those, and for a task class with no `run` at all, the tester and the generated `main` make the two: the
+input class needs a constructor taking an `InputStream` (and `next(): String` when there is no `run`), the
+output class constructors taking an `OutputStream` and a `Writer`, and `close()`; if it buffers, give it a
+`flush()`.
 
 ### Debug and release builds
 

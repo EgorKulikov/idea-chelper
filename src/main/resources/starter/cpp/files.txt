@@ -4,10 +4,12 @@ library/README.md
 templates/main.cpp
 templates/parts/brute.cpp
 templates/parts/checker.cpp
+templates/parts/extra_tests.cpp
 templates/parts/interactor.cpp
 templates/parts/stress.cpp
 templates/sites/default.cpp
 templates/snippets.cpp
 tools/chelper.cmake
 tools/inliner.cpp
+tools/settings.cmake
 tools/tester.cpp

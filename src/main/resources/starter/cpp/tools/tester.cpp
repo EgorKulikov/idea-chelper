@@ -1,12 +1,14 @@
 // The tester of the tasks: runs the solution of a task on its tests, each in a process of its own,
 // the way a judge does, and says which passed.
 //
-//     chelper_tester <directory of the built programs> <directory of the task>
+//     chelper_tester <directory of the built programs> <directory of the task> [<program>]
 //
-// The programs of a task <task> are <task> itself, the solution, and its optional parts:
-// <task>_checker, <task>_interactor, <task>_stress (a test generator) and <task>_brute (a slow
-// solution that is right). The tests are tests/<name>.in with the answer in tests/<name>.ans if
-// it is known; what the solution printed is left in tests/<name>.out.
+// The programs of a task are <program> itself, the solution, called as the directory of the task
+// unless it is said otherwise, and its optional parts: <program>_checker, <program>_interactor,
+// <program>_stress (prints a test to look for a failing one), <program>_extra_tests (prints tests
+// that are run every time) and <program>_brute (a slow solution that is right). The tests are
+// tests/<name>.in with the answer in tests/<name>.ans if it is known; what the solution printed is
+// left in tests/<name>.out. The tester ends with 0 if every test passed.
 //
 // What the IDE asks for comes through the environment:
 //     CHELPER_TEAMCITY    tests are also reported as TeamCity service messages (a test tree)
@@ -631,22 +633,23 @@ struct Task {
     Layout layout;
     long long time_limit = 2000;
     bool interactive = false;
-    std::string solution, checker, interactor, stress, brute;
+    std::string solution, checker, interactor, stress, extra_tests, brute;
     fs::path scratch;
 
-    Task(const fs::path& programs, const fs::path& directory)
+    Task(const fs::path& programs, const fs::path& directory, const std::string& program_name)
         : name(fs::absolute(directory).lexically_normal().filename().string()), directory(directory),
           tests(directory / "tests"), layout(directory) {
         if (name.empty()) {
             name = fs::absolute(directory).lexically_normal().parent_path().filename().string();
         }
+        const std::string base = program_name.empty() ? name : program_name;
 #ifdef _WIN32
         const std::string suffix = ".exe";
 #else
         const std::string suffix;
 #endif
         auto program = [&](const std::string& part, bool required) {
-            fs::path path = programs / (name + (part.empty() ? "" : "_" + part) + suffix);
+            fs::path path = programs / (base + (part.empty() ? "" : "_" + part) + suffix);
             // a part whose source is gone is not a part, whatever is left of an earlier build
             bool there = fs::exists(path) && (required || fs::exists(directory / (part + ".cpp")));
             return there ? fs::absolute(path).string() : std::string();
@@ -655,6 +658,7 @@ struct Task {
         checker = program("checker", false);
         interactor = program("interactor", false);
         stress = program("stress", false);
+        extra_tests = program("extra_tests", false);
         brute = program("brute", false);
         std::string json = read_file(directory / "task.json").value_or("");
         std::string limit = json_value(json, "timeLimit");
@@ -1187,20 +1191,126 @@ static bool run_stress(const Task& task) {
     }
 }
 
+/// The tests the extra_tests part of the task prints, each run once. Returns whether all passed.
+static bool run_extra(const Task& task) {
+    const char* set = "Extra tests";
+    {
+        std::lock_guard<std::mutex> lock(print_mutex);
+        std::cout << LINE << "\n" << BLUE << "Test set: " << set << DEF << std::endl;
+    }
+    ide_message("testSuiteStarted", {{"name", set}});
+    int total = 0, failed = 0;
+    long long max_time = 0;
+    auto finish = [&](const std::string& problem) {
+        std::lock_guard<std::mutex> lock(print_mutex);
+        if (!problem.empty()) {
+            std::cout << RED << problem << DEF << std::endl;
+        } else if (failed == 0) {
+            std::cout << BLUE << "All " << GREEN << total << BLUE << " tests passed, max time elapsed: "
+                      << seconds(max_time) << "s" << DEF << std::endl;
+        } else {
+            std::cout << RED << failed << "/" << total << BLUE << " tests failed" << DEF << std::endl;
+        }
+    };
+    // a test that cannot be made is a failed test, so that it is seen
+    auto broken = [&](const std::string& name, const std::string& problem) {
+        ide_message("testStarted", {{"name", name}});
+        ide_message("testFailed", {{"name", name}, {"message", problem}});
+        ide_message("testFinished", {{"name", name}});
+        finish(problem);
+        ide_message("testSuiteFinished", {{"name", set}});
+        return false;
+    };
+    if (task.interactive && task.interactor.empty()) {
+        return broken("Extra tests", "An interactive task needs an interactor for its generated tests");
+    }
+    fs::path input = task.scratch / "extra.in", answer = task.scratch / "extra.ans",
+             output = task.scratch / "extra.out", count_file = task.scratch / "extra.count";
+    std::string problem = produce({task.extra_tests}, Stream::inherit(), count_file, 60000);
+    long long count = 0;
+    if (problem.empty()) {
+        try {
+            count = std::stoll(read_file(count_file).value_or(""));
+        } catch (...) {
+            problem = "it did not print a number";
+        }
+    }
+    if (!problem.empty()) {
+        return broken("Extra tests", "extra_tests.cpp, asked how many tests it has: " + problem);
+    }
+    bool was_quiet = quiet;
+    for (long long number = 1; number <= count; number++) {
+        std::string ide_name = "Extra test " + std::to_string(number);
+        std::error_code ignored;
+        fs::remove(answer, ignored);
+        problem = produce({task.extra_tests, std::to_string(number)}, Stream::inherit(), input, 60000);
+        if (problem.empty() && !task.brute.empty()) {
+            problem = produce({task.brute}, Stream::file(input), answer, 600000);
+            if (!problem.empty()) {
+                problem = "brute.cpp failed: " + problem;
+            }
+        } else if (!problem.empty()) {
+            problem = "extra_tests.cpp failed: " + problem;
+        }
+        total++;
+        ide_message("testStarted", {{"name", ide_name}});
+        std::optional<std::string> expected = read_file(answer);
+        print_test("extra " + std::to_string(number), read_file(input), expected);
+        Verdict verdict;
+        std::optional<std::string> printed;
+        if (!problem.empty()) {
+            verdict.kind = Verdict::RUNTIME_ERROR;
+            verdict.message = problem;
+        } else if (task.interactive) {
+            // what a generated test says on the way is not shown: there may be a lot of it
+            quiet = true;
+            verdict = run_interactive(task, input, answer);
+            quiet = was_quiet;
+        } else {
+            verdict = run_classic(task, input, answer, output);
+            printed = read_file(output);
+        }
+        print_verdict(verdict, printed);
+        max_time = std::max(max_time, verdict.milliseconds);
+        if (verdict.kind != Verdict::OK) {
+            failed++;
+            std::string message = verdict_name(verdict) + (verdict.message.empty() ? "" : " (" + verdict.message + ")");
+            if (verdict.kind == Verdict::WRONG_ANSWER && expected && printed) {
+                ide_message("testFailed", {{"name", ide_name}, {"message", message}, {"type", "comparisonFailure"},
+                                           {"expected", trimmed(*expected)}, {"actual", trimmed(*printed)}});
+            } else {
+                ide_message("testFailed", {{"name", ide_name}, {"message", message}});
+            }
+        }
+        ide_message("testFinished", {{"name", ide_name}, {"duration", std::to_string(verdict.milliseconds)}});
+    }
+    finish("");
+    ide_message("testSuiteFinished", {{"name", set}});
+    return failed == 0;
+}
+
 int main(int argc, char** argv) {
-    if (argc != 3) {
-        std::cerr << "usage: chelper_tester <directory of the built programs> <directory of the task>" << std::endl;
+    if (argc != 3 && argc != 4) {
+        std::cerr << "usage: chelper_tester <directory of the built programs> <directory of the task> [<program>]"
+                  << std::endl;
         return 2;
     }
 #ifndef _WIN32
     // a program that has ended does not read what is written to it
     signal(SIGPIPE, SIG_IGN);
 #endif
-    Task task(argv[1], argv[2]);
+    Task task(argv[1], argv[2], argc > 3 ? argv[3] : "");
     if (task.solution.empty()) {
         std::cerr << "the solution of " << task.name << " is not built in " << argv[1] << std::endl;
         return 2;
     }
-    bool passed = has_environment("CHELPER_STRESS") ? run_stress(task) : run_stored(task);
+    if (has_environment("CHELPER_STRESS")) {
+        return run_stress(task) ? 0 : 1;
+    }
+    bool passed = run_stored(task);
+    // the generated tests are not among the ones that can be chosen: they are run with all of them
+    if (!has_environment("CHELPER_TESTS") && !task.extra_tests.empty()) {
+        passed = run_extra(task) && passed;
+    }
     return passed ? 0 : 1;
 }

@@ -1,0 +1,13 @@
+CMakeLists.txt
+gitignore
+library/README.md
+templates/main.cpp
+templates/parts/brute.cpp
+templates/parts/checker.cpp
+templates/parts/interactor.cpp
+templates/parts/stress.cpp
+templates/sites/default.cpp
+templates/snippets.cpp
+tools/chelper.cmake
+tools/inliner.cpp
+tools/tester.cpp

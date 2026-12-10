@@ -1,11 +1,12 @@
 # CHelper
 
-IntelliJ plugin for competitive programming in Java, Kotlin, Rust and C++. It creates a task from its samples, runs
+IntelliJ plugin for competitive programming in Java, Kotlin, Rust, C++ and Python. It creates a task from its samples, runs
 the solution against them, and builds a single source file for submission by inlining the library code the
 solution uses.
 
 Java and Kotlin tasks need IntelliJ IDEA (the plugin does the inlining itself). Rust tasks work in any
-IntelliJ-based IDE, RustRover included: see [Rust](#rust). C++ tasks do too, CLion included: see [C++](#c).
+IntelliJ-based IDE, RustRover included: see [Rust](#rust). C++ and Python tasks do too, CLion and PyCharm
+included: see [C++](#c) and [Python](#python).
 
 CHelper is distributed under LGPL.
 
@@ -322,7 +323,7 @@ from the workspace's templates, and what the plugin expects of a workspace is li
 - **New Task** asks for a name, the test type, the number of sample tests and whether the task is
   interactive. Those two choices pick the template pieces the task is made from; afterwards they live in the
   source of the task.
-- **Running.** Each task gets a *CHelper Task (Rust, C++)* run configuration that runs `cargo run --package <task>` and
+- **Running.** Each task gets a *CHelper Task (Rust, C++, Python)* run configuration that runs `cargo run --package <task>` and
   shows the tests in the test runner window: a node per test with its output and a diff for wrong answers,
   *Rerun Failed Tests*, and *Run* on a single test in the tree or on a `tests/<name>.in` file. The selected
   configuration follows the task whose file is open, and the other way round.
@@ -491,6 +492,63 @@ Visual Studio on Windows.
   runner) runs the old solutions on their tests, which is how a change of the library that breaks one is
   seen.
 
+## Python
+
+A project is a Python project when its `chelper.properties` says `language=python` and it has
+`tools/chelper.py`. That one file, which needs Python 3.8 and nothing but the standard library, is what a
+Python project has for tools: it runs a solution on its tests and writes the single file to submit. **Edit
+CHelper Project Settings** on a project that is not set up yet offers the language, and creates what a new
+project needs:
+
+```
+tools/chelper.py      runs a task on its tests, writes its submission: what the plugin starts
+templates/            main.py, snippets.py, sites/default.py, parts/
+library/              the modules solutions import
+tasks/<task>/         main.py, task.json, tests/<name>.in and .ans, the parts
+output/main.py        the submission of the task run last
+```
+
+The settings are the ones of a [Rust](#rust) project, with `pythonCommand` and `pythonSubmitLanguage`
+(`pypy3` unless you change it) in place of `cargoArguments` and `rustSubmitLanguage`. `pythonCommand` is the
+command that runs Python, `pypy3` or `py -3` for instance; left empty it is `python3`, and `python` on
+Windows. It runs the tool, and the tool runs the solutions with the same Python.
+
+- **A task** is `tasks/<task>/main.py`, a plain program that reads standard input, made from
+  `templates/main.py` with the pieces of `templates/snippets.py` (the same set as for the other languages,
+  each starting at its `#=== name` line). A classic task gets an `input()` that reads `sys.stdin` directly.
+  The project is on the path of a solution, so a module of it is imported by its place:
+  `from library.dsu import DSU` is `library/dsu.py`. `CHELPER_LOCAL` is in the environment of a solution
+  run here; a task that reads or writes a file does so only without it, on the judge.
+- **Running** a task runs `python3 tools/chelper.py run <task>`, which also works in a terminal. Every test
+  is a process of its own with the time limit of `task.json`; the tests are reported to the test runner
+  window as for Rust. *Edit Task*, *Edit Tests*, *Stress Test* and running one test are the same too.
+- **Parts** are the ones of [C++](#c), as programs in Python: `checker.py`, `interactor.py`, `stress.py`,
+  `extra_tests.py` and `brute.py`, started the same way and accepting by ending with 0.
+- **The submission** is `main.py` with the modules of the project it imports put in. A module imported as
+  `from module import names` is written out where it is first imported, once, with what it imports itself
+  before it, and the import goes: the submission reads as one program. Of such a module the functions,
+  classes, plain variables and imports that nothing names are left out; a statement that does something (a
+  call, a loop, an `if`) always stays, and so does a variable whose value is made by a call. An
+  `if __name__ == "__main__":` of a module is dropped.
+
+  Written out, a module shares its global names with the solution, so it is put in *as a module* instead,
+  its source in a string that Python imports it from exactly as it is, whenever that could matter: when it
+  is imported as `import module`; when a global name of it means something else in the solution or in
+  another module; when it redefines a builtin, `input` say, that somebody else uses without importing it
+  from there; when it looks at its own `__name__`. The modules such a module imports are put in the same
+  way.
+
+  A module with the line `# chelper: keep` is put in whole, and `removeUnused=false` in `chelper.properties`
+  switches the leaving out off. **Copy Source** and **Submit Solution** also run the submission on the tests
+  of the task, in a directory of its own, away from the project: if it dies there on a test the solution
+  itself survives, something it needs was left out, and it is not handed on. The answers are not looked at.
+- **Debug** on a task's run configuration hands the task to PyCharm, or to the Python plugin, as a *Python*
+  configuration: the solution, run from the project, with the first test a run would take as its input.
+- **Archive Task**, **Restore Task** and tasks from the browser work as for Rust. **Archive with tests**
+  keeps the task as it is in the test directory (`library_tests/<task>/`), and
+  `python3 tools/chelper.py tests` runs every task there on its tests: a change of the library that breaks
+  an old solution is seen.
+
 ## Tests
 
 `./gradlew test` starts a headless IDE.
@@ -517,6 +575,9 @@ Visual Studio on Windows.
   archives and restores tasks, and, where cmake and a compiler are there, builds and runs one on its tests:
   the submission without what it does not use, generated tests, stress testing, and a task archived with
   its tests run as a test of the project.
+- `PythonTaskTest` does the same for a Python project (`src/main/resources/starter/python`), and, where
+  `python3` is there, runs a task with `tools/chelper.py`: modules written out and put in as modules,
+  what is left out, the submission that is refused when it lacks something, generated tests, stress testing.
 - `TaskLayoutTest` and `SubmissionsTest` cover the files of a task and the submissions window.
 
 ## Layout

@@ -58,11 +58,18 @@ class RustSettingsDialog(project: Project, private val settings: RustSettings,
         if (language.text == before.submitLanguage) {
             language.text = now.submitLanguage
         }
-        cargoLabel.text = if (now == Language.CPP) "Arguments for configuring with cmake:" else "Arguments for cargo run:"
-        starter.text = if (now == Language.CPP) "Create the templates, the tester, the inliner and CMakeLists.txt"
-            else "Create the templates, the library (input, output), the tester and Cargo.toml"
-        if (now == Language.CPP && tests.text.isBlank()) {
-            // where the CMakeLists.txt of a new project looks for them when this is switched on
+        cargoLabel.text = when (now) {
+            Language.CPP -> "Arguments for configuring with cmake:"
+            Language.PYTHON -> "Python command (empty for python3, on Windows python):"
+            Language.RUST -> "Arguments for cargo run:"
+        }
+        starter.text = when (now) {
+            Language.CPP -> "Create the templates, the tester, the inliner and CMakeLists.txt"
+            Language.PYTHON -> "Create the templates and tools/chelper.py, which tests a task and writes its submission"
+            Language.RUST -> "Create the templates, the library (input, output), the tester and Cargo.toml"
+        }
+        if (now != Language.RUST && tests.text.isBlank()) {
+            // where the tools of a new project look for them when this is switched on
             tests.text = "library_tests"
         }
         starterNeeded?.let {
@@ -163,14 +170,15 @@ class RustTaskForm(private val settings: RustTaskSettings.Settings, private val 
     private val group = JBTextField(settings.group, 30)
     private val url = JBTextField(settings.url, 30)
     val timeLimit = JBTextField(settings.timeLimit.toString(), 8)
-    private val cpp = settings.language == Language.CPP
+    private val cpp = settings.language != Language.RUST
+    private val python = settings.language == Language.PYTHON
     private val release = JBCheckBox(if (cpp) "Release build" else "Release build (cargo run --release)", settings.release)
     private val cargo = JBTextField(settings.cargoArguments, 30)
 
     // a part that is there stays, one that is ticked is created
     private val parts = LinkedHashMap<String, JBCheckBox>().also { boxes ->
         for (part in settings.available) {
-            val box = JBCheckBox("${RustTaskSettings.title(part)} (${if (cpp) "$part.cpp" else "src/$part.rs"})", part in settings.parts)
+            val box = JBCheckBox("${RustTaskSettings.title(part)} (${if (cpp) "$part.${settings.language.extension}" else "src/$part.rs"})", part in settings.parts)
             box.isEnabled = createParts && part !in settings.parts
             boxes[part] = box
         }
@@ -182,7 +190,10 @@ class RustTaskForm(private val settings: RustTaskSettings.Settings, private val 
             .addLabeledComponent("Contest:", group)
             .addLabeledComponent("Problem page:", url)
             .addLabeledComponent("Time limit, ms:", timeLimit)
-            .addComponent(release)
+        if (!python) {
+            // Python has one way of being run
+            form.addComponent(release)
+        }
         if (!cpp) {
             form.addLabeledComponent("Arguments for cargo run:", cargo)
         }

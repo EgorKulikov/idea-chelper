@@ -92,14 +92,20 @@ object RustActions {
                 val source = try {
                     indicator.text = "Building $task"
                     val output = try {
-                        val command = if (workspace.language == Language.CPP) {
-                            RustTaskConfiguration.cmakeCommand(workspace, task, "submission", RustTaskSettings.isRelease(workspace, task))
-                        } else {
-                            listOf("cargo", "build", "--package", task)
+                        val command = when (workspace.language) {
+                            Language.CPP -> RustTaskConfiguration.cmakeCommand(workspace, task, "submission",
+                                RustTaskSettings.isRelease(workspace, task))
+                            Language.PYTHON -> RustTaskConfiguration.pythonCommand(workspace, task, "submission")
+                            Language.RUST -> listOf("cargo", "build", "--package", task)
                         }
                         CapturingProcessHandler(workspace.commandLine(command)).runProcessWithProgressIndicator(indicator)
                     } catch (e: Exception) {
-                        Messenger.publishMessage("Could not run ${if (workspace.language == Language.CPP) "cmake" else "cargo"}: " +
+                        val tool = when (workspace.language) {
+                            Language.CPP -> "cmake"
+                            Language.PYTHON -> workspace.pythonCommand()[0]
+                            Language.RUST -> "cargo"
+                        }
+                        Messenger.publishMessage("Could not run $tool: " +
                             Messenger.escape(e.message), NotificationType.ERROR)
                         return
                     }
@@ -107,8 +113,10 @@ object RustActions {
                         return
                     }
                     if (output.exitCode != 0) {
+                        // without the colours the tools print in
                         val tail = StringUtil.escapeXmlEntities((output.stdout.trim().lines().takeLast(5) +
-                            output.stderr.trim().lines().takeLast(15)).filter { it.isNotBlank() }.joinToString("\n"))
+                            output.stderr.trim().lines().takeLast(15)).filter { it.isNotBlank() }.joinToString("\n")
+                            .replace(Regex("\u001B\\[[0-9;]*m"), ""))
                         Messenger.publishMessage("Building $task failed:<br>" + tail.replace("\n", "<br>"),
                             NotificationType.ERROR)
                         return
@@ -145,7 +153,7 @@ object RustActions {
      */
     internal fun submissionCopy(workspace: RustWorkspace, source: String): String {
         // where the build of the project keeps what it makes
-        val built = if (workspace.language == Language.CPP) "build" else "target"
+        val built = if (workspace.language == Language.RUST) "target" else "build"
         val main = "main" + workspace.sourceExtension
         val holder = workspace.root.resolve(built).resolve("chelper")
         Files.createDirectories(holder)
@@ -233,11 +241,19 @@ object RustActions {
         }
     }
 
-    /** C++ in an IDE that knows CMake and not cargo (CLion), Rust otherwise. */
+    /**
+     * C++ in an IDE that knows CMake and not cargo (CLion), Python in one that knows neither and runs
+     * Python (PyCharm), Rust otherwise.
+     */
     private fun ideLanguage(): Language {
         val actions = com.intellij.openapi.actionSystem.ActionManager.getInstance()
-        return if (actions.getAction(RustWorkspace.RELOAD_CMAKE) != null && actions.getAction(RustWorkspace.RELOAD_CARGO) == null)
-            Language.CPP else Language.RUST
+        val cargo = actions.getAction(RustWorkspace.RELOAD_CARGO) != null
+        val cmake = actions.getAction(RustWorkspace.RELOAD_CMAKE) != null
+        return when {
+            cmake && !cargo -> Language.CPP
+            !cmake && !cargo && RustDebugRunner.hasPython() -> Language.PYTHON
+            else -> Language.RUST
+        }
     }
 
     /**

@@ -18,15 +18,18 @@ enum class Language(val id: String, val title: String, val extension: String, va
     RUST("rust", "Rust", "rs", "Cargo.toml", "main/src/main.rs", "rust", "cargoArguments"),
 
     /** A CMake project with a directory per task. */
-    CPP("cpp", "C++", "cpp", "CMakeLists.txt", "output/main.cpp", "c++", "cmakeArguments");
+    CPP("cpp", "C++", "cpp", "CMakeLists.txt", "output/main.cpp", "c++", "cmakeArguments"),
+
+    /** A directory per task, and one script, the manifest, that runs a task and writes its submission. */
+    PYTHON("python", "Python", "py", "tools/chelper.py", "output/main.py", "pypy3", "pythonCommand");
 
     override fun toString(): String = title
 }
 
 /**
- * Settings of a Rust or C++ project: the chelper.properties file in its root, the same file a Java or
- * Kotlin project has, with `language=rust` or `language=cpp`. Directories and files are relative to the
- * project.
+ * Settings of a Rust, C++ or Python project: the chelper.properties file in its root, the same file a
+ * Java or Kotlin project has, with `language=rust`, `language=cpp` or `language=python`. Directories and
+ * files are relative to the project.
  */
 class RustSettings(properties: Properties = Properties(), val language: Language = languageOf(properties) ?: Language.RUST) {
     /** What the file says that cannot be: for each, the default is used and the user is told. */
@@ -54,6 +57,8 @@ class RustSettings(properties: Properties = Properties(), val language: Language
     /**
      * Extra arguments for the build. Rust: for `cargo run`, such as `--features x` or `--profile y`. C++:
      * for configuring the project with cmake, such as `-G Ninja` or `-DCMAKE_CXX_COMPILER=clang++`.
+     * Python: the command that runs Python, such as `pypy3` or `py -3`; empty for `python3`, or `python`
+     * on Windows.
      */
     var cargoArguments = properties.getProperty(language.argumentsKey, "").trim()
 

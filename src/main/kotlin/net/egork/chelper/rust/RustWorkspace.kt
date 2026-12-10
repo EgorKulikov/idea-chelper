@@ -100,11 +100,29 @@ class RustWorkspace private constructor(val project: Project, val rootPath: Stri
     fun reloadCargo() {
         val application = com.intellij.openapi.application.ApplicationManager.getApplication()
         application.invokeLater({
-            val action = com.intellij.openapi.actionSystem.ActionManager.getInstance().getAction(if (language == Language.RUST) RELOAD_CARGO else RELOAD_CMAKE)
+            val id = when (language) {
+                Language.RUST -> RELOAD_CARGO
+                Language.CPP -> RELOAD_CMAKE
+                // a Python project has nothing to reload
+                Language.PYTHON -> return@invokeLater
+            }
+            val action = com.intellij.openapi.actionSystem.ActionManager.getInstance().getAction(id)
                 ?: return@invokeLater
             com.intellij.openapi.actionSystem.ex.ActionUtil.invokeAction(action,
                 com.intellij.openapi.actionSystem.impl.SimpleDataContext.getProjectContext(project), "CHelper", null, null)
         }, project.disposed)
+    }
+
+    /** Whether the project is inside WSL while the IDE runs on Windows. */
+    val isInWsl: Boolean get() = WslPath.parseWindowsUncPath(FileUtil.toSystemDependentName(rootPath)) != null
+
+    /**
+     * The command that runs Python for a Python project: what the settings say, split the way a shell
+     * splits it, or the name Python has where the project is.
+     */
+    fun pythonCommand(): List<String> {
+        val given = com.intellij.util.execution.ParametersListUtil.parse(settings.cargoArguments)
+        return given.ifEmpty { listOf(if (com.intellij.openapi.util.SystemInfo.isWindows && !isInWsl) "python" else "python3") }
     }
 
     /**
@@ -193,8 +211,8 @@ class RustWorkspace private constructor(val project: Project, val rootPath: Stri
         }
 
         /**
-         * A project with `language=rust` or `language=cpp` in its chelper.properties is a project of that
-         * language, if it has the manifest of one. One without that file is taken for a Rust project, with
+         * A project with `language=rust`, `language=cpp` or `language=python` in its chelper.properties is
+         * a project of that language, if it has the manifest of one. One without that file is taken for a Rust project, with
          * the default settings, if it is laid out as those say.
          */
         private fun detect(project: Project): RustWorkspace? {

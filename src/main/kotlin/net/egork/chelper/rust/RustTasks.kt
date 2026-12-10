@@ -87,11 +87,11 @@ object RustTasks {
 
     /** The file of the templates directory with the short pieces of the templates, see [snippets]. */
     const val SNIPPETS = "snippets.rs"
-    private const val SNIPPET_START = "//==="
+    private val SNIPPET_START = listOf("//===", "#===")
 
     /**
-     * The pieces of a snippets file by name: a piece starts after its "//=== name" line and runs to the
-     * next such line, without the blank lines at its end. What is before the first piece is a comment.
+     * The pieces of a snippets file by name: a piece starts after its "//=== name" line ("#=== name" where
+     * that is what a comment looks like) and runs to the next such line, without the blank lines at its end. What is before the first piece is a comment.
      */
     fun snippets(text: String?): Map<String, String> {
         val result = HashMap<String, String>()
@@ -102,9 +102,10 @@ object RustTasks {
             piece.clear()
         }
         for (line in text.orEmpty().lines()) {
-            if (line.startsWith(SNIPPET_START)) {
+            val start = SNIPPET_START.firstOrNull { line.startsWith(it) }
+            if (start != null) {
                 close()
-                name = line.removePrefix(SNIPPET_START).trim().trim('=').trim()
+                name = line.removePrefix(start).trim().trim('=').trim()
             } else {
                 piece.add(line)
             }
@@ -114,10 +115,10 @@ object RustTasks {
     }
 
     /**
-     * The text as the inside of a Rust string literal. File names and patterns of a task come from the
-     * browser and are put between quotes by the templates.
+     * The text as the inside of a string literal of the language. File names and patterns of a task come
+     * from the browser and are put between quotes by the templates.
      */
-    fun rustLiteral(text: String): String {
+    fun rustLiteral(text: String, language: Language = Language.RUST): String {
         val result = StringBuilder()
         for (c in text) {
             when (c) {
@@ -126,7 +127,12 @@ object RustTasks {
                 '\n' -> result.append("\\n")
                 '\r' -> result.append("\\r")
                 '\t' -> result.append("\\t")
-                else -> if (c < ' ') result.append("\\u{").append(Integer.toHexString(c.code)).append('}') else result.append(c)
+                else -> when {
+                    c >= ' ' -> result.append(c)
+                    language == Language.RUST -> result.append("\\u{").append(Integer.toHexString(c.code)).append('}')
+                    // three octal digits: the same in C++ and in Python, and nothing after them is taken for more
+                    else -> result.append('\\').append(String.format("%03o", c.code))
+                }
             }
         }
         return result.toString()
@@ -209,7 +215,7 @@ object RustTasks {
         var name = base
         var suffix = 2
         while (manifest.any { it.contains("\"${workspace.member(name)}\"") } || Files.exists(workspace.taskDirectory(name)) ||
-            (!rust && isTakenTarget(name))) {
+            (workspace.language == Language.CPP && isTakenTarget(name))) {
             // a name that is only in the way of the build is no task
             if (rust || Files.exists(workspace.taskDirectory(name))) {
                 val existing = load(workspace, name)
@@ -297,10 +303,10 @@ object RustTasks {
         // What comes from the browser goes in last and in one pass, so that a value that looks like a
         // placeholder is never expanded itself. It goes between the quotes the templates put around it.
         val values = HashMap<String, String>()
-        values["\$IN_FILE"] = rustLiteral(input.string("fileName"))
-        values["\$OUT_FILE"] = rustLiteral(output.string("fileName"))
+        values["\$IN_FILE"] = rustLiteral(input.string("fileName"), workspace.language)
+        values["\$OUT_FILE"] = rustLiteral(output.string("fileName"), workspace.language)
         if (input.string("pattern").isNotEmpty()) {
-            values["\$PATTERN"] = rustLiteral(input.string("pattern"))
+            values["\$PATTERN"] = rustLiteral(input.string("pattern"), workspace.language)
         }
         main = Regex("\\$(IN_FILE|OUT_FILE|PATTERN)").replace(main) { values[it.value] ?: it.value }
         Files.writeString(workspace.mainFile(name), main)
@@ -370,11 +376,11 @@ object RustTasks {
 
     /**
      * Whether the workspace is set up for tasks to be archived as tests. A Rust one says how a task becomes
-     * a test with a template; in a C++ one the task is kept as it is, in the directory of the tests, and the
-     * CMakeLists.txt of the project makes a test of every task there.
+     * a test with a template; in a C++ or Python one the task is kept as it is, in the directory of the
+     * tests, and the tools of the project run every task there as a test.
      */
     fun canArchiveWithTests(workspace: RustWorkspace): Boolean =
-        if (workspace.language == Language.CPP) workspace.libraryTests != null else libraryTestTemplate(workspace) != null
+        if (workspace.language != Language.RUST) workspace.libraryTests != null else libraryTestTemplate(workspace) != null
 
     private fun attribute(condition: String): String = "#\\s*\\[\\s*cfg\\s*\\(\\s*$condition\\s*\\)\\s*\\]"
 
@@ -660,7 +666,7 @@ object RustTasks {
         if (Files.exists(directory) || manifest.any { it.contains("\"${workspace.member(name)}\"") }) {
             throw IOException("there is a task $name already")
         }
-        if (!rust && isTakenTarget(name)) {
+        if (workspace.language == Language.CPP && isTakenTarget(name)) {
             throw IOException("a task cannot be called $name in this project: rename the file")
         }
         val templates = workspace.templates

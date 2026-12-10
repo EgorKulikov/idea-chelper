@@ -55,7 +55,7 @@ class RustTaskConfigurationType : ConfigurationType {
             RustTaskConfiguration(project, this, "CHelper Task")
     }
 
-    override fun getDisplayName(): String = "CHelper Task (Rust, C++)"
+    override fun getDisplayName(): String = "CHelper Task (Rust, C++, Python)"
 
     override fun getConfigurationTypeDescription(): String = "CHelper Rust task"
 
@@ -143,7 +143,7 @@ class RustTaskConfiguration(project: Project, factory: ConfigurationFactory, nam
 
     override fun checkConfiguration() {
         val workspace = RustWorkspace.of(project)
-            ?: throw RuntimeConfigurationError("The project is not a Rust or C++ project")
+            ?: throw RuntimeConfigurationError("The project is not a Rust, C++ or Python project of CHelper")
         if (!workspace.hasTask(taskName)) {
             throw RuntimeConfigurationError("No task $taskName")
         }
@@ -182,12 +182,15 @@ class RustTaskConfiguration(project: Project, factory: ConfigurationFactory, nam
     /**
      * The command for the task as its settings are now; debugging takes the debug build whatever they say.
      * A Rust task is run by cargo, a C++ one by the script of the project that builds it and starts its
-     * tester, see [cmakeCommand].
+     * tester, see [cmakeCommand], a Python one by the tool of the project, see [pythonCommand].
      */
     fun cargoCommand(workspace: RustWorkspace, mayBeRelease: Boolean): List<String> {
         val settings = RustTaskSettings.read(workspace, taskName)
         if (workspace.language == Language.CPP) {
             return cmakeCommand(workspace, taskName, "run", mayBeRelease && settings.release)
+        }
+        if (workspace.language == Language.PYTHON) {
+            return pythonCommand(workspace, taskName, "run")
         }
         return cargoCommand(mayBeRelease && settings.release, workspace.settings.cargoArguments + " " + settings.cargoArguments)
     }
@@ -219,14 +222,21 @@ class RustTaskConfiguration(project: Project, factory: ConfigurationFactory, nam
                               private val stress: Boolean) : CommandLineState(environment) {
         override fun startProcess(): ProcessHandler {
             val workspace = RustWorkspace.of(project)
-                ?: throw ExecutionException("The project is not a Rust or C++ project")
+                ?: throw ExecutionException("The project is not a Rust, C++ or Python project of CHelper")
             if (!workspace.hasTask(taskName)) {
                 throw ExecutionException("No task $taskName")
             }
             if (workspace.language == Language.CPP && !Files.isRegularFile(workspace.root.resolve(CMAKE_SCRIPT))) {
                 throw ExecutionException("The project has no $CMAKE_SCRIPT, the script that builds and runs a task")
             }
-            val variables = testerEnvironment(workspace, tests, stress)
+            if (workspace.language == Language.PYTHON && !Files.isRegularFile(workspace.root.resolve(PYTHON_SCRIPT))) {
+                throw ExecutionException("The project has no $PYTHON_SCRIPT, the tool that runs a task")
+            }
+            val variables = LinkedHashMap(testerEnvironment(workspace, tests, stress))
+            if (workspace.language == Language.PYTHON) {
+                // what Python prints is seen as it is printed, and not when its buffer is full
+                variables["PYTHONUNBUFFERED"] = "1"
+            }
             val handler = ColoredProcessHandler(
                 workspace.commandLine(cargoCommand(workspace, true), variables))
             ProcessTerminatedListener.attach(handler)
@@ -380,6 +390,13 @@ class RustTaskConfiguration(project: Project, factory: ConfigurationFactory, nam
             command.addAll(listOf("-P", CMAKE_SCRIPT))
             return command
         }
+
+        /** The tool of a Python project that runs a task and writes its submission. */
+        const val PYTHON_SCRIPT = "tools/chelper.py"
+
+        /** What is run for a Python task: the tool of the project, told what to do ("run" or "submission"). */
+        fun pythonCommand(workspace: RustWorkspace, task: String, action: String): List<String> =
+            workspace.pythonCommand() + listOf(PYTHON_SCRIPT, action, task)
 
         /**
          * The names of the stored tests among the failed ones, comma separated: a stored test is the one

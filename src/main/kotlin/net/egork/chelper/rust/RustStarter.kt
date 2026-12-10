@@ -18,10 +18,13 @@ import java.nio.file.Path
  * A C++ project gets, from resources/starter/cpp, its templates, `tools` with the tester, the inliner
  * and the script that builds and runs a task, a `library` directory for the headers solutions include,
  * and the CMakeLists.txt that makes a program of every task.
+ *
+ * A Python project gets, from resources/starter/python, its templates, `tools/chelper.py`, which runs a
+ * task on its tests and writes its submission, and a `library` directory for the modules solutions import.
  */
 object RustStarter {
     private val CRATES = listOf("algo_lib", "main", "tester")
-    private val CPP_DIRECTORIES = listOf("library", "tools")
+    private val DIRECTORIES = listOf("library", "tools")
 
     private fun resource(language: Language, path: String): String =
         RustStarter::class.java.getResourceAsStream("/starter/${language.id}/$path")?.use { String(it.readAllBytes(), Charsets.UTF_8) }
@@ -39,8 +42,8 @@ object RustStarter {
 
     /** What about the settings the templates of the starter do not fit, if anything. */
     fun layoutProblem(settings: RustSettings): String? = when {
-        // the CMakeLists.txt of a C++ project is written for the settings, see createCpp
-        settings.language == Language.CPP -> null
+        // the tools of a C++ or Python project read the settings themselves
+        settings.language != Language.RUST -> null
         settings.tasksDirectory.contains('/') ->
             "the templates expect the tasks directory right in the project, not at ${settings.tasksDirectory}"
         settings.outputFile != "main/src/main.rs" ->
@@ -56,8 +59,8 @@ object RustStarter {
      */
     @Throws(IOException::class)
     fun create(root: Path, settings: RustSettings): List<String> {
-        if (settings.language == Language.CPP) {
-            return createCpp(root, settings)
+        if (settings.language != Language.RUST) {
+            return createPlain(root, settings)
         }
         val created = ArrayList<String>()
         // before anything is written: a manifest that members cannot be added to stops it all
@@ -101,15 +104,16 @@ object RustStarter {
     }
 
     /**
-     * What a C++ project does not have: a template that is not there, `library` and `tools` if their
-     * directories are not there, and CMakeLists.txt. A CMakeLists.txt that is there stays as it is: the
-     * project is then to make programs of the tasks itself, the way the starter's does.
+     * What a C++ or Python project does not have: a template that is not there, `library` and `tools` if
+     * their directories are not there, and for C++ CMakeLists.txt. A CMakeLists.txt that is there stays as
+     * it is: the project is then to make programs of the tasks itself, the way the starter's does.
      */
-    private fun createCpp(root: Path, settings: RustSettings): List<String> {
+    private fun createPlain(root: Path, settings: RustSettings): List<String> {
+        val language = settings.language
         val created = ArrayList<String>()
-        val missing = CPP_DIRECTORIES.filter { !Files.exists(root.resolve(it)) }
+        val missing = DIRECTORIES.filter { !Files.exists(root.resolve(it)) }
         var templates = 0
-        for (file in files(Language.CPP)) {
+        for (file in files(language)) {
             val top = file.substringBefore('/')
             val target = when {
                 file == "CMakeLists.txt" -> root.resolve(file)
@@ -121,7 +125,7 @@ object RustStarter {
             if (Files.exists(target)) {
                 continue
             }
-            val text = resource(Language.CPP, file)
+            val text = resource(language, file)
             if (file == "CMakeLists.txt") {
                 // where the tasks are and where the submission goes it reads from chelper.properties
                 created.add("CMakeLists.txt")

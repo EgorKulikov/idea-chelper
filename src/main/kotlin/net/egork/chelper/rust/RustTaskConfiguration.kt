@@ -246,6 +246,9 @@ class RustTaskConfiguration(project: Project, factory: ConfigurationFactory, nam
 
     private class ConsoleProperties(private val configuration: RustTaskConfiguration, executor: Executor) :
         SMTRunnerConsoleProperties(configuration, "CHelper", executor) {
+        /** The console takes input: an interactive task with no interactor reads what is typed there. */
+        override fun isEditable(): Boolean = true
+
         override fun getTestLocator(): SMTestLocator = object : SMTestLocator {
             override fun getLocation(protocol: String, path: String, project: Project,
                                      scope: GlobalSearchScope): List<Location<*>> {

@@ -269,6 +269,8 @@ class PluginTest : LightJavaCodeInsightFixtureTestCase() {
         val properties = net.egork.chelper.configurations.TaskTestConsoleProperties(
             configuration, com.intellij.execution.executors.DefaultRunExecutor.getRunExecutorInstance()
         )
+        // an interactive task with no interactor reads what is typed in the console
+        assertTrue(properties.isEditable)
         val handler = com.intellij.execution.process.NopProcessHandler()
         val console = com.intellij.execution.testframework.sm.SMTestRunnerConnectionUtil
             .createAndAttachConsole("CHelper", handler, properties) as com.intellij.execution.testframework.sm.runner.ui.SMTRunnerConsoleView

@@ -38,6 +38,12 @@ public class TaskTestConsoleProperties extends SMTRunnerConsoleProperties {
         this.configuration = configuration;
     }
 
+    /** The console takes input: an interactive task with no interactor reads what is typed there. */
+    @Override
+    public boolean isEditable() {
+        return true;
+    }
+
     @Override
     public SMTestLocator getTestLocator() {
         return new SMTestLocator() {

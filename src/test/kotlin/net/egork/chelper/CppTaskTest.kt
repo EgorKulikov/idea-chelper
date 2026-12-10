@@ -57,11 +57,11 @@ class CppTaskTest : JavaCodeInsightFixtureTestCase() {
         assertTrue(properties, properties.contains("language=cpp") && properties.contains("outputFile=output/main.cpp") &&
             properties.contains("cppSubmitLanguage=c++") && properties.contains("cmakeArguments="))
         assertFalse(properties, properties.contains("cargoArguments") || properties.contains("rustSubmitLanguage"))
-        for (file in listOf("CMakeLists.txt", "tools/tester.cpp", "tools/inliner.cpp", "tools/chelper.cmake",
+        for (file in listOf("CMakeLists.txt", "tools/tester.cpp", "tools/inliner.cpp", "tools/chelper.cmake", "tools/settings.cmake",
             "templates/main.cpp", "templates/snippets.cpp", "library/README.md", ".gitignore")) {
             assertTrue(file, File(root, file).isFile)
         }
-        assertEquals(listOf("brute", "checker", "interactor", "stress"), RustTaskSettings.parts(workspace))
+        assertEquals(listOf("brute", "checker", "extra_tests", "interactor", "stress"), RustTaskSettings.parts(workspace))
         assertFalse(RustTasks.canArchiveWithTests(workspace))
 
         // a task: a directory with a plain main.cpp, and nothing to add to the project
@@ -91,7 +91,14 @@ class CppTaskTest : JavaCodeInsightFixtureTestCase() {
             .replace("{\"type\": \"stdin\"}", "{\"type\": \"file\", \"fileName\": \"guess.in\"}")))
         val guess = File(root, "tasks/${interactive.task}/main.cpp").readText()
         assertTrue(guess, guess.contains("void run() {\n    solve();\n}"))
-        assertTrue(guess, guess.contains("    freopen(\"guess.in\", \"r\", stdin);\n    run();\n}"))
+        // on the judge only: here it reads what the tester gives it
+        assertTrue(guess, guess.contains("#ifndef LOCAL\n    freopen(\"guess.in\", \"r\", stdin);\n#endif\n    run();\n}"))
+        // and one whose input is a file with a name like that
+        val pattern = RustTasks.create(workspace, RustTasks.parse(task.replace("A. Sum", "C. Cup").replace("problem/A", "problem/C")
+            .replace("{\"type\": \"stdin\"}", "{\"type\": \"regex\", \"pattern\": \"cup.*[.]txt\"}")))
+        val cup = File(root, "tasks/${pattern.task}/main.cpp").readText()
+        assertTrue(cup, cup.contains("regex_match(name, regex(\"cup.*[.]txt\"))") && !cup.contains("$"))
+        RustTasks.archive(workspace, pattern.task, RustTasks.Archive.DELETE)
         assertFalse(guess, guess.contains("sync_with_stdio") || guess.contains("$"))
 
         // a name the build has taken gets another
@@ -100,11 +107,11 @@ class CppTaskTest : JavaCodeInsightFixtureTestCase() {
 
         // how it is run: the script of the project, told the task and the build
         val configuration = RustSupport.configuration(project, "a_sum", false).configuration as RustTaskConfiguration
-        assertEquals(listOf("cmake", "-DTASK=a_sum", "-DACTION=run", "-DCONFIG=Debug", "-DTASKS=tasks", "-P", "tools/chelper.cmake"),
+        assertEquals(listOf("cmake", "-DTASK=a_sum", "-DACTION=run", "-DCONFIG=Debug", "-P", "tools/chelper.cmake"),
             configuration.cargoCommand(workspace, true))
         RustTaskSettings.setRelease(workspace, "a_sum", true)
         workspace.settings.cargoArguments = "-G Ninja"
-        assertEquals(listOf("cmake", "-DTASK=a_sum", "-DACTION=run", "-DCONFIG=Release", "-DTASKS=tasks", "-DCONFIGURE=-G Ninja",
+        assertEquals(listOf("cmake", "-DTASK=a_sum", "-DACTION=run", "-DCONFIG=Release", "-DCONFIGURE=-G Ninja",
             "-P", "tools/chelper.cmake"), configuration.cargoCommand(workspace, true))
         workspace.settings.cargoArguments = ""
 
@@ -143,6 +150,38 @@ class CppTaskTest : JavaCodeInsightFixtureTestCase() {
         assertEquals("3\n1\n", File(root, "tasks/a_sum/tests/1.ans").readText())
         assertEquals(1000L, RustTaskSettings.read(workspace, "a_sum").timeLimit)
 
+        // archived with its tests: the task is kept as it is where the project keeps its tests, and is one of them
+        workspace.settings.enableUnitTests = true
+        workspace.settings.testDirectory = "library_tests"
+        workspace.settings.save(root.toPath())
+        assertTrue(RustTasks.canArchiveWithTests(workspace))
+        val solution = File(root, "tasks/a_sum/main.cpp")
+        solution.writeText(solution.readText().replaceFirst("    \n", "    long long a, b;\n    cin >> a >> b;\n    cout << a + b << \"\\n\";\n"))
+        File(root, "tasks/a_sum/tests/1.out").writeText("left by a run\n")
+        RustTasks.archive(workspace, "a_sum", RustTasks.Archive.SOLUTION_AND_TESTS)
+        assertFalse(File(root, "tasks/a_sum").exists())
+        assertEquals(listOf("main.cpp", "stress.cpp", "task.json", "tests/1.ans", "tests/1.in"),
+            File(root, "library_tests/a_sum").walkTopDown().filter { it.isFile }
+                .map { it.relativeTo(File(root, "library_tests/a_sum")).path.replace('\\', '/') }.sorted().toList())
+        if (canBuild()) {
+            val tests = run(listOf("cmake", "-DACTION=tests", "-DCONFIG=Debug", "-P", "tools/chelper.cmake"))
+            assertTrue(tests, tests.contains("100% tests passed, 0 tests failed out of 1"))
+            // a change of the library that breaks the old solution is seen
+            File(root, "library_tests/a_sum/tests/1.ans").writeText("3\n2\n")
+            val broken = run(listOf("cmake", "-DACTION=tests", "-DCONFIG=Debug", "-P", "tools/chelper.cmake"), false)
+            assertTrue(broken, broken.contains("Some of the tests failed") && broken.contains("a_sum"))
+        }
+        // one of that name is there now
+        RustTasks.restore(workspace, archived[0].toPath())
+        try {
+            RustTasks.archive(workspace, "a_sum", RustTasks.Archive.SOLUTION_AND_TESTS)
+            fail()
+        } catch (e: java.io.IOException) {
+            assertTrue(e.message, e.message!!.contains("there is a test called a_sum already"))
+        }
+        assertTrue(workspace.hasTask("a_sum"))
+        File(root, "build").deleteRecursively()
+
         // nothing of the project is written over when it is set up again
         File(root, "templates/main.cpp").appendText("// mine\n")
         File(root, "tools/tester.cpp").appendText("// mine\n")
@@ -153,17 +192,36 @@ class CppTaskTest : JavaCodeInsightFixtureTestCase() {
         assertEquals(manifest, File(root, "CMakeLists.txt").readText())
     }
 
+    private fun available(vararg command: String) = try {
+        ProcessBuilder(*command).redirectErrorStream(true).start().also { it.inputStream.readBytes() }.waitFor() == 0
+    } catch (e: Exception) {
+        false
+    }
+
+    /** Whether tasks can be built here for real. */
+    private fun canBuild(): Boolean = available("cmake", "--version") && (available("c++", "--version") || available("cl"))
+
+    /** Runs a command in the project, as the IDE does; returns what it printed. */
+    private fun run(command: List<String>, succeeds: Boolean = true, environment: Map<String, String> = emptyMap()): String {
+        val builder = ProcessBuilder(command).directory(root).redirectErrorStream(true)
+        builder.environment().putAll(environment)
+        val process = builder.start()
+        process.outputStream.close()
+        val output = process.inputStream.readBytes().toString(Charsets.UTF_8)
+        assertTrue(output, process.waitFor(10, TimeUnit.MINUTES))
+        assertEquals(output, succeeds, process.exitValue() == 0)
+        return output
+    }
+
     /** Builds and runs the task for real: its tests pass, and the submission is the solution with its library. */
     private fun cmake(workspace: RustWorkspace) {
-        fun available(vararg command: String) = try {
-            ProcessBuilder(*command).redirectErrorStream(true).start().also { it.inputStream.readBytes() }.waitFor() == 0
-        } catch (e: Exception) {
-            false
-        }
-        if (!available("cmake", "--version") || !(available("c++", "--version") || available("cl"))) {
+        if (!canBuild()) {
             return
         }
-        File(root, "library/add.hpp").writeText("#pragma once\n#include <vector>\ninline long long add(long long a, long long b) { return a + b; }\n")
+        File(root, "library/add.hpp").writeText("#ifndef ADD_HPP\n#define ADD_HPP\n#include <vector>\n" +
+            "// the sum\ninline long long add(long long a, long long b) { return a + b; }\n" +
+            "// nobody needs it\ninline long long subtract(long long a, long long b) { return a - b; }\n" +
+            "struct Unused {\n    int x;\n};\n#endif\n")
         val main = File(root, "tasks/a_sum/main.cpp")
         val before = main.readText()
         main.writeText(before.replaceFirst("using namespace std;\n", "using namespace std;\n\n#include \"add.hpp\"\n" +
@@ -171,14 +229,7 @@ class CppTaskTest : JavaCodeInsightFixtureTestCase() {
             .replaceFirst("    \n", "    long long a, b;\n    cin >> a >> b;\n    LOG(a);\n    cout << add(a, b) << \"\\n\";\n"))
         fun run(environment: Map<String, String> = emptyMap()): String {
             val configuration = RustSupport.configuration(project, "a_sum", false).configuration as RustTaskConfiguration
-            val builder = ProcessBuilder(configuration.cargoCommand(workspace, true)).directory(root).redirectErrorStream(true)
-            builder.environment().putAll(environment)
-            val process = builder.start()
-            process.outputStream.close()
-            val output = process.inputStream.readBytes().toString(Charsets.UTF_8)
-            assertTrue(output, process.waitFor(10, TimeUnit.MINUTES))
-            assertEquals(output, 0, process.exitValue())
-            return output
+            return run(configuration.cargoCommand(workspace, true), true, environment)
         }
         val output = run(mapOf("CHELPER_TEAMCITY" to "1"))
         assertTrue(output, output.contains("tests passed") && output.contains("Verdict: \u001B[32mOK"))
@@ -186,9 +237,27 @@ class CppTaskTest : JavaCodeInsightFixtureTestCase() {
         assertFalse(output, output.contains("failed"))
         assertEquals("3\n1\n", File(root, "tasks/a_sum/tests/1.out").readText())
         val submission = File(root, "output/main.cpp").readText()
-        assertTrue(submission, submission.contains("inline long long add(") && submission.contains("#define LOG(x)\n"))
-        assertFalse(submission, submission.contains("add.hpp") || submission.contains("LOCAL") || submission.contains("pragma") ||
+        assertTrue(submission, submission.contains("// the sum\ninline long long add(") && submission.contains("#define LOG(x)\n"))
+        assertFalse(submission, submission.contains("add.hpp") || submission.contains("LOCAL") || submission.contains("ADD_HPP") ||
             submission.contains("cerr"))
+        // what the solution does not use of the library is not in it
+        assertFalse(submission, submission.contains("subtract") || submission.contains("Unused") || submission.contains("nobody"))
+        // asked for by itself, the submission is also compiled
+        File(root, "output/main.cpp").delete()
+        run(RustTaskConfiguration.cmakeCommand(workspace, "a_sum", "submission", false))
+        assertEquals(submission, File(root, "output/main.cpp").readText())
+
+        // tests that a program makes are run after the ones in files
+        File(root, "tasks/a_sum/extra_tests.cpp").writeText("#include <iostream>\nint main(int argc, char** argv) {\n" +
+            "    if (argc < 2) {\n        std::cout << 2 << std::endl;\n        return 0;\n    }\n" +
+            "    std::cout << 1 << \"\\n\" << argv[1] << \" 100\\n\";\n}\n")
+        val extra = run(mapOf("CHELPER_TEAMCITY" to "1"))
+        assertTrue(extra, extra.contains("##teamcity[testSuiteStarted name='Extra tests']") &&
+            extra.contains("##teamcity[testStarted name='Extra test 2']") && extra.contains("\n102\n"))
+        assertFalse(extra, extra.contains("testFailed"))
+        // and not when tests are chosen
+        assertFalse(run(mapOf("CHELPER_TEAMCITY" to "1", "CHELPER_TESTS" to "1")).contains("Extra test"))
+        File(root, "tasks/a_sum/extra_tests.cpp").delete()
         assertEquals(1, Regex("#include <vector>").findAll(submission).count())
 
         // a wrong answer is one, and a stress set finds a test that fails
@@ -210,7 +279,6 @@ class CppTaskTest : JavaCodeInsightFixtureTestCase() {
         File(root, "tasks/a_sum/stress.cpp").delete()
         RustTaskSettings.createPart(workspace, "a_sum", "stress")
         main.writeText(before)
-        File(root, "build").deleteRecursively()
         File(root, "output").deleteRecursively()
         File(root, "tasks/a_sum/tests").listFiles()!!.filter { it.name.endsWith(".out") }.forEach { it.delete() }
     }
@@ -223,14 +291,28 @@ class CppTaskTest : JavaCodeInsightFixtureTestCase() {
         val settings = RustSettings(properties, Language.CPP)
         assertNull(RustStarter.layoutProblem(settings))
         RustActions.configure(project, settings, true)
-        val manifest = File(root, "CMakeLists.txt").readText()
-        assertTrue(manifest, manifest.contains("\${CMAKE_SOURCE_DIR}/problems/*/*.cpp") &&
-            manifest.contains("\${CMAKE_SOURCE_DIR}/out/submission.cpp"))
         val workspace = RustWorkspace.of(project)!!
         assertEquals("a_sum", RustTasks.create(workspace, RustTasks.parse(task)).task)
         assertTrue(File(root, "problems/a_sum/main.cpp").isFile)
-        val configuration = RustSupport.configuration(project, "a_sum", false).configuration as RustTaskConfiguration
-        assertTrue(configuration.cargoCommand(workspace, true).contains("-DTASKS=problems"))
+        // the build of the project reads them from chelper.properties
+        if (canBuild()) {
+            val main = File(root, "problems/a_sum/main.cpp")
+            main.writeText(main.readText().replaceFirst("    \n", "    long long a, b;\n    cin >> a >> b;\n    cout << a + b << \"\\n\";\n"))
+            val configuration = RustSupport.configuration(project, "a_sum", false).configuration as RustTaskConfiguration
+            val output = run(configuration.cargoCommand(workspace, true))
+            assertTrue(output, output.contains("tests passed"))
+            assertTrue(File(root, "out/submission.cpp").readText().contains("cout << a + b"))
+            File(root, "build").deleteRecursively()
+        }
+
+        // what debugging a task takes: the name of the CMake project, and the first test a run would take
+        assertEquals("tasks", net.egork.chelper.rust.RustDebugRunner.cmakeProject(workspace))
+        val debugged = RustSupport.configuration(project, "a_sum", false).configuration as RustTaskConfiguration
+        assertEquals("1", net.egork.chelper.rust.RustDebugRunner.debuggedTest(debugged, workspace))
+        File(root, "problems/a_sum/tests/_1.in").writeText("1\n1 1\n")
+        debugged.tests = "_1"
+        assertEquals("_1", net.egork.chelper.rust.RustDebugRunner.debuggedTest(debugged, workspace))
+        debugged.tests = null
 
         // a project that is not set up yet: the language is chosen, and what depends on it follows
         val dialog = RustSettingsDialog(project, RustSettings(), false, true) { true }
@@ -243,6 +325,7 @@ class CppTaskTest : JavaCodeInsightFixtureTestCase() {
             assertEquals("output/main.cpp", chosen.outputFile)
             assertEquals("c++", chosen.submitLanguage)
             assertFalse(chosen.enableUnitTests)
+            assertEquals("library_tests", chosen.testDirectory)
             assertTrue(dialog.createStarter)
         } finally {
             dialog.close(com.intellij.openapi.ui.DialogWrapper.CANCEL_EXIT_CODE)

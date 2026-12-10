@@ -338,8 +338,10 @@ object RustTasks {
      * next to the tools of the project, the parts of the other tasks and what cmake itself calls so.
      */
     private fun isTakenTarget(name: String): Boolean =
-        name in setOf("all", "clean", "help", "install", "test", "package", "tasks", "chelper_tester", "chelper_inliner") ||
-            listOf("_all", "_submission", "_checker", "_interactor", "_stress", "_brute").any { name.endsWith(it) }
+        name in setOf("all", "clean", "help", "install", "test", "package", "tasks", "chelper_tester", "chelper_inliner",
+            "chelper_tests") ||
+            listOf("_all", "_submission", "_inlined", "_checked", "_checker", "_interactor", "_stress", "_extra_tests",
+                "_brute").any { name.endsWith(it) }
 
     private fun isSameTask(existing: JsonObject, created: JsonObject): Boolean {
         val url = existing.string("url")
@@ -366,8 +368,13 @@ object RustTasks {
         if (workspace.libraryTests == null || workspace.language != Language.RUST) null
         else RustWorkspace.readOrNull(workspace.templates.resolve("library_test.rs"))
 
-    /** Whether the workspace is set up for tasks to be archived as tests. */
-    fun canArchiveWithTests(workspace: RustWorkspace): Boolean = libraryTestTemplate(workspace) != null
+    /**
+     * Whether the workspace is set up for tasks to be archived as tests. A Rust one says how a task becomes
+     * a test with a template; in a C++ one the task is kept as it is, in the directory of the tests, and the
+     * CMakeLists.txt of the project makes a test of every task there.
+     */
+    fun canArchiveWithTests(workspace: RustWorkspace): Boolean =
+        if (workspace.language == Language.CPP) workspace.libraryTests != null else libraryTestTemplate(workspace) != null
 
     private fun attribute(condition: String): String = "#\\s*\\[\\s*cfg\\s*\\(\\s*$condition\\s*\\)\\s*\\]"
 
@@ -496,6 +503,7 @@ object RustTasks {
 
     private fun archiveLocked(workspace: RustWorkspace, name: String, mode: Archive) {
         val root = workspace.root
+        val rust = workspace.language == Language.RUST
         val directory = workspace.taskDirectory(name)
         if (mode != Archive.DELETE) {
             val main = lines(workspace.mainFile(name))
@@ -510,7 +518,17 @@ object RustTasks {
             val path = workspace.archive.resolve(date.year.toString())
                 .resolve(String.format("%02d", date.monthValue)).resolve(folder.trimEnd(' ', '.'))
             // the test is made first: a task that cannot become one is left as it is
-            val test = if (mode != Archive.SOLUTION_AND_TESTS) null else {
+            val kept = if (mode == Archive.SOLUTION_AND_TESTS && !rust) {
+                val tests = workspace.libraryTests
+                    ?: throw IOException("The project does not say where tasks are kept as tests: switch that on " +
+                        "in the project settings")
+                if (Files.exists(tests.resolve(name))) {
+                    throw IOException("it cannot be archived with tests: there is a test called $name already. " +
+                        "Archive it without them")
+                }
+                tests.resolve(name)
+            } else null
+            val test = if (mode != Archive.SOLUTION_AND_TESTS || !rust) null else {
                 val template = libraryTestTemplate(workspace)
                     ?: throw IOException("The project does not say how a task becomes a test: it needs " +
                         "the library_test.rs template, and unit tests switched on in the project settings")
@@ -542,6 +560,26 @@ object RustTasks {
                 Files.createDirectories(tests)
                 Files.writeString(tests.resolve("$name.rs"), test)
                 Files.move(directory.resolve("tests"), tests.resolve(name))
+            }
+            if (kept != null) {
+                // the task as it is: its sources, its description and its tests, less what a run left
+                Files.createDirectories(kept.resolve("tests"))
+                Files.newDirectoryStream(directory).use { files ->
+                    for (file in files) {
+                        if (Files.isRegularFile(file)) {
+                            Files.copy(file, kept.resolve(file.fileName.toString()))
+                        }
+                    }
+                }
+                if (Files.isDirectory(directory.resolve("tests"))) {
+                    Files.newDirectoryStream(directory.resolve("tests")).use { files ->
+                        for (file in files) {
+                            if (Files.isRegularFile(file) && !file.fileName.toString().endsWith(".out")) {
+                                Files.copy(file, kept.resolve("tests").resolve(file.fileName.toString()))
+                            }
+                        }
+                    }
+                }
             }
         }
         deleteRecursively(directory)

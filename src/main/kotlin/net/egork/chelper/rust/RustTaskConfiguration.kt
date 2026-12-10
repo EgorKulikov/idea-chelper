@@ -52,10 +52,10 @@ class RustTaskConfigurationType : ConfigurationType {
         override fun getId(): String = ID
 
         override fun createTemplateConfiguration(project: Project): RunConfiguration =
-            RustTaskConfiguration(project, this, "Rust Task")
+            RustTaskConfiguration(project, this, "CHelper Task")
     }
 
-    override fun getDisplayName(): String = "Rust Task"
+    override fun getDisplayName(): String = "CHelper Task (Rust, C++)"
 
     override fun getConfigurationTypeDescription(): String = "CHelper Rust task"
 
@@ -373,7 +373,7 @@ class RustTaskConfiguration(project: Project, factory: ConfigurationFactory, nam
          */
         fun cmakeCommand(workspace: RustWorkspace, task: String, action: String, release: Boolean): List<String> {
             val command = arrayListOf("cmake", "-DTASK=$task", "-DACTION=$action",
-                "-DCONFIG=" + (if (release) "Release" else "Debug"), "-DTASKS=" + workspace.settings.tasksDirectory)
+                "-DCONFIG=" + (if (release) "Release" else "Debug"))
             if (workspace.settings.cargoArguments.isNotBlank()) {
                 command.add("-DCONFIGURE=" + workspace.settings.cargoArguments)
             }

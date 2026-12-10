@@ -121,12 +121,9 @@ object RustStarter {
             if (Files.exists(target)) {
                 continue
             }
-            var text = resource(Language.CPP, file)
+            val text = resource(Language.CPP, file)
             if (file == "CMakeLists.txt") {
-                // where the tasks are and where the submission goes is what the settings say
-                text = text.replace("\${CMAKE_SOURCE_DIR}/tasks/", "\${CMAKE_SOURCE_DIR}/${settings.tasksDirectory}/")
-                    .replace("of tasks/ with", "of ${settings.tasksDirectory}/ with")
-                    .replace("output/main.cpp", settings.outputFile)
+                // where the tasks are and where the submission goes it reads from chelper.properties
                 created.add("CMakeLists.txt")
             }
             Files.createDirectories(target.parent)

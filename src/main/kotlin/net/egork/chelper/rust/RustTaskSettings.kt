@@ -190,7 +190,7 @@ object RustTaskSettings {
 
     // ---- tests ----
 
-    private fun testNames(workspace: RustWorkspace, task: String): List<String> {
+    fun testNames(workspace: RustWorkspace, task: String): List<String> {
         val directory = workspace.taskDirectory(task).resolve("tests")
         if (!Files.isDirectory(directory)) {
             return emptyList()

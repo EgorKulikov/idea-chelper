@@ -61,8 +61,10 @@ class RustSettingsDialog(project: Project, private val settings: RustSettings,
         cargoLabel.text = if (now == Language.CPP) "Arguments for configuring with cmake:" else "Arguments for cargo run:"
         starter.text = if (now == Language.CPP) "Create the templates, the tester, the inliner and CMakeLists.txt"
             else "Create the templates, the library (input, output), the tester and Cargo.toml"
-        unitTests.isVisible = now == Language.RUST
-        tests.isEnabled = unitTests.isSelected && now == Language.RUST
+        if (now == Language.CPP && tests.text.isBlank()) {
+            // where the CMakeLists.txt of a new project looks for them when this is switched on
+            tests.text = "library_tests"
+        }
         starterNeeded?.let {
             offerStarter = it(now)
             starter.isVisible = offerStarter
@@ -75,6 +77,7 @@ class RustSettingsDialog(project: Project, private val settings: RustSettings,
 
     init {
         title = "CHelper Project Settings"
+        tests.isEnabled = unitTests.isSelected
         unitTests.addActionListener { tests.isEnabled = unitTests.isSelected }
         var before = settings.language
         languageChosen(before)
@@ -137,7 +140,7 @@ class RustSettingsDialog(project: Project, private val settings: RustSettings,
         edited.setProperty("templatesDirectory", templates.text)
         edited.setProperty("archiveDirectory", archive.text)
         edited.setProperty("outputFile", output.text)
-        edited.setProperty("enableUnitTests", (unitTests.isSelected && chosen == Language.RUST).toString())
+        edited.setProperty("enableUnitTests", unitTests.isSelected.toString())
         edited.setProperty("testDirectory", tests.text)
         edited.setProperty("inputExtension", settings.inputExtension)
         edited.setProperty("answerExtension", settings.answerExtension)

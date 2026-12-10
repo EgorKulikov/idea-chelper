@@ -322,7 +322,7 @@ from the workspace's templates, and what the plugin expects of a workspace is li
 - **New Task** asks for a name, the test type, the number of sample tests and whether the task is
   interactive. Those two choices pick the template pieces the task is made from; afterwards they live in the
   source of the task.
-- **Running.** Each task gets a *Rust Task* run configuration that runs `cargo run --package <task>` and
+- **Running.** Each task gets a *CHelper Task (Rust, C++)* run configuration that runs `cargo run --package <task>` and
   shows the tests in the test runner window: a node per test with its output and a diff for wrong answers,
   *Rerun Failed Tests*, and *Run* on a single test in the tree or on a `tests/<name>.in` file. The selected
   configuration follows the task whose file is open, and the other way round.
@@ -425,22 +425,30 @@ CMakeLists.txt        a program for every task and every part of one
 tools/tester.cpp      runs a solution on its tests
 tools/inliner.cpp     writes the single file to submit
 tools/chelper.cmake   builds a task and runs it: what the plugin starts
+tools/settings.cmake  reads the directories below from chelper.properties
 templates/            main.cpp, snippets.cpp, sites/default.cpp, parts/
 library/              the headers solutions include
 tasks/<task>/         main.cpp, task.json, tests/<name>.in and .ans, the parts
 output/main.cpp       the submission of the task built last
 ```
 
-All of it belongs to the project once it is there, and nothing is written over.
+All of it belongs to the project once it is there, and nothing is written over. The settings are the ones of
+a [Rust](#rust) project, with `cmakeArguments` and `cppSubmitLanguage` in place of `cargoArguments` and
+`rustSubmitLanguage`; the build reads `defaultDirectory`, `outputFile`, `enableUnitTests` and `testDirectory`
+from the file, so a change there needs nothing else. It has been run with GCC and Clang on Linux and with
+Visual Studio on Windows.
 
 - **A task** is `tasks/<task>/main.cpp`: a plain program that reads standard input, as the judge runs it.
   It is made from `templates/main.cpp` with the pieces of `templates/snippets.cpp`, the same set as for
   [Rust](#what-a-workspace-provides): `single`, `multi_number`, `multi_eof`; `classic`, `interactive`;
-  `main/stdin`, `main/file_in`; `main/stdout`, `main/file_out`. `LOCAL` is defined when it is built here.
+  `main/stdin`, `main/file_in`, `main/regex`; `main/stdout`, `main/file_out`. `LOCAL` is defined when it is
+  built here. A task that reads or writes a file does so under `#ifndef LOCAL`, on the judge only: here it
+  uses the standard streams like any other.
 - **Running** a task runs `cmake -DTASK=<task> -DCONFIG=Debug|Release -P tools/chelper.cmake`, which
   configures the project in `build/<config>` the first time (with `cmakeArguments` of the project settings,
   such as `-G Ninja` or `-DCMAKE_CXX_COMPILER=clang++`), builds the task and starts the tester. The same
-  command works in a terminal.
+  command works in a terminal. *Debug Build / Release Build*, *Edit Task*, *Edit Tests* and the test runner
+  window are the ones of Rust.
 - **The tester** runs the solution in a process of its own on every test, with the time limit of
   `task.json`: a crash or an endless loop is the verdict of that test and nothing more. What the solution
   printed is left in `tests/<name>.out`. It reports to the test runner window the way the Rust tester does.
@@ -450,15 +458,38 @@ All of it belongs to the project once it is there, and nothing is written over.
   - `interactor.cpp` talks to the solution of an interactive task through its standard streams and
     accepts by ending with 0. Without it you are the interactor, typing in the console; `@@@` ends it.
   - `stress.cpp` prints a test, given its number; *Stress Test* runs the solution on such tests until one
-    fails and keeps that one as a test. `brute.cpp`, a slow solution that is right, gives the answers.
+    fails and keeps that one as a test.
+  - `extra_tests.cpp` prints tests that are run after the ones in files every time, a maximal test for
+    instance: started with no arguments it says how many it has, with a number it prints that one.
+  - `brute.cpp`, a slow solution that is right, gives the answers of the tests the two above print.
 
   Checkers and interactors written with `testlib.h` follow the same conventions and work as they are.
 - **The submission** is `main.cpp` with every `#include "..."` it finds next to the file or in `library/`
-  put in place, once, and with what is under `#ifdef LOCAL` left out. Only what is included gets in:
-  nothing is removed from a header, so keep the library in small files.
-- **Archive Task**, **Restore Task**, **Copy Source**, **Submit Solution** (as `c++`, `cppSubmitLanguage`)
-  and tasks from the browser work as for Rust. There is no archiving with tests and no *Debug* on the task's
-  run configuration yet: debug the program `<task>` of the CMake project in CLion.
+  put in place, once, with what is under `#ifdef LOCAL` left out, and without what the solution does not use
+  of the included files. That last part is done by name, with no compiler at hand, and errs on the side of
+  keeping:
+  - what can go is a whole declaration of a namespace: a function, a class, an alias, a variable, a macro.
+    Nothing is taken out of a class or a function, and nothing out of `main.cpp` itself;
+  - a declaration stays if its name occurs anywhere in what stays; operators, specializations and members
+    defined outside their class stay with the types they are about;
+  - a variable whose making may do something (initialized by a call, or of a class with a constructor of
+    its own) always stays, and so does anything of an unusual shape or under a conditional directive.
+
+  A header with the line `// chelper: keep` is put in whole; one that is found only in ways a name does not
+  show (a macro that pastes names together) needs that. `-DCHELPER_REMOVE_UNUSED=OFF` among the
+  `cmakeArguments` switches the removal off. **Copy Source** and **Submit Solution** also compile the
+  submission, without `LOCAL`, and stop if it does not compile: what you submit is not what the tests ran,
+  and this is where something that was left out but needed shows.
+- **Debug** on a task's run configuration hands the task to CLion as a *CMake Application*: the program
+  `<task>`, which is the solution itself, with the first test a run would take as its input. It needs CLion
+  (it is CLion that builds it, its own way, from the same `CMakeLists.txt`).
+- **Archive Task**, **Restore Task** and tasks from the browser work as for Rust; solutions are submitted as
+  `c++`. **Archive with tests**, when "Archive tasks with their tests" is on in the project settings, also
+  keeps the task as it is, with its tests, in the test directory (`library_tests/<task>/`). Every task there
+  goes on being built, as the program `test.<task>`, and is a test of the CMake project:
+  `cmake -DACTION=tests -P tools/chelper.cmake` (or `ctest` in the build directory, or CLion's own test
+  runner) runs the old solutions on their tests, which is how a change of the library that breaks one is
+  seen.
 
 ## Tests
 
@@ -483,7 +514,9 @@ All of it belongs to the project once it is there, and nothing is written over.
   (`src/main/resources/starter/rust`, whose `files.txt` lists its files); with `-PchelperTestRustCargo` it
   also builds and runs a task there and compiles the submission.
 - `CppTaskTest` sets up an empty C++ project from its starter (`src/main/resources/starter/cpp`), makes,
-  archives and restores tasks, and, where cmake and a compiler are there, builds and runs one on its tests.
+  archives and restores tasks, and, where cmake and a compiler are there, builds and runs one on its tests:
+  the submission without what it does not use, generated tests, stress testing, and a task archived with
+  its tests run as a test of the project.
 - `TaskLayoutTest` and `SubmissionsTest` cover the files of a task and the submissions window.
 
 ## Layout

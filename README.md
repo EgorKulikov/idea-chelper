@@ -1,11 +1,11 @@
 # CHelper
 
-IntelliJ plugin for competitive programming in Java, Kotlin and Rust. It creates a task from its samples, runs
+IntelliJ plugin for competitive programming in Java, Kotlin, Rust and C++. It creates a task from its samples, runs
 the solution against them, and builds a single source file for submission by inlining the library code the
 solution uses.
 
 Java and Kotlin tasks need IntelliJ IDEA (the plugin does the inlining itself). Rust tasks work in any
-IntelliJ-based IDE, RustRover included: see [Rust](#rust).
+IntelliJ-based IDE, RustRover included: see [Rust](#rust). C++ tasks do too, CLion included: see [C++](#c).
 
 CHelper is distributed under LGPL.
 
@@ -413,6 +413,53 @@ there in RustRover and in IDEA with that plugin installed.
   it names is in a file that is not `src/<module>.rs` or has modules in files of its own, or if it has a
   `src/tester.rs` while the templates have no `tester.rs`: such a task was made from older templates.
 
+## C++
+
+A project is a C++ project when its `chelper.properties` says `language=cpp` and it has a `CMakeLists.txt`.
+As with Rust, the project builds and tests its tasks itself, with tools that are files of the project; the
+plugin creates the files and starts the build. **Edit CHelper Project Settings** on a project that is not set
+up yet offers the language, and creates what a new project needs:
+
+```
+CMakeLists.txt        a program for every task and every part of one
+tools/tester.cpp      runs a solution on its tests
+tools/inliner.cpp     writes the single file to submit
+tools/chelper.cmake   builds a task and runs it: what the plugin starts
+templates/            main.cpp, snippets.cpp, sites/default.cpp, parts/
+library/              the headers solutions include
+tasks/<task>/         main.cpp, task.json, tests/<name>.in and .ans, the parts
+output/main.cpp       the submission of the task built last
+```
+
+All of it belongs to the project once it is there, and nothing is written over.
+
+- **A task** is `tasks/<task>/main.cpp`: a plain program that reads standard input, as the judge runs it.
+  It is made from `templates/main.cpp` with the pieces of `templates/snippets.cpp`, the same set as for
+  [Rust](#what-a-workspace-provides): `single`, `multi_number`, `multi_eof`; `classic`, `interactive`;
+  `main/stdin`, `main/file_in`; `main/stdout`, `main/file_out`. `LOCAL` is defined when it is built here.
+- **Running** a task runs `cmake -DTASK=<task> -DCONFIG=Debug|Release -P tools/chelper.cmake`, which
+  configures the project in `build/<config>` the first time (with `cmakeArguments` of the project settings,
+  such as `-G Ninja` or `-DCMAKE_CXX_COMPILER=clang++`), builds the task and starts the tester. The same
+  command works in a terminal.
+- **The tester** runs the solution in a process of its own on every test, with the time limit of
+  `task.json`: a crash or an endless loop is the verdict of that test and nothing more. What the solution
+  printed is left in `tests/<name>.out`. It reports to the test runner window the way the Rust tester does.
+- **Parts** are programs next to the solution, made from `templates/parts` by *Edit Task*:
+  - `checker.cpp` is started as `checker <test> <output> <answer>` and accepts by ending with 0. Without
+    it the output is compared with the answer word by word.
+  - `interactor.cpp` talks to the solution of an interactive task through its standard streams and
+    accepts by ending with 0. Without it you are the interactor, typing in the console; `@@@` ends it.
+  - `stress.cpp` prints a test, given its number; *Stress Test* runs the solution on such tests until one
+    fails and keeps that one as a test. `brute.cpp`, a slow solution that is right, gives the answers.
+
+  Checkers and interactors written with `testlib.h` follow the same conventions and work as they are.
+- **The submission** is `main.cpp` with every `#include "..."` it finds next to the file or in `library/`
+  put in place, once, and with what is under `#ifdef LOCAL` left out. Only what is included gets in:
+  nothing is removed from a header, so keep the library in small files.
+- **Archive Task**, **Restore Task**, **Copy Source**, **Submit Solution** (as `c++`, `cppSubmitLanguage`)
+  and tasks from the browser work as for Rust. There is no archiving with tests and no *Debug* on the task's
+  run configuration yet: debug the program `<task>` of the CMake project in CLion.
+
 ## Tests
 
 `./gradlew test` starts a headless IDE.
@@ -435,12 +482,14 @@ there in RustRover and in IDEA with that plugin installed.
 - `RustStarterTest` sets up empty Rust projects from the starter the plugin ships
   (`src/main/resources/starter/rust`, whose `files.txt` lists its files); with `-PchelperTestRustCargo` it
   also builds and runs a task there and compiles the submission.
+- `CppTaskTest` sets up an empty C++ project from its starter (`src/main/resources/starter/cpp`), makes,
+  archives and restores tasks, and, where cmake and a compiler are there, builds and runs one on its tests.
 - `TaskLayoutTest` and `SubmissionsTest` cover the files of a task and the submissions window.
 
 ## Layout
 
 - `src/main` — the plugin (Java, with the Kotlin-specific parts in Kotlin); `net.egork.chelper.rust` is the
-  Rust side and uses nothing but the platform, everything Java-specific is registered in
+  Rust and C++ side and uses nothing but the platform, everything Java-specific is registered in
   `META-INF/chelper-java.xml`
 - `runtime` — tester, checkers and the task model; packaged as the self-contained `chelper-runtime.jar`
 - `extension` — the old Chrome extension, superseded by Competitive Companion

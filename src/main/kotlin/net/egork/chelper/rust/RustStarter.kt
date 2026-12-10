@@ -14,24 +14,33 @@ import java.nio.file.Path
  * The build script of a task takes the code that puts the library into the submission from
  * https://github.com/rust-competitive-helper/rust-competitive-helper, which expects a task two
  * directories below the root and the submission in main/src/main.rs.
+ *
+ * A C++ project gets, from resources/starter/cpp, its templates, `tools` with the tester, the inliner
+ * and the script that builds and runs a task, a `library` directory for the headers solutions include,
+ * and the CMakeLists.txt that makes a program of every task.
  */
 object RustStarter {
-    private const val RESOURCES = "/starter/rust/"
     private val CRATES = listOf("algo_lib", "main", "tester")
+    private val CPP_DIRECTORIES = listOf("library", "tools")
 
-    private fun resource(path: String): String =
-        RustStarter::class.java.getResourceAsStream(RESOURCES + path)?.use { String(it.readAllBytes(), Charsets.UTF_8) }
+    private fun resource(language: Language, path: String): String =
+        RustStarter::class.java.getResourceAsStream("/starter/${language.id}/$path")?.use { String(it.readAllBytes(), Charsets.UTF_8) }
             ?: throw IOException("The plugin has no $path for a new project")
 
+    private fun resource(path: String): String = resource(Language.RUST, path)
+
     /** The files of the starter, as paths in it. */
-    fun files(): List<String> = resource("files.txt").lines().map { it.trim() }.filter { it.isNotEmpty() }
+    fun files(language: Language = Language.RUST): List<String> =
+        resource(language, "files.txt").lines().map { it.trim() }.filter { it.isNotEmpty() }
 
     /** Whether the project has no templates to make tasks from yet. */
     fun isNeeded(root: Path, settings: RustSettings): Boolean =
-        !Files.isRegularFile(root.resolve(settings.templatesDirectory).resolve("main.rs"))
+        !Files.isRegularFile(root.resolve(settings.templatesDirectory).resolve("main." + settings.language.extension))
 
     /** What about the settings the templates of the starter do not fit, if anything. */
     fun layoutProblem(settings: RustSettings): String? = when {
+        // the CMakeLists.txt of a C++ project is written for the settings, see createCpp
+        settings.language == Language.CPP -> null
         settings.tasksDirectory.contains('/') ->
             "the templates expect the tasks directory right in the project, not at ${settings.tasksDirectory}"
         settings.outputFile != "main/src/main.rs" ->
@@ -47,6 +56,9 @@ object RustStarter {
      */
     @Throws(IOException::class)
     fun create(root: Path, settings: RustSettings): List<String> {
+        if (settings.language == Language.CPP) {
+            return createCpp(root, settings)
+        }
         val created = ArrayList<String>()
         // before anything is written: a manifest that members cannot be added to stops it all
         val manifest = RustWorkspace.readOrNull(root.resolve("Cargo.toml"))
@@ -85,6 +97,48 @@ object RustStarter {
         if (manifest(root)) {
             created.add(0, "Cargo.toml")
         }
+        return created
+    }
+
+    /**
+     * What a C++ project does not have: a template that is not there, `library` and `tools` if their
+     * directories are not there, and CMakeLists.txt. A CMakeLists.txt that is there stays as it is: the
+     * project is then to make programs of the tasks itself, the way the starter's does.
+     */
+    private fun createCpp(root: Path, settings: RustSettings): List<String> {
+        val created = ArrayList<String>()
+        val missing = CPP_DIRECTORIES.filter { !Files.exists(root.resolve(it)) }
+        var templates = 0
+        for (file in files(Language.CPP)) {
+            val top = file.substringBefore('/')
+            val target = when {
+                file == "CMakeLists.txt" -> root.resolve(file)
+                file == "gitignore" -> root.resolve(".gitignore")
+                top == "templates" -> root.resolve(settings.templatesDirectory).resolve(file.substringAfter('/'))
+                top in missing -> root.resolve(file)
+                else -> continue
+            }
+            if (Files.exists(target)) {
+                continue
+            }
+            var text = resource(Language.CPP, file)
+            if (file == "CMakeLists.txt") {
+                // where the tasks are and where the submission goes is what the settings say
+                text = text.replace("\${CMAKE_SOURCE_DIR}/tasks/", "\${CMAKE_SOURCE_DIR}/${settings.tasksDirectory}/")
+                    .replace("of tasks/ with", "of ${settings.tasksDirectory}/ with")
+                    .replace("output/main.cpp", settings.outputFile)
+                created.add("CMakeLists.txt")
+            }
+            Files.createDirectories(target.parent)
+            Files.writeString(target, text)
+            if (top == "templates") {
+                templates++
+            }
+        }
+        if (templates > 0) {
+            created.add("the templates in ${settings.templatesDirectory}")
+        }
+        missing.mapTo(created) { "the $it directory" }
         return created
     }
 

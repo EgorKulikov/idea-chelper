@@ -68,7 +68,7 @@ object RustSupport {
             return
         }
         // the disk is looked at here, off the UI thread; the UI thread only opens what was found
-        workspace.virtualFile(workspace.root.resolve("Cargo.toml"))?.let { VfsUtil.markDirtyAndRefresh(true, false, false, it) }
+        workspace.virtualFile(workspace.root.resolve(workspace.language.manifest))?.let { VfsUtil.markDirtyAndRefresh(true, false, false, it) }
         workspace.virtualFile(workspace.taskDirectory(created.task))?.let { VfsUtil.markDirtyAndRefresh(true, true, true, it) }
         val file = workspace.virtualFile(workspace.mainFile(created.task))
         if (file == null) {
@@ -82,6 +82,10 @@ object RustSupport {
                 FileEditorManager.getInstance(project).openFile(file, true)
             } else {
                 OpenFileDescriptor(project, file, created.line - 1, created.column - 1).navigate(true)
+                if (workspace.language == Language.CPP) {
+                    // a new task is a new program of the CMake project
+                    workspace.reloadCargo()
+                }
             }
         }, project.disposed)
     }

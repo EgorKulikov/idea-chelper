@@ -92,17 +92,23 @@ object RustActions {
                 val source = try {
                     indicator.text = "Building $task"
                     val output = try {
-                        CapturingProcessHandler(workspace.commandLine(listOf("cargo", "build", "--package", task)))
-                            .runProcessWithProgressIndicator(indicator)
+                        val command = if (workspace.language == Language.CPP) {
+                            RustTaskConfiguration.cmakeCommand(workspace, task, "submission", RustTaskSettings.isRelease(workspace, task))
+                        } else {
+                            listOf("cargo", "build", "--package", task)
+                        }
+                        CapturingProcessHandler(workspace.commandLine(command)).runProcessWithProgressIndicator(indicator)
                     } catch (e: Exception) {
-                        Messenger.publishMessage("Could not run cargo: ${Messenger.escape(e.message)}", NotificationType.ERROR)
+                        Messenger.publishMessage("Could not run ${if (workspace.language == Language.CPP) "cmake" else "cargo"}: " +
+                            Messenger.escape(e.message), NotificationType.ERROR)
                         return
                     }
                     if (output.isCancelled) {
                         return
                     }
                     if (output.exitCode != 0) {
-                        val tail = StringUtil.escapeXmlEntities(output.stderr.trim().lines().takeLast(15).joinToString("\n"))
+                        val tail = StringUtil.escapeXmlEntities((output.stdout.trim().lines().takeLast(5) +
+                            output.stderr.trim().lines().takeLast(15)).filter { it.isNotBlank() }.joinToString("\n"))
                         Messenger.publishMessage("Building $task failed:<br>" + tail.replace("\n", "<br>"),
                             NotificationType.ERROR)
                         return
@@ -113,7 +119,7 @@ object RustActions {
                 }
                 workspace.virtualFile(workspace.submissionFile)?.let { VfsUtil.markDirtyAndRefresh(true, true, true, it) }
                 if (source == null) {
-                    Messenger.publishMessage("${workspace.settings.outputFile} was not generated: the build script of " +
+                    Messenger.publishMessage("${workspace.settings.outputFile} was not generated: the build of " +
                         "the task is the one to write it", NotificationType.ERROR)
                     return
                 }
@@ -138,7 +144,10 @@ object RustActions {
      * relative to the workspace. Files of earlier days are removed.
      */
     internal fun submissionCopy(workspace: RustWorkspace, source: String): String {
-        val holder = workspace.root.resolve("target").resolve("chelper")
+        // where the build of the project keeps what it makes
+        val built = if (workspace.language == Language.CPP) "build" else "target"
+        val main = "main" + workspace.sourceExtension
+        val holder = workspace.root.resolve(built).resolve("chelper")
         Files.createDirectories(holder)
         val now = System.currentTimeMillis()
         Files.newDirectoryStream(holder).use { old ->
@@ -146,7 +155,7 @@ object RustActions {
                 val time = directory.fileName.toString().toLongOrNull() ?: continue
                 if (now - time > 24 * 60 * 60 * 1000L) {
                     try {
-                        Files.deleteIfExists(directory.resolve("main.rs"))
+                        Files.deleteIfExists(directory.resolve(main))
                         Files.deleteIfExists(directory)
                     } catch (ignored: Exception) {
                     }
@@ -158,8 +167,8 @@ object RustActions {
             time++
         }
         val directory = Files.createDirectory(holder.resolve(time.toString()))
-        Files.writeString(directory.resolve("main.rs"), source)
-        return "target/chelper/$time/main.rs"
+        Files.writeString(directory.resolve(main), source)
+        return "$built/chelper/$time/$main"
     }
 
     /** "https://contest.yandex.com/..." gives "yandex". */
@@ -206,7 +215,7 @@ object RustActions {
                 return@build
             }
             Submissions.of(project).submit(name.ifEmpty { task }, url, workspace.commandLine(
-                listOf(workspace.settings.submitterCommand, url, workspace.settings.rustSubmitLanguage, file), mapOf("SUBMITTER_EVENTS" to "1")))
+                listOf(workspace.settings.submitterCommand, url, workspace.settings.submitLanguage, file), mapOf("SUBMITTER_EVENTS" to "1")))
         }
     }
 
@@ -214,11 +223,21 @@ object RustActions {
     fun editSettings(project: Project) {
         val before = RustWorkspace.of(project)
         val root = java.nio.file.Path.of(project.basePath ?: return)
-        val dialog = RustSettingsDialog(project, before?.settings ?: RustSettings(), before != null && RustWorkspace.hasTasks(before),
-            RustStarter.isNeeded(root, before?.settings ?: RustSettings()))
+        // a project that is not set up yet is of the language it has the manifest of, or that the IDE is for
+        val settings = before?.settings ?: RustSettings(language = RustWorkspace.manifestLanguage(project) ?: ideLanguage())
+        val dialog = RustSettingsDialog(project, settings, before != null && RustWorkspace.hasTasks(before),
+            RustStarter.isNeeded(root, settings),
+            if (before == null) { language -> RustStarter.isNeeded(root, RustSettings(language = language)) } else null)
         if (dialog.showAndGet()) {
             configure(project, dialog.result(), dialog.createStarter)
         }
+    }
+
+    /** C++ in an IDE that knows CMake and not cargo (CLion), Rust otherwise. */
+    private fun ideLanguage(): Language {
+        val actions = com.intellij.openapi.actionSystem.ActionManager.getInstance()
+        return if (actions.getAction(RustWorkspace.RELOAD_CMAKE) != null && actions.getAction(RustWorkspace.RELOAD_CARGO) == null)
+            Language.CPP else Language.RUST
     }
 
     /**
@@ -318,7 +337,7 @@ object RustActions {
         when (state) {
             RustTaskSettings.Stress.NO_TEMPLATE ->
                 Messenger.publishMessage("The workspace has no template for the stress set of a task: " +
-                    "${workspace.settings.templatesDirectory}/parts/${RustTaskSettings.STRESS}.rs", NotificationType.WARNING)
+                    "${workspace.settings.templatesDirectory}/parts/${RustTaskSettings.STRESS}${workspace.sourceExtension}", NotificationType.WARNING)
             RustTaskSettings.Stress.NOT_WRITTEN -> {
                 workspace.virtualFile(RustTaskSettings.partFile(workspace, task, RustTaskSettings.STRESS))?.let {
                     FileEditorManager.getInstance(project).openFile(it, true)
@@ -381,7 +400,7 @@ object RustActions {
         val project = workspace.project
         val descriptor = com.intellij.openapi.fileChooser.FileChooserDescriptor(true, false, false, false, false, true)
             .withTitle("Restore Task").withDescription("The archived solutions to make tasks again")
-            .withFileFilter { it.extension == "rs" }
+            .withFileFilter { it.extension == workspace.language.extension }
         val files = com.intellij.openapi.fileChooser.FileChooser.chooseFiles(descriptor, project,
             workspace.virtualFile(workspace.archive))
         restore(workspace, files.map { it.toNioPath() })

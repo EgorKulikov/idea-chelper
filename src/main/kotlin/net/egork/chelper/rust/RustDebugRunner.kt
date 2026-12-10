@@ -23,7 +23,8 @@ class RustDebugRunner : ProgramRunner<RunnerSettings> {
     override fun getRunnerId(): String = "CHelperRustDebug"
 
     override fun canRun(executorId: String, profile: RunProfile): Boolean =
-        executorId == DefaultDebugExecutor.EXECUTOR_ID && profile is RustTaskConfiguration && cargoType() != null
+        executorId == DefaultDebugExecutor.EXECUTOR_ID && profile is RustTaskConfiguration && cargoType() != null &&
+            RustWorkspace.of(profile.project)?.language == Language.RUST
 
     override fun execute(environment: ExecutionEnvironment) {
         ProgramRunnerUtil.executeConfiguration(handOver(environment), false, true)

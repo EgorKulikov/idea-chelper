@@ -5,14 +5,34 @@ import java.nio.file.Path
 import java.util.Properties
 
 /**
- * Settings of a Rust project: the chelper.properties file in its root, the same file a Java or Kotlin
- * project has, with `language=rust`. Directories and files are relative to the project.
+ * The languages whose tasks the project itself builds and tests, with tools of its own: the plugin
+ * creates the files and starts the build. The classes of this package are named after the first of them.
+ *
+ * @param id what chelper.properties calls it
+ * @param extension of its source files
+ * @param manifest the file in the root of a project that makes it a project of this language
  */
-class RustSettings(properties: Properties = Properties()) {
+enum class Language(val id: String, val title: String, val extension: String, val manifest: String,
+                    val outputFile: String, val submitLanguage: String, val argumentsKey: String) {
+    /** A cargo workspace with a crate per task. */
+    RUST("rust", "Rust", "rs", "Cargo.toml", "main/src/main.rs", "rust", "cargoArguments"),
+
+    /** A CMake project with a directory per task. */
+    CPP("cpp", "C++", "cpp", "CMakeLists.txt", "output/main.cpp", "c++", "cmakeArguments");
+
+    override fun toString(): String = title
+}
+
+/**
+ * Settings of a Rust or C++ project: the chelper.properties file in its root, the same file a Java or
+ * Kotlin project has, with `language=rust` or `language=cpp`. Directories and files are relative to the
+ * project.
+ */
+class RustSettings(properties: Properties = Properties(), val language: Language = languageOf(properties) ?: Language.RUST) {
     /** What the file says that cannot be: for each, the default is used and the user is told. */
     val problems = ArrayList<String>()
 
-    /** Where the crates of the tasks are. */
+    /** Where the tasks are, each in a directory of its own. */
     var tasksDirectory = directory(properties, "defaultDirectory", "tasks")
 
     /** Where the templates of a task and of its parts are. */
@@ -22,7 +42,7 @@ class RustSettings(properties: Properties = Properties()) {
     var archiveDirectory = directory(properties, "archiveDirectory", "archive")
 
     /** The single-file submission that building a task writes. */
-    var outputFile = directory(properties, "outputFile", "main/src/main.rs")
+    var outputFile = directory(properties, "outputFile", language.outputFile)
 
     /** Whether a task can be archived with its tests, as a test in [testDirectory]. */
     var enableUnitTests = properties.getProperty("enableUnitTests", "false").trim().toBoolean()
@@ -31,12 +51,15 @@ class RustSettings(properties: Properties = Properties()) {
     var inputExtension = extension(properties, "inputExtension", ".in")
     var answerExtension = extension(properties, "answerExtension", ".ans")
 
-    /** Extra arguments for `cargo run`, such as `--features x` or `--profile y`. */
-    var cargoArguments = properties.getProperty("cargoArguments", "").trim()
+    /**
+     * Extra arguments for the build. Rust: for `cargo run`, such as `--features x` or `--profile y`. C++:
+     * for configuring the project with cmake, such as `-G Ninja` or `-DCMAKE_CXX_COMPILER=clang++`.
+     */
+    var cargoArguments = properties.getProperty(language.argumentsKey, "").trim()
 
     // submitting through https://github.com/EgorKulikov/submitter
     var submitterCommand = properties.getProperty("submitterCommand", "submitter").trim()
-    var rustSubmitLanguage = properties.getProperty("rustSubmitLanguage", "rust").trim()
+    var submitLanguage = properties.getProperty(language.id + "SubmitLanguage", language.submitLanguage).trim()
 
     init {
         if (inputExtension == answerExtension) {
@@ -74,7 +97,7 @@ class RustSettings(properties: Properties = Properties()) {
         } catch (e: Exception) {
             Properties()
         }
-        properties.setProperty("language", LANGUAGE)
+        properties.setProperty("language", language.id)
         properties.setProperty("defaultDirectory", tasksDirectory)
         properties.setProperty("templatesDirectory", templatesDirectory)
         properties.setProperty("archiveDirectory", archiveDirectory)
@@ -83,15 +106,14 @@ class RustSettings(properties: Properties = Properties()) {
         properties.setProperty("testDirectory", testDirectory)
         properties.setProperty("inputExtension", inputExtension)
         properties.setProperty("answerExtension", answerExtension)
-        properties.setProperty("cargoArguments", cargoArguments)
+        properties.setProperty(language.argumentsKey, cargoArguments)
         properties.setProperty("submitterCommand", submitterCommand)
-        properties.setProperty("rustSubmitLanguage", rustSubmitLanguage)
+        properties.setProperty(language.id + "SubmitLanguage", submitLanguage)
         Files.newOutputStream(root.resolve(FILE)).use { properties.store(it, "") }
     }
 
     companion object {
         const val FILE = "chelper.properties"
-        const val LANGUAGE = "rust"
         private val EXTENSION = Regex("\\.[A-Za-z0-9_.-]+")
 
         /** The properties of the project, or null if it has no chelper.properties. */
@@ -105,8 +127,11 @@ class RustSettings(properties: Properties = Properties()) {
             return properties
         }
 
-        fun isRust(properties: Properties): Boolean =
-            properties.getProperty("language", "").trim().lowercase() == LANGUAGE
+        /** The language the properties name, if it is one of [Language]. */
+        fun languageOf(properties: Properties): Language? {
+            val named = properties.getProperty("language", "").trim().lowercase()
+            return Language.values().firstOrNull { it.id == named }
+        }
 
         /** A path as the settings keep it: forward slashes, none at the end. */
         fun normalized(path: String): String = path.trim().replace('\\', '/').trimEnd('/')

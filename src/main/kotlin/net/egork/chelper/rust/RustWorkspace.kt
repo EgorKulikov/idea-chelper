@@ -21,6 +21,10 @@ import java.nio.file.Path
  */
 class RustWorkspace private constructor(val project: Project, val rootPath: String, val settings: RustSettings) {
     val root: Path = Path.of(rootPath)
+    val language: Language get() = settings.language
+
+    /** The extension of the source files, with its dot. */
+    val sourceExtension: String get() = "." + language.extension
     val inputExtension: String get() = settings.inputExtension
     val answerExtension: String get() = settings.answerExtension
 
@@ -43,7 +47,11 @@ class RustWorkspace private constructor(val project: Project, val rootPath: Stri
 
     fun taskDirectory(task: String): Path = tasks.resolve(task)
 
-    fun mainFile(task: String): Path = taskDirectory(task).resolve("src").resolve("main.rs")
+    /** Where the source files of a task are: the src of its crate, or its directory itself. */
+    fun sourceDirectory(task: String): Path =
+        if (language == Language.RUST) taskDirectory(task).resolve("src") else taskDirectory(task)
+
+    fun mainFile(task: String): Path = sourceDirectory(task).resolve("main$sourceExtension")
 
     fun hasTask(task: String): Boolean = task.isNotEmpty() && Files.isRegularFile(mainFile(task))
 
@@ -83,15 +91,16 @@ class RustWorkspace private constructor(val project: Project, val rootPath: Stri
     fun isKnownTask(task: String): Boolean = task.isNotEmpty() && knownFile(mainFile(task)) != null
 
     /**
-     * Has the IDE reload the Cargo project, which runs the build scripts again. A part of a task is
-     * a condition of the build its build script sets when the file is there, so until then the IDE
-     * takes a part that was just created for a file outside the crate: no completion, no errors.
-     * Does nothing in an IDE with no Rust support.
+     * Has the IDE reload the Cargo or CMake project. Rust: the build scripts are run again; a part of a
+     * task is a condition of the build its build script sets when the file is there, so until then the
+     * IDE takes a part that was just created for a file outside the crate: no completion, no errors.
+     * C++: a new task or part is a new program of the project. Does nothing in an IDE that does not
+     * know the language.
      */
     fun reloadCargo() {
         val application = com.intellij.openapi.application.ApplicationManager.getApplication()
         application.invokeLater({
-            val action = com.intellij.openapi.actionSystem.ActionManager.getInstance().getAction(RELOAD_CARGO)
+            val action = com.intellij.openapi.actionSystem.ActionManager.getInstance().getAction(if (language == Language.RUST) RELOAD_CARGO else RELOAD_CMAKE)
                 ?: return@invokeLater
             com.intellij.openapi.actionSystem.ex.ActionUtil.invokeAction(action,
                 com.intellij.openapi.actionSystem.impl.SimpleDataContext.getProjectContext(project), "CHelper", null, null)
@@ -171,6 +180,9 @@ class RustWorkspace private constructor(val project: Project, val rootPath: Stri
         /** The action of the Rust plugin that reloads the Cargo project; not there in an IDE without it. */
         const val RELOAD_CARGO = "Cargo.RefreshCargoProject"
 
+        /** The action of CLion that reloads the CMake project. */
+        const val RELOAD_CMAKE = "CMake.ReloadCMakeProject"
+
         /** The workspace the project is, or null. Reads a couple of files the first time it is asked. */
         @JvmStatic
         fun of(project: Project?): RustWorkspace? {
@@ -181,21 +193,23 @@ class RustWorkspace private constructor(val project: Project, val rootPath: Stri
         }
 
         /**
-         * A project with `language=rust` in its chelper.properties is a Rust project. One without that file
-         * is taken for one, with the default settings, if it is laid out as those say.
+         * A project with `language=rust` or `language=cpp` in its chelper.properties is a project of that
+         * language, if it has the manifest of one. One without that file is taken for a Rust project, with
+         * the default settings, if it is laid out as those say.
          */
         private fun detect(project: Project): RustWorkspace? {
             val base = project.basePath ?: return null
             return try {
                 val root = Path.of(base)
-                val manifest = readOrNull(root.resolve("Cargo.toml")) ?: return null
                 val properties = RustSettings.properties(root)
-                val settings = when {
-                    properties == null -> RustSettings().takeIf {
+                val settings = if (properties == null) {
+                    val manifest = readOrNull(root.resolve(Language.RUST.manifest)) ?: return null
+                    RustSettings().takeIf {
                         manifest.contains("[workspace]") && Files.isRegularFile(root.resolve(it.templatesDirectory).resolve("main.rs"))
                     }
-                    RustSettings.isRust(properties) -> RustSettings(properties)
-                    else -> null
+                } else {
+                    RustSettings.languageOf(properties)?.takeIf { Files.isRegularFile(root.resolve(it.manifest)) }
+                        ?.let { RustSettings(properties) }
                 } ?: return null
                 RustWorkspace(project, base.trimEnd('/'), settings)
             } catch (e: Exception) {
@@ -218,10 +232,13 @@ class RustWorkspace private constructor(val project: Project, val rootPath: Stri
             false
         }
 
-        /** Whether the project could be a Rust project: it has a cargo manifest. */
-        fun hasManifest(project: Project): Boolean {
-            val base = project.basePath ?: return false
-            return LocalFileSystem.getInstance().findFileByPath("$base/Cargo.toml") != null
+        /** Whether the project could be a Rust or C++ project: it has a cargo manifest or a CMake one. */
+        fun hasManifest(project: Project): Boolean = manifestLanguage(project) != null
+
+        /** The language the project has the manifest of, by what the IDE knows already. */
+        fun manifestLanguage(project: Project): Language? {
+            val base = project.basePath ?: return null
+            return Language.values().firstOrNull { LocalFileSystem.getInstance().findFileByPath("$base/${it.manifest}") != null }
         }
 
         /** Makes the project a Rust project with these settings, or changes the settings of one. */

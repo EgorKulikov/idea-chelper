@@ -42,6 +42,7 @@ import com.intellij.psi.search.GlobalSearchScope
 import com.intellij.ui.components.JBTextField
 import com.intellij.util.ui.FormBuilder
 import org.jdom.Element
+import java.nio.file.Files
 import javax.swing.Icon
 import javax.swing.JComponent
 
@@ -142,7 +143,7 @@ class RustTaskConfiguration(project: Project, factory: ConfigurationFactory, nam
 
     override fun checkConfiguration() {
         val workspace = RustWorkspace.of(project)
-            ?: throw RuntimeConfigurationError("The project is not a Rust project")
+            ?: throw RuntimeConfigurationError("The project is not a Rust or C++ project")
         if (!workspace.hasTask(taskName)) {
             throw RuntimeConfigurationError("No task $taskName")
         }
@@ -178,9 +179,16 @@ class RustTaskConfiguration(project: Project, factory: ConfigurationFactory, nam
             listOf("--package", taskName, "--bin", taskName)
     }
 
-    /** The command for the task as its settings are now; debugging takes the debug build whatever they say. */
+    /**
+     * The command for the task as its settings are now; debugging takes the debug build whatever they say.
+     * A Rust task is run by cargo, a C++ one by the script of the project that builds it and starts its
+     * tester, see [cmakeCommand].
+     */
     fun cargoCommand(workspace: RustWorkspace, mayBeRelease: Boolean): List<String> {
         val settings = RustTaskSettings.read(workspace, taskName)
+        if (workspace.language == Language.CPP) {
+            return cmakeCommand(workspace, taskName, "run", mayBeRelease && settings.release)
+        }
         return cargoCommand(mayBeRelease && settings.release, workspace.settings.cargoArguments + " " + settings.cargoArguments)
     }
 
@@ -211,9 +219,12 @@ class RustTaskConfiguration(project: Project, factory: ConfigurationFactory, nam
                               private val stress: Boolean) : CommandLineState(environment) {
         override fun startProcess(): ProcessHandler {
             val workspace = RustWorkspace.of(project)
-                ?: throw ExecutionException("The project is not a Rust project")
+                ?: throw ExecutionException("The project is not a Rust or C++ project")
             if (!workspace.hasTask(taskName)) {
                 throw ExecutionException("No task $taskName")
+            }
+            if (workspace.language == Language.CPP && !Files.isRegularFile(workspace.root.resolve(CMAKE_SCRIPT))) {
+                throw ExecutionException("The project has no $CMAKE_SCRIPT, the script that builds and runs a task")
             }
             val variables = testerEnvironment(workspace, tests, stress)
             val handler = ColoredProcessHandler(
@@ -352,6 +363,23 @@ class RustTaskConfiguration(project: Project, factory: ConfigurationFactory, nam
 
     companion object {
         const val PROTOCOL = "chelper-rust"
+
+        /** The script of a C++ project that builds a task and runs it, or writes its submission. */
+        const val CMAKE_SCRIPT = "tools/chelper.cmake"
+
+        /**
+         * What is run for a C++ task: `cmake -P tools/chelper.cmake`, told the task, what to do with it
+         * ("run" or "submission"), the build, and the arguments the project is to be configured with.
+         */
+        fun cmakeCommand(workspace: RustWorkspace, task: String, action: String, release: Boolean): List<String> {
+            val command = arrayListOf("cmake", "-DTASK=$task", "-DACTION=$action",
+                "-DCONFIG=" + (if (release) "Release" else "Debug"), "-DTASKS=" + workspace.settings.tasksDirectory)
+            if (workspace.settings.cargoArguments.isNotBlank()) {
+                command.add("-DCONFIGURE=" + workspace.settings.cargoArguments)
+            }
+            command.addAll(listOf("-P", CMAKE_SCRIPT))
+            return command
+        }
 
         /**
          * The names of the stored tests among the failed ones, comma separated: a stored test is the one

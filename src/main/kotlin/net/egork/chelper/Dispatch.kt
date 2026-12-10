@@ -72,9 +72,9 @@ class EditProjectDispatch : DispatchAction("net.egork.chelper.actions.EditProjec
     override fun rust(workspace: RustWorkspace) = RustActions.editSettings(workspace.project)
 
     /**
-     * A project that is not set up yet gets the Rust settings where there is nothing else to set up, an
-     * empty project included; next to Java, if it is a cargo project with no chelper.properties to say
-     * otherwise.
+     * A project that is not set up yet gets the settings of a Rust or C++ project where there is nothing
+     * else to set up, an empty project included; next to Java, if it is a cargo or CMake project with no
+     * chelper.properties to say otherwise.
      */
     private fun toBecomeRust(project: Project?): Boolean =
         project != null && RustWorkspace.of(project) == null &&

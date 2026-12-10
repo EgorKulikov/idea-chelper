@@ -31,6 +31,9 @@ object RustTaskSettings {
         /** Arguments for `cargo run` of this task, after the ones of the project settings. */
         var cargoArguments = ""
 
+        /** The language of the project, for the form to say the right things. */
+        var language = Language.RUST
+
         /** The parts the workspace has templates for. */
         var available: List<String> = emptyList()
 
@@ -66,8 +69,9 @@ object RustTaskSettings {
         Files.newDirectoryStream(directory).use { files ->
             for (file in files) {
                 val name = file.fileName.toString()
-                if (Files.isRegularFile(file) && name.endsWith(".rs") && name.removeSuffix(".rs").matches(Regex("[A-Za-z_][A-Za-z0-9_]*"))) {
-                    names.add(name.removeSuffix(".rs"))
+                val extension = workspace.sourceExtension
+                if (Files.isRegularFile(file) && name.endsWith(extension) && name.removeSuffix(extension).matches(Regex("[A-Za-z_][A-Za-z0-9_]*"))) {
+                    names.add(name.removeSuffix(extension))
                 }
             }
         }
@@ -78,13 +82,13 @@ object RustTaskSettings {
     fun title(part: String): String = part.replace('_', ' ').replaceFirstChar { it.uppercase() }
 
     fun partFile(workspace: RustWorkspace, task: String, part: String): Path =
-        workspace.taskDirectory(task).resolve("src").resolve("$part.rs")
+        workspace.sourceDirectory(task).resolve(part + workspace.sourceExtension)
 
     fun hasPart(workspace: RustWorkspace, task: String, part: String): Boolean =
         Files.isRegularFile(partFile(workspace, task, part))
 
     private fun partTemplate(workspace: RustWorkspace, task: String, part: String): String? =
-        RustWorkspace.readOrNull(partTemplates(workspace).resolve("$part.rs"))?.replace("\$TASK", task)
+        RustWorkspace.readOrNull(partTemplates(workspace).resolve(part + workspace.sourceExtension))?.replace("\$TASK", task)
 
     /**
      * Creates a part of the task from its template, if it is not there yet.
@@ -95,7 +99,7 @@ object RustTaskSettings {
         val file = partFile(workspace, task, part)
         if (!Files.isRegularFile(file)) {
             val template = partTemplate(workspace, task, part)
-                ?: throw java.io.IOException("<templates>/parts/$part.rs not found")
+                ?: throw java.io.IOException("<templates>/parts/$part${workspace.sourceExtension} not found")
             Files.writeString(file, template)
         }
         return file
@@ -145,6 +149,7 @@ object RustTaskSettings {
             settings.release = description.text("release") == "true"
             settings.cargoArguments = description.text("cargoArguments")
         }
+        settings.language = workspace.language
         settings.available = parts(workspace)
         settings.parts = settings.available.filter { hasPart(workspace, task, it) }.toSet()
         return settings
@@ -177,7 +182,7 @@ object RustTaskSettings {
             try {
                 createPart(workspace, task, part)
             } catch (e: Exception) {
-                problems.add("Could not create $part.rs: ${e.message}")
+                problems.add("Could not create $part${workspace.sourceExtension}: ${e.message}")
             }
         }
         return problems

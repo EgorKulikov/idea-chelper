@@ -21,10 +21,21 @@ import javax.swing.JPanel
 import javax.swing.JTextArea
 import javax.swing.ListSelectionModel
 
-/** Edit CHelper Project Settings for a Rust project: what chelper.properties holds. */
+/**
+ * Edit CHelper Project Settings for a Rust or C++ project: what chelper.properties holds.
+ *
+ * @param starterNeeded for a project that is not set up yet: whether it lacks what tasks of that language
+ * are made from. The language can be chosen then, and what a new project needs is offered by it.
+ */
 class RustSettingsDialog(project: Project, private val settings: RustSettings,
                          private val hasTasks: Boolean = false,
-                         private val offerStarter: Boolean = false) : DialogWrapper(project) {
+                         offerStarter: Boolean = false,
+                         private val starterNeeded: ((Language) -> Boolean)? = null) : DialogWrapper(project) {
+    private val languages = com.intellij.openapi.ui.ComboBox(Language.values()).also { it.selectedItem = settings.language }
+    private val chosen: Language get() = languages.selectedItem as Language
+    private var offerStarter = starterNeeded?.invoke(settings.language) ?: offerStarter
+    private val cargoLabel = JBLabel()
+
     private val tasks = JBTextField(settings.tasksDirectory, 30)
     private val templates = JBTextField(settings.templatesDirectory, 30)
     private val archive = JBTextField(settings.archiveDirectory, 30)
@@ -33,18 +44,44 @@ class RustSettingsDialog(project: Project, private val settings: RustSettings,
     private val tests = JBTextField(settings.testDirectory, 30)
     private val cargo = JBTextField(settings.cargoArguments, 30)
     private val submitter = JBTextField(settings.submitterCommand, 30)
-    private val language = JBTextField(settings.rustSubmitLanguage, 30)
+    private val language = JBTextField(settings.submitLanguage, 30)
 
     // for a project that has no templates yet, see RustStarter
-    private val starter = JBCheckBox("Create the templates, the library (input, output), the tester and Cargo.toml", offerStarter)
+    private val starter = JBCheckBox("", offerStarter)
+
+    /** What depends on the language: the labels, and the defaults that were not changed. */
+    private fun languageChosen(before: Language) {
+        val now = chosen
+        if (output.text == before.outputFile) {
+            output.text = now.outputFile
+        }
+        if (language.text == before.submitLanguage) {
+            language.text = now.submitLanguage
+        }
+        cargoLabel.text = if (now == Language.CPP) "Arguments for configuring with cmake:" else "Arguments for cargo run:"
+        starter.text = if (now == Language.CPP) "Create the templates, the tester, the inliner and CMakeLists.txt"
+            else "Create the templates, the library (input, output), the tester and Cargo.toml"
+        unitTests.isVisible = now == Language.RUST
+        tests.isEnabled = unitTests.isSelected && now == Language.RUST
+        starterNeeded?.let {
+            offerStarter = it(now)
+            starter.isVisible = offerStarter
+            starter.isSelected = offerStarter
+        }
+    }
 
     /** Whether what a new project needs is to be created. */
     val createStarter: Boolean get() = offerStarter && starter.isSelected
 
     init {
         title = "CHelper Project Settings"
-        tests.isEnabled = unitTests.isSelected
         unitTests.addActionListener { tests.isEnabled = unitTests.isSelected }
+        var before = settings.language
+        languageChosen(before)
+        languages.addActionListener {
+            languageChosen(before)
+            before = chosen
+        }
         init()
     }
 
@@ -65,20 +102,26 @@ class RustSettingsDialog(project: Project, private val settings: RustSettings,
     }
 
     override fun createCenterPanel(): JComponent = FormBuilder.createFormBuilder()
+        .also { if (starterNeeded != null) it.addLabeledComponent("Language:", languages) }
         .addLabeledComponent("Tasks directory:", tasks)
         .addLabeledComponent("Templates directory:", templates)
         .addLabeledComponent("Archive directory:", archive)
         .addLabeledComponent("Submission file:", output)
         .addComponent(unitTests)
         .addLabeledComponent("Test directory:", tests)
-        .addLabeledComponent("Arguments for cargo run:", cargo)
+        .addLabeledComponent(cargoLabel, cargo)
         .addLabeledComponent("Submitter command:", submitter)
         .addLabeledComponent("Submit language:", language)
-        .also { if (offerStarter) it.addComponent(starter) }
+        .also { if (offerStarter || starterNeeded != null) it.addComponent(starter) }
         .panel
 
     /** What is wrong with the fields, if anything. */
     fun problem(): String? = doValidate()?.message
+
+    /** Chooses the language, as the user would. */
+    fun choose(language: Language) {
+        languages.selectedItem = language
+    }
 
     /** Sets the fields as the user would. */
     fun fill(tasksDirectory: String, withTests: Boolean, testDirectory: String) {
@@ -94,14 +137,14 @@ class RustSettingsDialog(project: Project, private val settings: RustSettings,
         edited.setProperty("templatesDirectory", templates.text)
         edited.setProperty("archiveDirectory", archive.text)
         edited.setProperty("outputFile", output.text)
-        edited.setProperty("enableUnitTests", unitTests.isSelected.toString())
+        edited.setProperty("enableUnitTests", (unitTests.isSelected && chosen == Language.RUST).toString())
         edited.setProperty("testDirectory", tests.text)
         edited.setProperty("inputExtension", settings.inputExtension)
         edited.setProperty("answerExtension", settings.answerExtension)
-        edited.setProperty("cargoArguments", cargo.text)
+        edited.setProperty(chosen.argumentsKey, cargo.text)
         edited.setProperty("submitterCommand", submitter.text)
-        edited.setProperty("rustSubmitLanguage", language.text)
-        return RustSettings(edited)
+        edited.setProperty(chosen.id + "SubmitLanguage", language.text)
+        return RustSettings(edited, chosen)
     }
 }
 
@@ -117,13 +160,14 @@ class RustTaskForm(private val settings: RustTaskSettings.Settings, private val 
     private val group = JBTextField(settings.group, 30)
     private val url = JBTextField(settings.url, 30)
     val timeLimit = JBTextField(settings.timeLimit.toString(), 8)
-    private val release = JBCheckBox("Release build (cargo run --release)", settings.release)
+    private val cpp = settings.language == Language.CPP
+    private val release = JBCheckBox(if (cpp) "Release build" else "Release build (cargo run --release)", settings.release)
     private val cargo = JBTextField(settings.cargoArguments, 30)
 
     // a part that is there stays, one that is ticked is created
     private val parts = LinkedHashMap<String, JBCheckBox>().also { boxes ->
         for (part in settings.available) {
-            val box = JBCheckBox("${RustTaskSettings.title(part)} (src/$part.rs)", part in settings.parts)
+            val box = JBCheckBox("${RustTaskSettings.title(part)} (${if (cpp) "$part.cpp" else "src/$part.rs"})", part in settings.parts)
             box.isEnabled = createParts && part !in settings.parts
             boxes[part] = box
         }
@@ -136,7 +180,9 @@ class RustTaskForm(private val settings: RustTaskSettings.Settings, private val 
             .addLabeledComponent("Problem page:", url)
             .addLabeledComponent("Time limit, ms:", timeLimit)
             .addComponent(release)
-            .addLabeledComponent("Arguments for cargo run:", cargo)
+        if (!cpp) {
+            form.addLabeledComponent("Arguments for cargo run:", cargo)
+        }
         if (parts.isNotEmpty()) {
             form.addComponent(JBLabel(if (createParts) "Parts of the task:" else "Parts of the task (Edit Task adds one):"))
             for (box in parts.values) {
@@ -193,6 +239,7 @@ class RustTaskForm(private val settings: RustTaskSettings.Settings, private val 
         edited.timeLimit = timeLimit.text.trim().toLongOrNull() ?: settings.timeLimit
         edited.release = release.isSelected
         edited.cargoArguments = cargo.text.trim()
+        edited.language = settings.language
         edited.available = settings.available
         edited.parts = settings.parts
         edited.create = parts.filter { (part, box) -> box.isSelected && part !in settings.parts }.keys

@@ -277,6 +277,9 @@ object RustActions {
                 FileEditorManager.getInstance(project).openFile(it, true)
             }
         }
+        if (settings.create.isNotEmpty()) {
+            workspace.reloadCargo()
+        }
     }
 
     /** Edit Tests: the tests of the task in a dialog; they are files and can be edited as such too. */
@@ -322,6 +325,7 @@ object RustActions {
                 }
                 Messenger.publishMessage("Write the stress set of the task, then press Stress Test again.",
                     NotificationType.INFORMATION)
+                workspace.reloadCargo()
             }
             RustTaskSettings.Stress.READY -> {
                 val settings = RustSupport.configuration(project, task, true)

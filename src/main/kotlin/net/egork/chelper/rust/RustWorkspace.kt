@@ -83,6 +83,22 @@ class RustWorkspace private constructor(val project: Project, val rootPath: Stri
     fun isKnownTask(task: String): Boolean = task.isNotEmpty() && knownFile(mainFile(task)) != null
 
     /**
+     * Has the IDE reload the Cargo project, which runs the build scripts again. A part of a task is
+     * a condition of the build its build script sets when the file is there, so until then the IDE
+     * takes a part that was just created for a file outside the crate: no completion, no errors.
+     * Does nothing in an IDE with no Rust support.
+     */
+    fun reloadCargo() {
+        val application = com.intellij.openapi.application.ApplicationManager.getApplication()
+        application.invokeLater({
+            val action = com.intellij.openapi.actionSystem.ActionManager.getInstance().getAction(RELOAD_CARGO)
+                ?: return@invokeLater
+            com.intellij.openapi.actionSystem.ex.ActionUtil.invokeAction(action,
+                com.intellij.openapi.actionSystem.impl.SimpleDataContext.getProjectContext(project), "CHelper", null, null)
+        }, project.disposed)
+    }
+
+    /**
      * A command to run in the workspace root. When the workspace lives inside WSL and the IDE runs on
      * Windows, the command is run inside that distribution, in a login shell so that cargo is on the PATH.
      */
@@ -152,6 +168,9 @@ class RustWorkspace private constructor(val project: Project, val rootPath: Stri
     }
 
     companion object {
+        /** The action of the Rust plugin that reloads the Cargo project; not there in an IDE without it. */
+        const val RELOAD_CARGO = "Cargo.RefreshCargoProject"
+
         /** The workspace the project is, or null. Reads a couple of files the first time it is asked. */
         @JvmStatic
         fun of(project: Project?): RustWorkspace? {

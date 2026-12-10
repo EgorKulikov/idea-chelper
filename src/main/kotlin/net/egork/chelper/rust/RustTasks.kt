@@ -484,10 +484,13 @@ object RustTasks {
                     throw IOException("it cannot be archived with tests: ${e.message}. Archive it without them", e)
                 }
             }
+            // the description of the task with the tests it has now: what Restore Task needs besides the sources
+            val description = archivedDescription(workspace, name, task)
             Files.createDirectories(path)
             writeLines(path.resolve("$name.rs"), main)
-            // the other files of the task, a part or a module, go next to it under its name: the folder
-            // is the one of the whole contest
+            Files.writeString(path.resolve("$name.json"), GSON.toJson(description) + "\n")
+            // the other files of the task, a part or a module, go next to it under its name, as
+            // <task>_<file>: the folder is the one of the whole contest
             Files.newDirectoryStream(directory.resolve("src")).use { files ->
                 for (file in files) {
                     val fileName = file.fileName.toString()
@@ -506,6 +509,157 @@ object RustTasks {
         deleteRecursively(directory)
         val manifest = root.resolve("Cargo.toml")
         writeLines(manifest, lines(manifest).filter { it.trim() != "\"${workspace.member(name)}\"," })
+    }
+
+    /** The description of a task as it is archived: its task.json with the tests the task has now. */
+    private fun archivedDescription(workspace: RustWorkspace, name: String, task: JsonObject?): JsonObject {
+        val description = task?.deepCopy() ?: JsonObject()
+        val tests = JsonArray()
+        for (test in RustTaskSettings.readTests(workspace, name)) {
+            val entry = JsonObject()
+            entry.addProperty("name", test.name)
+            entry.addProperty("input", test.input)
+            entry.addProperty("output", test.answer)
+            tests.add(entry)
+        }
+        description.add("tests", tests)
+        return description
+    }
+
+    /** The modules a source keeps in files of their own. */
+    private fun modules(source: String): List<String> = MODULE.findAll(source).map { it.groupValues[3] }.toList()
+
+    private val ARCHIVE_FOLDER = Regex("(\\d{4})\\.(\\d{2})\\.(\\d{2}) - (.*)")
+
+    /** A task that was brought back from the archive; [described] if its description and tests were there. */
+    class Restored(val task: String, val described: Boolean)
+
+    /**
+     * Brings an archived task back: the crate is made again from the archived solution, `<task>.rs`,
+     * with the modules archived next to it as `<task>_<module>.rs`, and with the description and the
+     * tests of `<task>.json`. An archive without that file, as older versions and the command line tool
+     * made them, gives a task with no tests, of the contest and the date the folder is named after.
+     * The archive is left as it is.
+     *
+     * @throws IOException saying why the task cannot be restored; nothing is changed then
+     */
+    @Throws(IOException::class)
+    fun restore(workspace: RustWorkspace, file: Path): Restored = synchronized(workspace.tasksLock) {
+        restoreLocked(workspace, file)
+    }
+
+    private fun restoreLocked(workspace: RustWorkspace, file: Path): Restored {
+        val fileName = file.fileName.toString()
+        if (!fileName.endsWith(".rs") || !Files.isRegularFile(file)) {
+            throw IOException("it is not an archived solution")
+        }
+        val name = fileName.removeSuffix(".rs")
+        if (!name.matches(Regex("[a-z][a-z0-9_]*"))) {
+            throw IOException("its name cannot be the name of a task")
+        }
+        val folder = file.toAbsolutePath().parent
+        val main = lines(file)
+        // a module of a task is not a task
+        Files.newDirectoryStream(folder, "*.rs").use { files ->
+            for (other in files) {
+                val owner = other.fileName.toString().removeSuffix(".rs")
+                if (owner != name && name.startsWith(owner + "_") && Files.isRegularFile(other) &&
+                    name.removePrefix(owner + "_") in modules(Files.readString(other))) {
+                    throw IOException("it is the ${name.removePrefix(owner + "_")} of the task $owner: restore $owner.rs")
+                }
+            }
+        }
+        val root = workspace.root
+        val manifest = lines(root.resolve("Cargo.toml"))
+        val directory = workspace.taskDirectory(name)
+        if (Files.exists(directory) || manifest.any { it.contains("\"${workspace.member(name)}\"") }) {
+            throw IOException("there is a task $name already")
+        }
+        val members = manifest.indexOf("members = [")
+        if (members == -1) {
+            throw IOException("No 'members = [' line in Cargo.toml")
+        }
+        manifest.add(members + 1, "    \"${workspace.member(name)}\",")
+        val templates = workspace.templates
+        fun required(path: String): String =
+            RustWorkspace.readOrNull(templates.resolve(path)) ?: throw IOException("templates/$path not found")
+        val cargo = required("Cargo.toml").replace("\$TASK", name)
+        val build = required("build.rs")
+
+        val stored = RustWorkspace.readOrNull(folder.resolve("$name.json"))?.let {
+            try {
+                parse(it)
+            } catch (e: Exception) {
+                throw IOException("its description, $name.json, cannot be read", e)
+            }
+        }
+        val description = stored ?: JsonObject().let { made ->
+            made.addProperty("name", name)
+            ARCHIVE_FOLDER.matchEntire(folder.fileName.toString())?.let {
+                made.addProperty("group", it.groupValues[4])
+                made.addProperty("date", "${it.groupValues[1]}-${it.groupValues[2]}-${it.groupValues[3]}")
+            }
+            normalize(made)
+        }
+        try {
+            Files.createDirectories(directory.resolve("src"))
+            Files.createDirectories(directory.resolve("tests"))
+            // the tests become files again; task.json keeps them the way a new task has them
+            val tests = JsonArray()
+            val names = HashSet<String>()
+            val given: JsonElement? = description.get("tests")
+            if (given != null && given.isJsonArray) {
+                for (element in given.asJsonArray) {
+                    if (!element.isJsonObject) {
+                        continue
+                    }
+                    val test = element.asJsonObject
+                    var testName = test.string("name")
+                    if (!testName.matches(Regex("[A-Za-z0-9_]+")) || testName in names) {
+                        testName = net.egork.chelper.task.TaskFiles.freeName(names, "")
+                    }
+                    names.add(testName)
+                    Files.writeString(directory.resolve("tests").resolve(testName + workspace.inputExtension), test.string("input"))
+                    val kept = JsonObject()
+                    kept.addProperty("input", test.string("input"))
+                    val output = test.get("output")
+                    if (output != null && output.isJsonPrimitive) {
+                        Files.writeString(directory.resolve("tests").resolve(testName + workspace.answerExtension), output.asString)
+                    }
+                    kept.addProperty("output", test.string("output"))
+                    tests.add(kept)
+                }
+            }
+            description.add("tests", tests)
+            Files.writeString(directory.resolve("build.rs"), build)
+            Files.writeString(directory.resolve("Cargo.toml"), cargo)
+            writeLines(workspace.mainFile(name), main)
+            for (module in modules(main.joinToString("\n"))) {
+                val archived = folder.resolve("${name}_$module.rs")
+                if (Files.isRegularFile(archived)) {
+                    writeLines(directory.resolve("src").resolve("$module.rs"), lines(archived))
+                }
+            }
+            // a workspace whose templates have a tester file for every task, as the command line tool's do
+            RustWorkspace.readOrNull(templates.resolve("tester.rs"))?.let { template ->
+                var tester = template.replace("\$TIME_LIMIT", (description.string("timeLimit").toDoubleOrNull()?.toLong() ?: 2000L).toString())
+                    .replace("\$TASK", name)
+                val interactive = description.string("interactive") == "true"
+                RustWorkspace.readOrNull(templates.resolve(if (interactive) "interactive.rs" else "classic.rs"))?.let {
+                    tester = tester.replace("\$INTERACTIVE", it)
+                }
+                Files.writeString(directory.resolve("src").resolve("tester.rs"), tester)
+            }
+            save(workspace, name, description)
+            writeLines(root.resolve("Cargo.toml"), manifest)
+        } catch (e: Exception) {
+            try {
+                deleteRecursively(directory)
+            } catch (ignored: Exception) {
+            }
+            throw e
+        }
+        return Restored(name, stored != null)
     }
 
     private fun deleteRecursively(path: Path) {

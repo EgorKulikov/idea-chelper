@@ -373,6 +373,58 @@ object RustActions {
         }
     }
 
+    /**
+     * Restore Task: archived solutions are chosen in the archive, and each becomes a task again, with
+     * its modules and, if the archive has them, its description and tests. The archive is left as it is.
+     */
+    fun restore(workspace: RustWorkspace) {
+        val project = workspace.project
+        val descriptor = com.intellij.openapi.fileChooser.FileChooserDescriptor(true, false, false, false, false, true)
+            .withTitle("Restore Task").withDescription("The archived solutions to make tasks again")
+            .withFileFilter { it.extension == "rs" }
+        val files = com.intellij.openapi.fileChooser.FileChooser.chooseFiles(descriptor, project,
+            workspace.virtualFile(workspace.archive))
+        restore(workspace, files.map { it.toNioPath() })
+    }
+
+    internal fun restore(workspace: RustWorkspace, files: List<java.nio.file.Path>) {
+        if (files.isEmpty()) {
+            return
+        }
+        val project = workspace.project
+        ApplicationManager.getApplication().executeOnPooledThread {
+            val restored = ArrayList<RustTasks.Restored>()
+            for (file in files) {
+                try {
+                    restored.add(RustTasks.restore(workspace, file))
+                } catch (e: Exception) {
+                    Messenger.publishMessage("Could not restore ${Messenger.escape(file.fileName.toString())}: " +
+                        Messenger.escape(e.message), NotificationType.ERROR)
+                }
+            }
+            if (restored.isEmpty()) {
+                return@executeOnPooledThread
+            }
+            workspace.virtualFile(workspace.root.resolve("Cargo.toml"))?.let { VfsUtil.markDirtyAndRefresh(false, false, false, it) }
+            val mains = restored.mapNotNull { task ->
+                workspace.virtualFile(workspace.taskDirectory(task.task))?.let { VfsUtil.markDirtyAndRefresh(false, true, true, it) }
+                workspace.virtualFile(workspace.mainFile(task.task))?.let { task.task to it }
+            }
+            ApplicationManager.getApplication().invokeLater({
+                for ((task, main) in mains) {
+                    RustSupport.configuration(project, task, true)
+                    FileEditorManager.getInstance(project).openFile(main, true)
+                }
+                val bare = restored.filter { !it.described }.map { it.task }
+                if (bare.isNotEmpty()) {
+                    Messenger.publishMessage("Restored without tests and settings, which were not archived: " +
+                        bare.joinToString(", "), NotificationType.WARNING)
+                }
+                workspace.reloadCargo()
+            }, project.disposed)
+        }
+    }
+
     fun delete(workspace: RustWorkspace) {
         val task = requireTask(workspace) ?: return
         val choice = Messages.showYesNoDialog(workspace.project, "Delete task $task with its tests?", "Delete Task",

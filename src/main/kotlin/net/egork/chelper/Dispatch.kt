@@ -118,6 +118,10 @@ class DeleteTaskDispatch : DispatchAction("net.egork.chelper.actions.DeleteTaskA
     override fun rust(workspace: RustWorkspace) = RustActions.delete(workspace)
 }
 
+class RestoreDispatch : DispatchAction("net.egork.chelper.actions.UnarchiveTaskAction") {
+    override fun rust(workspace: RustWorkspace) = RustActions.restore(workspace)
+}
+
 class EditTestsDispatch : DispatchAction("net.egork.chelper.actions.EditTestsAction") {
     override fun rust(workspace: RustWorkspace) = RustActions.editTests(workspace)
 }

@@ -38,6 +38,9 @@
         <action id="deleteTask" class="net.egork.chelper.DeleteTaskDispatch" text="Delete Task"
                 icon="/icons/delete.png"
                 description="Deletes current task and all associated files"/>
+        <action id="unarchiveTask" class="net.egork.chelper.RestoreDispatch" text="Restore Task"
+                icon="/icons/unarchive.png"
+                description="Restores previously archived task"/>
         <action id="newTask" class="net.egork.chelper.NewTaskDispatch" text="New Task"
                 icon="/icons/newTask.png" description="Creating new task in default directory">
             <keyboard-shortcut keymap="$default" first-keystroke="alt F2"/>
@@ -81,6 +84,7 @@
             <reference ref="editProjectProperties"/>
             <reference ref="archiveTask"/>
             <reference ref="deleteTask"/>
+            <reference ref="unarchiveTask"/>
             <reference ref="chelperBuildMode"/>
             <reference ref="chelperListener"/>
             <!-- classic UI toolbar and new UI toolbar -->

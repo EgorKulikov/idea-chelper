@@ -128,7 +128,10 @@ class RustTaskTest : JavaCodeInsightFixtureTestCase() {
         RustSupport.removeConfigurations(project, "b_second")
         assertFalse(task.exists())
         assertFalse(File(root, "Cargo.toml").readText().contains("b_second"))
-        val archived = File(root, "archive").walkTopDown().filter { it.isFile }.toList()
+        // next to the solution, the description and the tests: what Restore Task needs
+        assertEquals(listOf("b_second.json", "b_second.rs"),
+            File(root, "archive").walkTopDown().filter { it.isFile }.map { it.name }.sorted().toList())
+        val archived = File(root, "archive").walkTopDown().filter { it.isFile && it.extension == "rs" }.toList()
         assertEquals(1, archived.size)
         assertEquals("b_second.rs", archived[0].name)
         assertTrue(archived[0].parentFile.name, archived[0].parentFile.name.endsWith(" - Probe Round"))
@@ -176,7 +179,7 @@ class RustTaskTest : JavaCodeInsightFixtureTestCase() {
         assertTrue(test, test.endsWith("#[test]\nfn b_second() {\n    let mut tester = tester();\n    tester.time_limit(3000);\n    assert!(tester.run());\n}\n"))
         assertFalse(test, test.contains("\$"))
         // the solution is archived with its part next to it, under the name of the task
-        assertEquals(listOf("b_second.rs", "b_second_checker.rs"),
+        assertEquals(listOf("b_second.json", "b_second.rs", "b_second_checker.rs"),
             File(root, "archive").walkTopDown().filter { it.isFile }.map { it.name }.sorted().toList())
         // without the template, or with unit tests switched off in the settings, there is no archiving with tests
         File(root, "templates/library_test.rs").delete()
@@ -269,7 +272,7 @@ class RustTaskTest : JavaCodeInsightFixtureTestCase() {
         assertFalse(File(root, "tasks/a_first").exists())
         assertFalse(File(root, "tasks/b_second").exists())
         assertTrue(File(root, "tasks/c_third").exists())
-        assertEquals(listOf("b_second.rs"), File(root, "archive").walkTopDown().filter { it.isFile }.map { it.name }.toList())
+        assertEquals(listOf("b_second.rs"), File(root, "archive").walkTopDown().filter { it.isFile && it.extension == "rs" }.map { it.name }.toList())
         val manifest = File(root, "Cargo.toml").readText()
         assertFalse(manifest, manifest.contains("a_first") || manifest.contains("b_second"))
         assertTrue(manifest, manifest.contains("\"tasks/c_third\""))
@@ -645,6 +648,71 @@ class RustTaskTest : JavaCodeInsightFixtureTestCase() {
         assertTrue(standalone("mod tester;").startsWith("mod tester {\npub fn run_tests() {}\n}"))
     }
 
+    fun testRestore() {
+        val workspace = RustWorkspace.of(project)!!
+        val task = RustTasks.create(workspace, RustTasks.parse(json("B. Second"))).task
+        val directory = File(root, "tasks/$task")
+        RustTaskSettings.createPart(workspace, task, "checker")
+        File(directory, "src/checker.rs").appendText("// mine\n")
+        File(directory, "src/main.rs").appendText("// solved\n")
+        // a test kept by stress testing, with no answer, and one that is switched off
+        File(directory, "tests/_1.in").writeText("9\n")
+        val tests = RustTaskSettings.readTests(workspace, task)
+        tests.single { it.name == "2" }.active = false
+        RustTaskSettings.writeTests(workspace, task, tests)
+        val main = File(directory, "src/main.rs").readText()
+        val checker = File(directory, "src/checker.rs").readText()
+        val manifest = File(root, "Cargo.toml").readText()
+        val files = directory.walkTopDown().filter { it.isFile }.map { it.relativeTo(directory).path }.sorted().toList()
+        RustTasks.archive(workspace, task, RustTasks.Archive.SOLUTION)
+        assertFalse(directory.exists())
+        val folder = File(root, "archive").walkTopDown().single { it.name == "$task.rs" }.parentFile
+
+        // a part is not a task
+        try {
+            RustTasks.restore(workspace, File(folder, "${task}_checker.rs").toPath())
+            fail()
+        } catch (e: java.io.IOException) {
+            assertEquals("it is the checker of the task $task: restore $task.rs", e.message)
+        }
+        assertFalse(File(root, "tasks/${task}_checker").exists())
+
+        val restored = RustTasks.restore(workspace, File(folder, "$task.rs").toPath())
+        assertEquals(task, restored.task)
+        assertTrue(restored.described)
+        assertEquals(files, directory.walkTopDown().filter { it.isFile }.map { it.relativeTo(directory).path }.sorted().toList())
+        assertEquals(main, File(directory, "src/main.rs").readText())
+        assertEquals(checker, File(directory, "src/checker.rs").readText())
+        assertEquals(manifest, File(root, "Cargo.toml").readText())
+        assertEquals("9\n", File(directory, "tests/_1.in").readText())
+        assertFalse(File(directory, "tests/_1.ans").exists())
+        assertEquals("10\n", File(directory, "tests/2.ans").readText())
+        assertEquals(listOf("2"), RustTaskSettings.disabledTests(workspace, task))
+        val settings = RustTaskSettings.read(workspace, task)
+        assertEquals("B. Second", settings.name)
+        assertEquals("https://codeforces.com/contest/1/problem/B", settings.url)
+        // the archive is left as it is, and a task that is there is not restored over
+        assertTrue(File(folder, "$task.rs").exists())
+        try {
+            RustTasks.restore(workspace, File(folder, "$task.rs").toPath())
+            fail()
+        } catch (e: java.io.IOException) {
+            assertEquals("there is a task $task already", e.message)
+        }
+        assertEquals(main, File(directory, "src/main.rs").readText())
+
+        // an archive with no description, as older versions made them: the sources, the contest of the folder
+        RustTasks.archive(workspace, task, RustTasks.Archive.DELETE)
+        File(folder, "$task.json").delete()
+        val bare = RustTasks.restore(workspace, File(folder, "$task.rs").toPath())
+        assertFalse(bare.described)
+        assertEquals(main, File(directory, "src/main.rs").readText())
+        assertEquals(checker, File(directory, "src/checker.rs").readText())
+        assertEquals(0, File(directory, "tests").list()!!.size)
+        assertEquals("Codeforces - Probe Round", RustTaskSettings.read(workspace, task).group)
+        assertTrue(File(root, "Cargo.toml").readText().contains("\"tasks/$task\""))
+    }
+
     fun testPartsOfTheTasksOfAContestDoNotCollide() {
         val workspace = RustWorkspace.of(project)!!
         for (name in listOf("A. First", "B. Second")) {
@@ -653,7 +721,7 @@ class RustTaskTest : JavaCodeInsightFixtureTestCase() {
             File(root, "tasks/$task/src/checker.rs").appendText("// of $task\n")
             RustTasks.archive(workspace, task, RustTasks.Archive.SOLUTION)
         }
-        val archived = File(root, "archive").walkTopDown().filter { it.isFile }.toList().sortedBy { it.name }
+        val archived = File(root, "archive").walkTopDown().filter { it.isFile && it.extension == "rs" }.toList().sortedBy { it.name }
         assertEquals(listOf("a_first.rs", "a_first_checker.rs", "b_second.rs", "b_second_checker.rs"), archived.map { it.name })
         assertEquals(1, archived.map { it.parentFile }.toSet().size)
         assertTrue(archived[1].readText().endsWith("// of a_first\n"))

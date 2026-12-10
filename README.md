@@ -349,10 +349,14 @@ from the workspace's templates, and what the plugin expects of a workspace is li
   [Submitting](#submitting)); for sites the submitter does not know, the source is copied to the clipboard
   instead.
 - **Archive Task** archives a contest, see [Archiving](#archiving): a solution goes to
-  `archive/<year>/<month>/<date> - <contest>/<task>.rs`, and the other source files of the task, its parts,
-  next to it as `<task>_<file>.rs`. "Archive with tests", offered when the workspace is set up for it, also
-  turns the task with its tests into a test; a task that cannot become one (see below) is left where it is,
-  with a message saying why. **Delete Task** removes the current task.
+  `archive/<year>/<month>/<date> - <contest>/<task>.rs`, the other source files of the task, its parts,
+  next to it as `<task>_<file>.rs`, and its description with its tests as `<task>.json`. "Archive with tests", offered when the workspace is
+  set up for it, also turns the task with its tests into a test; a task that cannot become one (see below)
+  is left where it is, with a message saying why. **Delete Task** removes the current task.
+- **Restore Task** makes tasks of archived solutions again: choose the `<task>.rs` files in the archive.
+  The task comes back with its other source files and, from `<task>.json`, its description and tests; an
+  archive made before that file was kept gives a task with no tests, of the contest and the date of its
+  folder. The archive itself is left as it is.
 
 For a workspace inside WSL opened from Windows, cargo and the submitter are run inside that distribution, in
 a login shell, so they have to be on the `PATH` there.

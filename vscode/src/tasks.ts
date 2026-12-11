@@ -1,0 +1,880 @@
+import * as fs from 'fs';
+import * as path from 'path';
+import { Workspace, isDirectory, isFile, readOrNull } from './workspace';
+
+/**
+ * Creating, archiving and restoring tasks, done the way the IntelliJ plugin and the
+ * rust-competitive-helper command line tool do it, so that all of them can be used on the same project.
+ */
+
+/** A task description in the format Competitive Companion sends, as far as it is used. */
+export type Description = Record<string, unknown>;
+
+export interface Created {
+    task: string;
+    /** Where the caret goes in the main file, both starting at 1. */
+    line: number;
+    column: number;
+    existed: boolean;
+}
+
+/** The directory name for a task: lower case letters, digits and underscores. */
+export function taskName(name: string): string {
+    let result = '';
+    for (const c of name) {
+        if (/[a-zA-Z]/.test(c)) {
+            result += c.toLowerCase();
+        } else if (/[0-9]/.test(c)) {
+            if (result === '') {
+                result = 'task_';
+            }
+            result += c;
+        } else if (result !== '' && !result.endsWith('_')) {
+            result += '_';
+        }
+    }
+    return result === '' ? 'task_' + Math.floor(Math.random() * 65536) : result;
+}
+
+export function manualTask(name: string, testType: string, interactive: boolean, tests: number): Description {
+    return {
+        name, group: 'Manual', url: '', interactive, timeLimit: 2000,
+        tests: Array.from({ length: tests }, () => ({ input: '', output: '' })), testType,
+    };
+}
+
+/** Anything but a plain value counts as absent: the description comes from outside. */
+function text(source: Description | null | undefined, key: string, fallback = ''): string {
+    const value = source?.[key];
+    return typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean' ? String(value) : fallback;
+}
+
+function child(source: Description, key: string): Description | null {
+    const value = source[key];
+    return typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Description : null;
+}
+
+export function isWebAddress(url: string): boolean {
+    try {
+        const parsed = new URL(url.trim());
+        return (parsed.protocol === 'http:' || parsed.protocol === 'https:') && parsed.hostname !== '';
+    } catch {
+        return false;
+    }
+}
+
+const TOP_LEVEL = new Set(['com', 'org', 'net', 'co', 'ac', 'me', 'ca', 'cn', 'ru', 'jp', 'uz', 'kr']);
+
+/** "https://contest.yandex.com/..." gives "yandex". */
+export function site(url: string): string {
+    if (!isWebAddress(url)) {
+        return '';
+    }
+    const parts = new URL(url.trim()).hostname.toLowerCase().replace(/^www\./, '').split('.');
+    return parts.reverse().find(part => !TOP_LEVEL.has(part)) ?? '';
+}
+
+function today(): string {
+    const now = new Date();
+    const two = (value: number) => String(value).padStart(2, '0');
+    return `${now.getFullYear()}-${two(now.getMonth() + 1)}-${two(now.getDate())}`;
+}
+
+function stream(source: Description | null, fallback: string): Description {
+    const plain = (key: string) => {
+        const value = source?.[key];
+        return typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean' ? value : null;
+    };
+    return { type: text(source, 'type', fallback), fileName: plain('fileName'), pattern: plain('pattern') };
+}
+
+/** Keeps the fields the tooling knows about, in its order. */
+export function normalize(source: Description): Description {
+    const tests: Description[] = [];
+    if (Array.isArray(source.tests)) {
+        for (const element of source.tests) {
+            if (typeof element === 'object' && element !== null && !Array.isArray(element)) {
+                tests.push({ input: text(element, 'input'), output: text(element, 'output') });
+            }
+        }
+    }
+    const url = text(source, 'url');
+    const testType = text(source, 'testType', 'single');
+    const limit = Number(text(source, 'timeLimit', '2000'));
+    return {
+        name: text(source, 'name'),
+        group: text(source, 'group'),
+        url: isWebAddress(url) ? url : '',
+        interactive: text(source, 'interactive', 'false') === 'true',
+        timeLimit: Number.isFinite(limit) ? Math.trunc(limit) : 2000,
+        tests,
+        testType: testType === 'multiNumber' || testType === 'multiEof' ? testType : 'single',
+        input: stream(child(source, 'input'), 'stdin'),
+        output: stream(child(source, 'output'), 'stdout'),
+        date: text(source, 'date', today()),
+    };
+}
+
+export function load(workspace: Workspace, task: string): Description | null {
+    const content = readOrNull(path.join(workspace.taskDirectory(task), 'task.json'));
+    if (content === null) {
+        return null;
+    }
+    try {
+        const parsed = JSON.parse(content);
+        return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed) ? parsed : null;
+    } catch {
+        return null;
+    }
+}
+
+export function save(workspace: Workspace, task: string, description: Description): void {
+    fs.writeFileSync(path.join(workspace.taskDirectory(task), 'task.json'), JSON.stringify(description, null, 2));
+}
+
+/**
+ * The pieces of a snippets file by name: a piece starts after its "//=== name" line ("#=== name" where
+ * that is what a comment looks like) and runs to the next such line, without the blank lines at its end.
+ */
+export function snippets(content: string | null): Map<string, string> {
+    const result = new Map<string, string>();
+    let name: string | null = null;
+    let piece: string[] = [];
+    const close = () => {
+        if (name !== null) {
+            while (piece.length > 0 && piece[piece.length - 1].trim() === '') {
+                piece.pop();
+            }
+            result.set(name, piece.join('\n'));
+        }
+        piece = [];
+    };
+    for (const line of (content ?? '').split(/\r?\n/)) {
+        const start = ['//===', '#==='].find(mark => line.startsWith(mark));
+        if (start !== undefined) {
+            close();
+            name = line.slice(start.length).trim().replace(/^=+|=+$/g, '').trim();
+        } else {
+            piece.push(line);
+        }
+    }
+    close();
+    return result;
+}
+
+/** The text as the inside of a string literal of the language. */
+export function literal(value: string, languageId: string): string {
+    let result = '';
+    for (const c of value) {
+        const code = c.charCodeAt(0);
+        if (c === '\\') {
+            result += '\\\\';
+        } else if (c === '"') {
+            result += '\\"';
+        } else if (c === '\n') {
+            result += '\\n';
+        } else if (c === '\r') {
+            result += '\\r';
+        } else if (c === '\t') {
+            result += '\\t';
+        } else if (code >= 0x20) {
+            result += c;
+        } else if (languageId === 'rust') {
+            result += '\\u{' + code.toString(16) + '}';
+        } else {
+            result += '\\' + code.toString(8).padStart(3, '0');
+        }
+    }
+    return result;
+}
+
+function escapeRegExp(value: string): string {
+    return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * Puts a piece in the place of its placeholder. A piece that is empty takes the line of a placeholder
+ * that is alone on it away, so that it leaves no empty line behind.
+ */
+function fill(content: string, placeholder: string, piece: string): string {
+    if (piece.trim() === '') {
+        return content.replace(new RegExp('^[ \\t]*' + escapeRegExp(placeholder) + '[ \\t]*\\r?\\n', 'gm'), '')
+            .split(placeholder).join('');
+    }
+    return content.split(placeholder).join(piece);
+}
+
+function lines(file: string): string[] {
+    const result = fs.readFileSync(file, 'utf8').split('\n').map(line => line.replace(/\r$/, ''));
+    if (result.length > 0 && result[result.length - 1] === '') {
+        result.pop();
+    }
+    return result;
+}
+
+function writeLines(file: string, content: string[]): void {
+    fs.writeFileSync(file, content.map(line => line + '\n').join(''));
+}
+
+/**
+ * Whether a C++ task of that name would get in the way: a task is a program of the CMake project, next
+ * to the tools of the project, the parts of the other tasks and what cmake itself calls so.
+ */
+function isTakenTarget(name: string): boolean {
+    return ['all', 'clean', 'help', 'install', 'test', 'package', 'tasks', 'chelper_tester', 'chelper_inliner',
+        'chelper_tests'].includes(name) ||
+        ['_all', '_submission', '_inlined', '_checked', '_checker', '_interactor', '_stress', '_extra_tests', '_brute']
+            .some(suffix => name.endsWith(suffix));
+}
+
+function isSameTask(existing: Description, created: Description): boolean {
+    const url = text(existing, 'url');
+    if (url !== '' && text(created, 'url') !== '') {
+        return url === text(created, 'url');
+    }
+    return text(existing, 'name') === text(created, 'name') && text(existing, 'group') === text(created, 'group');
+}
+
+/**
+ * Creates a task from the templates of the project; a Rust one is also added to the members of the cargo
+ * workspace. If the task is there already, nothing changes.
+ */
+export function create(workspace: Workspace, source: Description): Created {
+    const task = normalize(source);
+    const rust = workspace.language.id === 'rust';
+    const cpp = workspace.language.id === 'cpp';
+    // only a cargo workspace lists its tasks
+    const manifestFile = path.join(workspace.root, 'Cargo.toml');
+    const manifest = rust ? lines(manifestFile) : [];
+    const base = taskName(text(task, 'name'));
+    let name = base;
+    let suffix = 2;
+    while (manifest.some(line => line.includes(`"${workspace.member(name)}"`)) || fs.existsSync(workspace.taskDirectory(name)) ||
+        (cpp && isTakenTarget(name))) {
+        // a directory that is there already is this task only if it says so
+        if (rust || fs.existsSync(workspace.taskDirectory(name))) {
+            const existing = load(workspace, name);
+            if (existing === null || isSameTask(existing, task)) {
+                return { task: name, line: 0, column: 0, existed: true };
+            }
+        }
+        name = base + '_' + suffix++;
+    }
+    const templates = workspace.templates;
+    const extension = workspace.sourceExtension;
+    const pieces = snippets(readOrNull(path.join(templates, 'snippets' + extension)));
+    // a file of its own first, then the piece of the snippets file
+    const template = (piece: string): string | null =>
+        readOrNull(path.join(templates, piece + extension)) ?? pieces.get(piece) ?? null;
+    const required = (piece: string): string => {
+        const found = template(piece);
+        if (found === null) {
+            throw new Error(`${workspace.settings.templatesDirectory}/${piece}${extension} not found`);
+        }
+        return found;
+    };
+    const file = (name: string): string => {
+        const found = readOrNull(path.join(templates, name));
+        if (found === null) {
+            throw new Error(`${workspace.settings.templatesDirectory}/${name} not found`);
+        }
+        return found;
+    };
+
+    const interactive = task.interactive === true;
+    const interactiveText = template(interactive ? 'interactive' : 'classic');
+    const siteName = text(task, 'group').split(' ')[0].toLowerCase();
+    let solve = (/^[a-z0-9_-]+$/.test(siteName) ? template('sites/' + siteName) : null) ?? required('sites/default');
+    const invoke = template(({ multiNumber: 'multi_number', multiEof: 'multi_eof' } as Record<string, string>)[text(task, 'testType')] ?? 'single');
+    if (invoke !== null) {
+        solve = fill(solve, '$INVOKE', invoke);
+    }
+    if (interactiveText !== null) {
+        solve = fill(solve, '$INTERACTIVE', interactiveText);
+    }
+    const input = task.input as Description;
+    const output = task.output as Description;
+    let main = required('main');
+    main = main.split('$SOLVE').join(solve);
+    if (interactiveText !== null) {
+        main = fill(main, '$INTERACTIVE', interactiveText);
+    }
+    main = main.replace(/\/\/\$JSON\r?\n/g, '').split('$JSON').join('');
+    let line = 1;
+    let column = 1;
+    const caret = main.indexOf('$CARET');
+    if (caret !== -1) {
+        for (const c of main.slice(0, caret)) {
+            if (c === '\n') {
+                line++;
+                column = 0;
+            }
+            column++;
+        }
+    }
+    main = main.split('$CARET').join('').split('$TASK').join(name);
+    const inputType = text(input, 'type');
+    main = fill(main, '$INPUT', required(inputType === 'regex' ? 'main/regex' : inputType === 'file' ? 'main/file_in' : 'main/stdin'));
+    main = fill(main, '$OUTPUT', required(text(output, 'type') === 'file' ? 'main/file_out' : 'main/stdout'));
+    // What comes from the browser goes in last and in one pass, so that a value that looks like a
+    // placeholder is never expanded itself.
+    const values: Record<string, string> = {
+        $IN_FILE: literal(text(input, 'fileName'), workspace.language.id),
+        $OUT_FILE: literal(text(output, 'fileName'), workspace.language.id),
+    };
+    if (text(input, 'pattern') !== '') {
+        values.$PATTERN = literal(text(input, 'pattern'), workspace.language.id);
+    }
+    main = main.replace(/\$(IN_FILE|OUT_FILE|PATTERN)/g, found => values[found] ?? found);
+    const build = rust ? file('build.rs') : '';
+    const cargo = rust ? file('Cargo.toml').split('$TASK').join(name) : '';
+    if (rust) {
+        const members = manifest.indexOf('members = [');
+        if (members === -1) {
+            throw new Error("No 'members = [' line in Cargo.toml");
+        }
+        manifest.splice(members + 1, 0, `    "${workspace.member(name)}",`);
+    }
+
+    const directory = workspace.taskDirectory(name);
+    fs.mkdirSync(workspace.sourceDirectory(name), { recursive: true });
+    fs.mkdirSync(path.join(directory, 'tests'), { recursive: true });
+    (task.tests as Description[]).forEach((test, index) => {
+        fs.writeFileSync(path.join(directory, 'tests', `${index + 1}${workspace.settings.inputExtension}`), text(test, 'input'));
+        fs.writeFileSync(path.join(directory, 'tests', `${index + 1}${workspace.settings.answerExtension}`), text(test, 'output'));
+    });
+    fs.writeFileSync(workspace.mainFile(name), main);
+    save(workspace, name, task);
+    if (rust) {
+        fs.writeFileSync(path.join(directory, 'build.rs'), build);
+        // a project whose templates have a tester file for every task, as the command line tool's do
+        let tester = template('tester');
+        if (tester !== null) {
+            tester = tester.split('$TIME_LIMIT').join(String(task.timeLimit)).split('$TASK').join(name);
+            if (interactiveText !== null) {
+                tester = tester.split('$INTERACTIVE').join(interactiveText);
+            }
+            fs.writeFileSync(path.join(directory, 'src', 'tester.rs'), tester);
+        }
+        fs.writeFileSync(path.join(directory, 'Cargo.toml'), cargo);
+        writeLines(manifestFile, manifest);
+    }
+    return { task: name, line, column, existed: false };
+}
+
+/** "Codeforces - Round 1 (Codeforces)" style groups are reduced to the contest name. */
+export function contestName(group: string): string {
+    const at = group.indexOf('-');
+    if (at === -1) {
+        return group;
+    }
+    const before = group.slice(0, at).trim();
+    const after = group.slice(at + 1).trim();
+    return before !== '' && after.includes(before) ? after : group;
+}
+
+export const NO_CONTEST = '(no contest)';
+
+/** The tasks of the project by contest, contests and tasks in alphabetical order. */
+export function contests(workspace: Workspace): Map<string, string[]> {
+    const result = new Map<string, string[]>();
+    for (const name of workspace.taskNames()) {
+        const contest = contestName(text(load(workspace, name), 'group')).trim() || NO_CONTEST;
+        result.set(contest, [...(result.get(contest) ?? []), name]);
+    }
+    return new Map([...result.entries()].sort((a, b) => a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+}
+
+// ---- parts ----
+
+/** The part that holds the stress set of a task. */
+export const STRESS = 'stress';
+
+/** The names of the parts the project has templates for, in alphabetical order. */
+export function parts(workspace: Workspace): string[] {
+    const directory = path.join(workspace.templates, 'parts');
+    if (!isDirectory(directory)) {
+        return [];
+    }
+    const extension = workspace.sourceExtension;
+    return fs.readdirSync(directory)
+        .filter(name => name.endsWith(extension) && /^[A-Za-z_][A-Za-z0-9_]*$/.test(name.slice(0, -extension.length)) &&
+            isFile(path.join(directory, name)))
+        .map(name => name.slice(0, -extension.length)).sort();
+}
+
+/** "extra_tests" is shown as "Extra tests". */
+export function title(part: string): string {
+    const spaced = part.replace(/_/g, ' ');
+    return spaced.charAt(0).toUpperCase() + spaced.slice(1);
+}
+
+export function partFile(workspace: Workspace, task: string, part: string): string {
+    return path.join(workspace.sourceDirectory(task), part + workspace.sourceExtension);
+}
+
+function partTemplate(workspace: Workspace, task: string, part: string): string | null {
+    return readOrNull(path.join(workspace.templates, 'parts', part + workspace.sourceExtension))?.split('$TASK').join(task) ?? null;
+}
+
+/** Creates a part of the task from its template, if it is not there yet. Returns the file. */
+export function createPart(workspace: Workspace, task: string, part: string): string {
+    const file = partFile(workspace, task, part);
+    if (!isFile(file)) {
+        const template = partTemplate(workspace, task, part);
+        if (template === null) {
+            throw new Error(`${workspace.settings.templatesDirectory}/parts/${part}${workspace.sourceExtension} not found`);
+        }
+        fs.writeFileSync(file, template);
+    }
+    return file;
+}
+
+/** Whether the part is still what its template gives: created, but not written yet. */
+export function isUntouched(workspace: Workspace, task: string, part: string): boolean {
+    const mine = readOrNull(partFile(workspace, task, part));
+    const template = partTemplate(workspace, task, part);
+    const plain = (value: string) => value.replace(/\s+/g, ' ').trim();
+    return mine !== null && template !== null && plain(mine) === plain(template);
+}
+
+// ---- tests ----
+
+/** Numbered tests by number, then the rest, digits inside names compared as numbers (_2 before _10). */
+export function testOrder(a: string, b: string): number {
+    const numberA = /^\d+$/.test(a);
+    const numberB = /^\d+$/.test(b);
+    if (numberA !== numberB) {
+        return numberA ? -1 : 1;
+    }
+    const digit = (c: string) => c >= '0' && c <= '9';
+    let i = 0;
+    let j = 0;
+    while (i < a.length && j < b.length) {
+        if (digit(a[i]) && digit(b[j])) {
+            const startA = i;
+            const startB = j;
+            while (i < a.length && digit(a[i])) {
+                i++;
+            }
+            while (j < b.length && digit(b[j])) {
+                j++;
+            }
+            const valueA = BigInt(a.slice(startA, i));
+            const valueB = BigInt(b.slice(startB, j));
+            if (valueA !== valueB) {
+                return valueA < valueB ? -1 : 1;
+            }
+        } else {
+            if (a[i] !== b[j]) {
+                return a[i] < b[j] ? -1 : 1;
+            }
+            i++;
+            j++;
+        }
+    }
+    return a.length !== b.length ? a.length - b.length : a < b ? -1 : a > b ? 1 : 0;
+}
+
+export function testNames(workspace: Workspace, task: string): string[] {
+    const directory = path.join(workspace.taskDirectory(task), 'tests');
+    if (!isDirectory(directory)) {
+        return [];
+    }
+    const extension = workspace.settings.inputExtension;
+    return fs.readdirSync(directory)
+        .filter(name => name.endsWith(extension) && name.length > extension.length && !name.startsWith('.') &&
+            isFile(path.join(directory, name)))
+        .map(name => name.slice(0, -extension.length)).sort(testOrder);
+}
+
+/** A name for a new test: the prefix followed by the first number after those in use. */
+export function freeName(taken: Iterable<string>, prefix: string): string {
+    let next = 1;
+    for (const name of taken) {
+        if (name.startsWith(prefix) && /^\d{1,9}$/.test(name.slice(prefix.length))) {
+            next = Math.max(next, Number(name.slice(prefix.length)) + 1);
+        }
+    }
+    return prefix + next;
+}
+
+/** The names of the tests that are switched off, as task.json lists them. */
+export function disabledTests(workspace: Workspace, task: string): string[] {
+    const listed = load(workspace, task)?.disabledTests;
+    return Array.isArray(listed) ? listed.filter(name => typeof name === 'string') : [];
+}
+
+/** Creates an empty test of the task, with the next free number. Returns its input and answer files. */
+export function addTest(workspace: Workspace, task: string): { name: string; input: string; answer: string } {
+    const directory = path.join(workspace.taskDirectory(task), 'tests');
+    fs.mkdirSync(directory, { recursive: true });
+    const name = freeName(testNames(workspace, task), '');
+    const input = path.join(directory, name + workspace.settings.inputExtension);
+    const answer = path.join(directory, name + workspace.settings.answerExtension);
+    fs.writeFileSync(input, '');
+    fs.writeFileSync(answer, '');
+    fs.rmSync(path.join(directory, name + '.out'), { force: true });
+    return { name, input, answer };
+}
+
+// ---- the archive ----
+
+export type ArchiveMode = 'delete' | 'solution' | 'solutionAndTests';
+
+function libraryTestTemplate(workspace: Workspace): string | null {
+    return workspace.libraryTests === null || workspace.language.id !== 'rust' ? null
+        : readOrNull(path.join(workspace.templates, 'library_test.rs'));
+}
+
+/**
+ * Whether the project is set up for tasks to be archived as tests. A Rust one says how a task becomes a
+ * test with a template; in a C++ or Python one the task is kept as it is, in the directory of the
+ * tests, and the tools of the project run every task there as a test.
+ */
+export function canArchiveWithTests(workspace: Workspace): boolean {
+    return workspace.language.id !== 'rust' ? workspace.libraryTests !== null : libraryTestTemplate(workspace) !== null;
+}
+
+const FEATURE = 'feature\\s*=\\s*"[^"]*"';
+const MODULE = '^([ \\t]*)((?:pub(?:\\s*\\([^)]*\\))?\\s+)?mod\\s+)([A-Za-z_][A-Za-z0-9_]*)\\s*;';
+
+function attribute(condition: string): string {
+    return `#\\s*\\[\\s*cfg\\s*\\(\\s*${condition}\\s*\\)\\s*\\]`;
+}
+
+/**
+ * A Rust task as one source file that stands on its own outside its crate, for the library_test
+ * template: its main.rs with the modules it keeps in other files of its src directory put in place, and
+ * with the conditions that only its own build knows settled. Those are `#[cfg(feature = "...")]`, which
+ * holds here, `#[cfg(<part>)]`, which holds if the task has that part, and `#[cfg(not(...))]` of either.
+ * A source that uses a feature or a part in another way is refused.
+ */
+export function standaloneSource(workspace: Workspace, name: string): string {
+    const sources = path.join(workspace.taskDirectory(name), 'src');
+    if (isFile(path.join(sources, 'tester.rs')) && !isFile(path.join(workspace.templates, 'tester.rs'))) {
+        throw new Error('it has a tester.rs of its own, which the templates of the project no longer make; ' +
+            'move what it sets up to parts of the task');
+    }
+    const known = parts(workspace);
+    let source = lines(workspace.mainFile(name)).join('\n');
+    const problems: string[] = [];
+    source = source.replace(new RegExp(MODULE, 'gm'), (whole: string, indent: string, keyword: string, module: string) => {
+        const file = path.join(sources, module + '.rs');
+        if (!isFile(file)) {
+            // a part the task does not have is still named, under a condition that is settled below
+            if (!known.includes(module)) {
+                problems.push(`the file of its module ${module} is not src/${module}.rs`);
+            }
+            return whole;
+        }
+        const content = lines(file).join('\n');
+        const inner = new RegExp(MODULE, 'm').exec(content);
+        if (inner !== null) {
+            problems.push(`its module ${module} has a module in a file of its own, ${inner[3]}`);
+        }
+        return `${indent}${keyword}${module} {\n${content}\n}`;
+    });
+    if (problems.length > 0) {
+        throw new Error(problems[0]);
+    }
+    const settle = (condition: string, holds: boolean) => {
+        for (const [written, value] of [[condition, holds], [`not\\s*\\(\\s*${condition}\\s*\\)`, !holds]] as [string, boolean][]) {
+            if (value) {
+                // the attribute goes: alone on its line with the line, otherwise just itself
+                source = source.replace(new RegExp(`^[ \\t]*${attribute(written)}[ \\t]*\\r?\\n`, 'gm'), '')
+                    .replace(new RegExp(`${attribute(written)}[ \\t]*`, 'g'), '');
+            } else {
+                source = source.replace(new RegExp(attribute(written), 'g'), '#[cfg(any())]');
+            }
+        }
+    };
+    settle(FEATURE, true);
+    for (const part of known) {
+        settle(escapeRegExp(part), isFile(partFile(workspace, name, part)));
+    }
+    // what is left of them is written in a way that is not understood
+    const word = new RegExp(`\\b(${['feature', ...known].map(escapeRegExp).join('|')})\\b`);
+    const use = /\bcfg(?:_attr)?\s*!?\s*\(/g;
+    for (let found = use.exec(source); found !== null; found = use.exec(source)) {
+        let depth = 1;
+        let end = found.index + found[0].length;
+        while (end < source.length && depth > 0) {
+            if (source[end] === '(') {
+                depth++;
+            } else if (source[end] === ')') {
+                depth--;
+            }
+            end++;
+        }
+        const condition = source.slice(found.index, end);
+        const odd = word.exec(condition.slice(found[0].length));
+        if (odd !== null) {
+            const line = source.slice(0, found.index).split('\n').length;
+            throw new Error(`${odd[0]} is used in a condition that is not a plain #[cfg(...)] attribute: ` +
+                condition.replace(/\s+/g, ' ').slice(0, 80) + ` (line ${line} of the task as one file)`);
+        }
+    }
+    return source;
+}
+
+function timeLimit(description: Description | null): number {
+    const value = Number(text(description, 'timeLimit', '2000'));
+    return Number.isFinite(value) ? Math.trunc(value) : 2000;
+}
+
+/** The description of a task as it is archived: its task.json with the tests the task has now. */
+function archivedDescription(workspace: Workspace, name: string, task: Description | null): Description {
+    const directory = path.join(workspace.taskDirectory(name), 'tests');
+    const tests = testNames(workspace, name).map(test => ({
+        name: test,
+        input: readOrNull(path.join(directory, test + workspace.settings.inputExtension)) ?? '',
+        output: readOrNull(path.join(directory, test + workspace.settings.answerExtension)),
+    }));
+    return { ...(task ?? {}), tests };
+}
+
+/** Where the solution of a task is archived: `<archive>/<year>/<month>/<date> - <contest>/`. */
+export function archiveFolder(workspace: Workspace, task: Description | null): string {
+    const given = /^(\d{4})-(\d{2})-(\d{2})$/.exec(text(task, 'date')) ?? /^(\d{4})-(\d{2})-(\d{2})$/.exec(today())!;
+    const contest = contestName(text(task, 'group')).replace(/[:/\\*?"<>|]/g, '_');
+    const folder = `${given[1]}.${given[2]}.${given[3]} - ${contest}`.replace(/[ .]+$/, '');
+    return path.join(workspace.archive, given[1], given[2], folder);
+}
+
+/**
+ * Removes a task. Unless it is just deleted, the solution is kept in the archive, with the other source
+ * files of the task as `<task>_<file>` and its description with its tests as `<task>.json`. With tests,
+ * the task also becomes a test: a Rust one through the library_test template of the project, a C++ or
+ * Python one by being kept as it is in the directory of the tests.
+ */
+export function archive(workspace: Workspace, name: string, mode: ArchiveMode): void {
+    const rust = workspace.language.id === 'rust';
+    const directory = workspace.taskDirectory(name);
+    if (mode !== 'delete') {
+        const main = lines(workspace.mainFile(name));
+        const task = load(workspace, name);
+        const folder = archiveFolder(workspace, task);
+        // the test is made first: a task that cannot become one is left as it is
+        let kept: string | null = null;
+        let test: string | null = null;
+        if (mode === 'solutionAndTests') {
+            const tests = workspace.libraryTests;
+            if (rust) {
+                const template = libraryTestTemplate(workspace);
+                if (template === null || tests === null) {
+                    throw new Error('The project does not say how a task becomes a test: it needs the library_test.rs ' +
+                        'template, and enableUnitTests with a testDirectory in chelper.properties');
+                }
+                try {
+                    // the source of the task goes in last: whatever it contains is not a placeholder
+                    test = template.split('$TASK').join(name).split('$TIME_LIMIT').join(String(timeLimit(task)))
+                        .split('$MAIN').join(standaloneSource(workspace, name));
+                } catch (error) {
+                    throw new Error(`it cannot be archived with tests: ${(error as Error).message}. Archive it without them`);
+                }
+            } else {
+                if (tests === null) {
+                    throw new Error('The project does not say where tasks are kept as tests: enableUnitTests and ' +
+                        'testDirectory of chelper.properties');
+                }
+                kept = path.join(tests, name);
+                if (fs.existsSync(kept)) {
+                    throw new Error(`it cannot be archived with tests: there is a test called ${name} already. ` +
+                        'Archive it without them');
+                }
+            }
+        }
+        const description = archivedDescription(workspace, name, task);
+        fs.mkdirSync(folder, { recursive: true });
+        const extension = workspace.sourceExtension;
+        writeLines(path.join(folder, name + extension), main);
+        fs.writeFileSync(path.join(folder, name + '.json'), JSON.stringify(description, null, 2) + '\n');
+        for (const file of fs.readdirSync(workspace.sourceDirectory(name))) {
+            const full = path.join(workspace.sourceDirectory(name), file);
+            if (isFile(full) && file.endsWith(extension) && file !== 'main' + extension && file !== 'tester.rs') {
+                writeLines(path.join(folder, `${name}_${file}`), lines(full));
+            }
+        }
+        if (test !== null) {
+            const tests = workspace.libraryTests!;
+            fs.mkdirSync(tests, { recursive: true });
+            fs.writeFileSync(path.join(tests, name + '.rs'), test);
+            fs.renameSync(path.join(directory, 'tests'), path.join(tests, name));
+        }
+        if (kept !== null) {
+            // the task as it is: its sources, its description and its tests, less what a run left
+            fs.mkdirSync(path.join(kept, 'tests'), { recursive: true });
+            for (const file of fs.readdirSync(directory)) {
+                if (isFile(path.join(directory, file))) {
+                    fs.copyFileSync(path.join(directory, file), path.join(kept, file));
+                }
+            }
+            if (isDirectory(path.join(directory, 'tests'))) {
+                for (const file of fs.readdirSync(path.join(directory, 'tests'))) {
+                    if (isFile(path.join(directory, 'tests', file)) && !file.endsWith('.out')) {
+                        fs.copyFileSync(path.join(directory, 'tests', file), path.join(kept, 'tests', file));
+                    }
+                }
+            }
+        }
+    }
+    fs.rmSync(directory, { recursive: true, force: true });
+    if (rust) {
+        const manifest = path.join(workspace.root, 'Cargo.toml');
+        writeLines(manifest, lines(manifest).filter(line => line.trim() !== `"${workspace.member(name)}",`));
+    }
+}
+
+/**
+ * The other source files a task may have been archived with: for Rust the modules its source keeps in
+ * files of their own, for the rest the parts the project has templates for.
+ */
+function modules(workspace: Workspace, source: string): string[] {
+    if (workspace.language.id !== 'rust') {
+        return parts(workspace);
+    }
+    return [...source.matchAll(new RegExp(MODULE, 'gm'))].map(found => found[3]);
+}
+
+export interface Restored {
+    task: string;
+    /** Whether its description and tests were in the archive. */
+    described: boolean;
+}
+
+/**
+ * Brings an archived task back: it is made again from the archived solution, `<task>.<ext>`, with the
+ * files archived next to it as `<task>_<file>`, and with the description and the tests of `<task>.json`.
+ * An archive without that file gives a task with no tests, of the contest and the date the folder is
+ * named after. The archive is left as it is.
+ */
+export function restore(workspace: Workspace, file: string): Restored {
+    const fileName = path.basename(file);
+    const extension = workspace.sourceExtension;
+    const rust = workspace.language.id === 'rust';
+    if (!fileName.endsWith(extension) || !isFile(file)) {
+        throw new Error('it is not an archived solution');
+    }
+    const name = fileName.slice(0, -extension.length);
+    if (!/^[a-z][a-z0-9_]*$/.test(name)) {
+        throw new Error('its name cannot be the name of a task');
+    }
+    const folder = path.dirname(path.resolve(file));
+    const main = lines(file);
+    // a module of a task is not a task
+    for (const other of fs.readdirSync(folder)) {
+        if (!other.endsWith(extension) || !isFile(path.join(folder, other))) {
+            continue;
+        }
+        const owner = other.slice(0, -extension.length);
+        if (owner !== name && name.startsWith(owner + '_') &&
+            modules(workspace, fs.readFileSync(path.join(folder, other), 'utf8')).includes(name.slice(owner.length + 1))) {
+            throw new Error(`it is the ${name.slice(owner.length + 1)} of the task ${owner}: restore ${owner}${extension}`);
+        }
+    }
+    const manifestFile = path.join(workspace.root, 'Cargo.toml');
+    const manifest = rust ? lines(manifestFile) : [];
+    const directory = workspace.taskDirectory(name);
+    if (fs.existsSync(directory) || manifest.some(line => line.includes(`"${workspace.member(name)}"`))) {
+        throw new Error(`there is a task ${name} already`);
+    }
+    if (workspace.language.id === 'cpp' && isTakenTarget(name)) {
+        throw new Error(`a task cannot be called ${name} in this project: rename the file`);
+    }
+    const templates = workspace.templates;
+    const required = (template: string): string => {
+        const found = readOrNull(path.join(templates, template));
+        if (found === null) {
+            throw new Error(`${workspace.settings.templatesDirectory}/${template} not found`);
+        }
+        return found;
+    };
+    let cargo = '';
+    let build = '';
+    if (rust) {
+        const members = manifest.indexOf('members = [');
+        if (members === -1) {
+            throw new Error("No 'members = [' line in Cargo.toml");
+        }
+        manifest.splice(members + 1, 0, `    "${workspace.member(name)}",`);
+        cargo = required('Cargo.toml').split('$TASK').join(name);
+        build = required('build.rs');
+    }
+    let stored: Description | null = null;
+    const json = readOrNull(path.join(folder, name + '.json'));
+    if (json !== null) {
+        try {
+            stored = JSON.parse(json);
+        } catch {
+            stored = null;
+        }
+        if (typeof stored !== 'object' || stored === null || Array.isArray(stored)) {
+            throw new Error(`its description, ${name}.json, cannot be read`);
+        }
+    }
+    let description: Description;
+    if (stored !== null) {
+        description = stored;
+    } else {
+        const made: Description = { name };
+        const named = /^(\d{4})\.(\d{2})\.(\d{2}) - (.*)$/.exec(path.basename(folder));
+        if (named !== null) {
+            made.group = named[4];
+            made.date = `${named[1]}-${named[2]}-${named[3]}`;
+        }
+        description = normalize(made);
+    }
+    try {
+        fs.mkdirSync(workspace.sourceDirectory(name), { recursive: true });
+        fs.mkdirSync(path.join(directory, 'tests'), { recursive: true });
+        // the tests become files again; task.json keeps them the way a new task has them
+        const tests: Description[] = [];
+        const names = new Set<string>();
+        for (const test of Array.isArray(description.tests) ? description.tests : []) {
+            if (typeof test !== 'object' || test === null || Array.isArray(test)) {
+                continue;
+            }
+            let testName = text(test, 'name');
+            if (!/^[A-Za-z0-9_]+$/.test(testName) || names.has(testName)) {
+                testName = freeName(names, '');
+            }
+            names.add(testName);
+            fs.writeFileSync(path.join(directory, 'tests', testName + workspace.settings.inputExtension), text(test, 'input'));
+            if (typeof (test as Description).output === 'string') {
+                fs.writeFileSync(path.join(directory, 'tests', testName + workspace.settings.answerExtension),
+                    (test as Description).output as string);
+            }
+            tests.push({ input: text(test, 'input'), output: text(test, 'output') });
+        }
+        description.tests = tests;
+        if (rust) {
+            fs.writeFileSync(path.join(directory, 'build.rs'), build);
+            fs.writeFileSync(path.join(directory, 'Cargo.toml'), cargo);
+        }
+        writeLines(workspace.mainFile(name), main);
+        for (const module of modules(workspace, main.join('\n'))) {
+            const archived = path.join(folder, `${name}_${module}${extension}`);
+            if (isFile(archived)) {
+                writeLines(path.join(workspace.sourceDirectory(name), module + extension), lines(archived));
+            }
+        }
+        const tester = rust ? readOrNull(path.join(templates, 'tester.rs')) : null;
+        if (tester !== null) {
+            let filled = tester.split('$TIME_LIMIT').join(String(timeLimit(description))).split('$TASK').join(name);
+            const piece = readOrNull(path.join(templates, text(description, 'interactive') === 'true' ? 'interactive.rs' : 'classic.rs'));
+            if (piece !== null) {
+                filled = filled.split('$INTERACTIVE').join(piece);
+            }
+            fs.writeFileSync(path.join(directory, 'src', 'tester.rs'), filled);
+        }
+        save(workspace, name, description);
+        if (rust) {
+            writeLines(manifestFile, manifest);
+        }
+    } catch (error) {
+        fs.rmSync(directory, { recursive: true, force: true });
+        throw error;
+    }
+    return { task: name, described: stored !== null };
+}

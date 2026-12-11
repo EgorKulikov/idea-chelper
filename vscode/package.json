@@ -1,0 +1,112 @@
+{
+  "name": "chelper",
+  "displayName": "CHelper",
+  "description": "Competitive programming in Rust, C++ and Python: tasks from the browser, tests in the Testing view, one file to submit",
+  "version": "0.1.0",
+  "publisher": "egork",
+  "license": "SEE LICENSE IN README.md",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/EgorKulikov/idea-chelper.git",
+    "directory": "vscode"
+  },
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": [
+    "Testing",
+    "Other"
+  ],
+  "keywords": [
+    "competitive programming",
+    "codeforces",
+    "atcoder",
+    "competitive companion"
+  ],
+  "main": "./dist/extension.js",
+  "activationEvents": [
+    "workspaceContains:chelper.properties",
+    "workspaceContains:templates/main.rs"
+  ],
+  "contributes": {
+    "commands": [
+      { "command": "chelper.setup", "title": "Set Up Project", "category": "CHelper" },
+      { "command": "chelper.newTask", "title": "New Task", "category": "CHelper", "icon": "$(add)" },
+      { "command": "chelper.run", "title": "Run Task", "category": "CHelper", "icon": "$(play)" },
+      { "command": "chelper.runInTerminal", "title": "Run Task in Terminal", "category": "CHelper" },
+      { "command": "chelper.stress", "title": "Stress Test", "category": "CHelper" },
+      { "command": "chelper.debug", "title": "Debug Task", "category": "CHelper", "icon": "$(debug-alt)" },
+      { "command": "chelper.copySubmission", "title": "Copy Submission", "category": "CHelper", "icon": "$(copy)" },
+      { "command": "chelper.submit", "title": "Submit Solution", "category": "CHelper", "icon": "$(cloud-upload)" },
+      { "command": "chelper.addPart", "title": "Add Part (Checker, Interactor, Stress, ...)", "category": "CHelper" },
+      { "command": "chelper.addTest", "title": "Add Test", "category": "CHelper" },
+      { "command": "chelper.toggleRelease", "title": "Switch Between Debug and Release Build", "category": "CHelper" },
+      { "command": "chelper.archive", "title": "Archive Tasks", "category": "CHelper" },
+      { "command": "chelper.restore", "title": "Restore Task", "category": "CHelper" },
+      { "command": "chelper.deleteTask", "title": "Delete Task", "category": "CHelper" },
+      { "command": "chelper.libraryTests", "title": "Run the Tasks Kept as Tests", "category": "CHelper" },
+      { "command": "chelper.toggleListener", "title": "Start or Stop Taking Tasks From the Browser", "category": "CHelper" }
+    ],
+    "menus": {
+      "editor/title": [
+        { "command": "chelper.run", "when": "chelper.inTask", "group": "navigation@1" },
+        { "command": "chelper.copySubmission", "when": "chelper.inTask", "group": "navigation@2" },
+        { "command": "chelper.submit", "when": "chelper.inTask", "group": "navigation@3" }
+      ],
+      "commandPalette": [
+        { "command": "chelper.newTask", "when": "chelper.project" },
+        { "command": "chelper.run", "when": "chelper.project" },
+        { "command": "chelper.runInTerminal", "when": "chelper.project" },
+        { "command": "chelper.stress", "when": "chelper.project" },
+        { "command": "chelper.debug", "when": "chelper.project" },
+        { "command": "chelper.copySubmission", "when": "chelper.project" },
+        { "command": "chelper.submit", "when": "chelper.project" },
+        { "command": "chelper.addPart", "when": "chelper.project" },
+        { "command": "chelper.addTest", "when": "chelper.project" },
+        { "command": "chelper.toggleRelease", "when": "chelper.project" },
+        { "command": "chelper.archive", "when": "chelper.project" },
+        { "command": "chelper.restore", "when": "chelper.project" },
+        { "command": "chelper.deleteTask", "when": "chelper.project" },
+        { "command": "chelper.libraryTests", "when": "chelper.project" }
+      ]
+    },
+    "keybindings": [
+      { "command": "chelper.run", "key": "ctrl+alt+r", "mac": "cmd+alt+r", "when": "chelper.project" },
+      { "command": "chelper.copySubmission", "key": "ctrl+alt+c", "mac": "cmd+alt+c", "when": "chelper.project" }
+    ],
+    "configuration": {
+      "title": "CHelper",
+      "properties": {
+        "chelper.listen": {
+          "type": "boolean",
+          "default": true,
+          "description": "Take tasks from the browser (Competitive Companion) when a CHelper project is open."
+        },
+        "chelper.port": {
+          "type": "number",
+          "default": 4243,
+          "description": "The port tasks from the browser come to. 4243 is where Competitive Companion sends them for CHelper."
+        }
+      }
+    },
+    "taskDefinitions": [
+      { "type": "chelper" }
+    ]
+  },
+  "scripts": {
+    "starter": "node scripts/starter.js",
+    "compile": "tsc -p . --noEmit && npm run starter && esbuild src/extension.ts --bundle --outfile=dist/extension.js --external:vscode --format=cjs --platform=node --target=node18",
+    "test": "tsc -p tsconfig.test.json && node --test out/test/core.test.js",
+    "integration": "npm run compile && tsc -p tsconfig.test.json && node out/test/integration/run.js",
+    "package": "npm run compile && vsce package --no-dependencies",
+    "vscode:prepublish": "npm run compile"
+  },
+  "devDependencies": {
+    "@types/node": "^20.0.0",
+    "@types/vscode": "~1.90.0",
+    "@vscode/test-electron": "^2.4.0",
+    "@vscode/vsce": "^3.0.0",
+    "esbuild": "^0.24.0",
+    "typescript": "^5.5.0"
+  }
+}

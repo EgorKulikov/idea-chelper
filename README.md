@@ -8,6 +8,9 @@ Java and Kotlin tasks need IntelliJ IDEA (the plugin does the inlining itself). 
 IntelliJ-based IDE, RustRover included: see [Rust](#rust). C++ and Python tasks do too, CLion and PyCharm
 included: see [C++](#c) and [Python](#python).
 
+For Visual Studio Code there is an extension of its own, in [`vscode`](vscode/README.md): it works on the
+same Rust, C++ and Python projects, with the same tools of the project.
+
 CHelper is distributed under LGPL.
 
 ## Building and installing
@@ -579,6 +582,19 @@ Windows. It runs the tool, and the tool runs the solutions with the same Python.
   `python3` is there, runs a task with `tools/chelper.py`: modules written out and put in as modules,
   what is left out, the submission that is refused when it lacks something, generated tests, stress testing.
 - `TaskLayoutTest` and `SubmissionsTest` cover the files of a task and the submissions window.
+
+## The Visual Studio Code extension
+
+`vscode/` is the extension. It has no code in common with the plugin, and the same starters: `npm run
+compile` copies `src/main/resources/starter` into it.
+
+```
+cd vscode
+npm install
+npm test               the logic, without an editor; runs a Python task for real if python3 is there
+npm run integration    downloads Visual Studio Code and drives the extension in it (needs a display)
+npm run package        chelper-<version>.vsix
+```
 
 ## Layout
 

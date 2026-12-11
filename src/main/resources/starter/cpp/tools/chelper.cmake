@@ -1,11 +1,11 @@
 # Builds a task and runs it on its tests, or writes its submission, or runs the tasks that are kept
 # as tests: what the IDE does, and what can be done by hand.
 #
-#     cmake -DTASK=<task> [-DACTION=run|submission] [-DCONFIG=Release|Debug] [-DCONFIGURE=<arguments>]
+#     cmake -DTASK=<task> [-DACTION=run|build|submission] [-DCONFIG=Release|Debug] [-DCONFIGURE=<arguments>]
 #           -P tools/chelper.cmake
 #     cmake -DACTION=tests [-DCONFIG=Release|Debug] [-DCONFIGURE=<arguments>] -P tools/chelper.cmake
 #
-# The project is built in build/<config>, configured the first time with the CONFIGURE arguments
+# "build" only builds the task, for a debugger to start. The project is built in build/<config>, configured the first time with the CONFIGURE arguments
 # (for instance -G "MinGW Makefiles", or -DCMAKE_CXX_COMPILER=clang++). What the tester is asked
 # for goes through the environment, see tools/tester.cpp.
 get_filename_component(CHELPER_ROOT "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)

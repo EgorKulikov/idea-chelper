@@ -1,0 +1,675 @@
+import * as cp from 'child_process';
+import * as fs from 'fs';
+import * as path from 'path';
+import * as vscode from 'vscode';
+import { LANGUAGES, Language, SETTINGS_FILE, Settings, Workspace, isFile, readOrNull } from './workspace';
+import { Properties } from './properties';
+import * as tasks from './tasks';
+import * as starter from './starter';
+import { SUBMITTER_SITES, builtDirectory, debugBuildCommand, debugConfiguration, runCommand, splitArguments,
+    submissionCommand, testerEnvironment, testsCommand } from './commands';
+import { Listener } from './listener';
+import { Testing, kill } from './testing';
+import { plain } from './teamcity';
+
+/**
+ * CHelper for Visual Studio Code: tasks from the browser or by hand, run on their tests in the Testing
+ * view, with the single file to submit written by the project. What a task is, how it is built and
+ * tested and how its submission is made belongs to the project, the same project the IntelliJ plugin
+ * works with; this creates the files and starts the commands.
+ */
+let testing: Testing | undefined;
+let listener: Listener | undefined;
+let output: vscode.OutputChannel;
+let taskStatus: vscode.StatusBarItem;
+let listenerStatus: vscode.StatusBarItem;
+let lastTask: string | undefined;
+let starterDirectory: string;
+
+/** The folder of the window that is a project, or the first one, for a project that is not set up yet. */
+function folder(): string | null {
+    const folders = vscode.workspace.workspaceFolders ?? [];
+    const found = folders.find(candidate => Workspace.detect(candidate.uri.fsPath) !== null) ?? folders[0];
+    return found?.uri.scheme === 'file' ? found.uri.fsPath : null;
+}
+
+function project(): Workspace | null {
+    const root = folder();
+    return root === null ? null : Workspace.detect(root);
+}
+
+function requireProject(): Workspace | null {
+    const workspace = project();
+    if (workspace === null) {
+        vscode.window.showWarningMessage('This folder is not a CHelper project yet.', 'Set Up Project').then(choice => {
+            if (choice !== undefined) {
+                vscode.commands.executeCommand('chelper.setup');
+            }
+        });
+    }
+    return workspace;
+}
+
+/** The task of the file being edited, else the one that was edited last. */
+function currentTask(workspace: Workspace): string | null {
+    const file = vscode.window.activeTextEditor?.document.uri;
+    const task = file?.scheme === 'file' ? workspace.taskOf(file.fsPath) : null;
+    if (task !== null) {
+        return task;
+    }
+    return lastTask !== undefined && workspace.hasTask(lastTask) ? lastTask : null;
+}
+
+async function requireTask(workspace: Workspace): Promise<string | null> {
+    const task = currentTask(workspace);
+    if (task !== null) {
+        return task;
+    }
+    const names = workspace.taskNames();
+    if (names.length === 0) {
+        vscode.window.showWarningMessage('The project has no tasks yet: CHelper: New Task makes one.');
+        return null;
+    }
+    return await vscode.window.showQuickPick(names, { placeHolder: 'The task' }) ?? null;
+}
+
+function report(error: unknown, what: string): void {
+    vscode.window.showErrorMessage(`${what}: ${error instanceof Error ? error.message : String(error)}`);
+}
+
+async function open(file: string, line = 1, column = 1, beside = false): Promise<void> {
+    const position = new vscode.Position(Math.max(line - 1, 0), Math.max(column - 1, 0));
+    await vscode.window.showTextDocument(vscode.Uri.file(file), {
+        selection: new vscode.Range(position, position),
+        viewColumn: beside ? vscode.ViewColumn.Beside : undefined,
+        preview: false,
+    });
+}
+
+// ---- the project ----
+
+async function setup(): Promise<void> {
+    const root = folder();
+    if (root === null) {
+        vscode.window.showWarningMessage('Open the folder of the project first.');
+        return;
+    }
+    const existing = readOrNull(path.join(root, SETTINGS_FILE));
+    const properties = new Properties(existing ?? '');
+    let language: Language | undefined = project()?.language;
+    if (language === undefined) {
+        const named = properties.get('language').trim().toLowerCase();
+        if (existing !== null && named !== '' && !LANGUAGES.some(known => known.id === named)) {
+            vscode.window.showWarningMessage(`This is a ${named} project of CHelper, which needs IntelliJ IDEA: ` +
+                'here it is Rust, C++ and Python.');
+            return;
+        }
+        const picked = await vscode.window.showQuickPick(LANGUAGES.map(known => ({
+            label: known.title,
+            description: isFile(path.join(root, known.manifest)) ? `the folder has ${known.manifest}` : undefined,
+            language: known,
+        })), { placeHolder: 'The language of the tasks of this project' });
+        if (picked === undefined) {
+            return;
+        }
+        language = picked.language;
+    }
+    const settings = new Settings(language, properties);
+    try {
+        settings.save(root);
+        const created = starter.isNeeded(root, settings) ? starter.create(starterDirectory, root, settings) : [];
+        const problem = starter.layoutProblem(settings);
+        if (created.length > 0) {
+            const message = `Created ${created.join(', ')}. The project is ready for tasks` +
+                (problem === null ? '.' : `, except that ${problem}: change the templates to fit.`);
+            if (problem === null) {
+                vscode.window.showInformationMessage(message);
+            } else {
+                vscode.window.showWarningMessage(message);
+            }
+        }
+    } catch (error) {
+        report(error, 'Could not set the project up');
+    }
+    await projectChanged();
+    if (project() !== null) {
+        await open(path.join(root, SETTINGS_FILE));
+    }
+}
+
+/** Brings what depends on the folder being a project up to date: the listener, the tree, the status. */
+async function projectChanged(): Promise<void> {
+    const workspace = project();
+    await vscode.commands.executeCommand('setContext', 'chelper.project', workspace !== null);
+    testing?.refresh();
+    if (workspace !== null && vscode.workspace.getConfiguration('chelper').get<boolean>('listen', true)) {
+        await startListener(false);
+    }
+    updateStatus();
+}
+
+function updateStatus(): void {
+    const workspace = project();
+    if (workspace === null) {
+        taskStatus.hide();
+        listenerStatus.hide();
+        vscode.commands.executeCommand('setContext', 'chelper.inTask', false);
+        return;
+    }
+    const file = vscode.window.activeTextEditor?.document.uri;
+    const inTask = file?.scheme === 'file' ? workspace.taskOf(file.fsPath) : null;
+    if (inTask !== null) {
+        lastTask = inTask;
+    }
+    vscode.commands.executeCommand('setContext', 'chelper.inTask', inTask !== null);
+    const task = currentTask(workspace);
+    if (task === null) {
+        taskStatus.hide();
+    } else {
+        const release = workspace.language.id !== 'python' && tasks.load(workspace, task)?.release === true;
+        taskStatus.text = `$(play) ${task}` + (workspace.language.id === 'python' ? '' : release ? ' (release)' : ' (debug)');
+        taskStatus.tooltip = 'CHelper: run the task on its tests';
+        taskStatus.show();
+    }
+    listenerStatus.text = listener?.isListening ? '$(radio-tower) CHelper' : '$(circle-slash) CHelper';
+    listenerStatus.tooltip = listener?.isListening ? 'CHelper takes tasks from the browser: click to stop'
+        : 'CHelper does not take tasks from the browser: click to start';
+    listenerStatus.show();
+}
+
+// ---- tasks ----
+
+async function createAndOpen(workspace: Workspace, description: tasks.Description): Promise<void> {
+    let created: tasks.Created;
+    try {
+        created = tasks.create(workspace, description);
+    } catch (error) {
+        report(error, 'Could not create the task');
+        return;
+    }
+    testing?.refresh();
+    await open(workspace.mainFile(created.task), created.line, created.column);
+    if (!created.existed) {
+        vscode.window.setStatusBarMessage(`CHelper: task ${created.task} created`, 5000);
+    }
+}
+
+async function newTask(): Promise<void> {
+    const workspace = requireProject();
+    if (workspace === null) {
+        return;
+    }
+    const name = await vscode.window.showInputBox({ prompt: 'The name of the task', validateInput: value => value.trim() === '' ? 'Enter the name of the task' : undefined });
+    if (name === undefined) {
+        return;
+    }
+    const type = await vscode.window.showQuickPick([
+        { label: 'Single test', id: 'single' },
+        { label: 'Number of tests given', id: 'multiNumber' },
+        { label: 'Read until EOF', id: 'multiEof' },
+    ], { placeHolder: 'How the tests are read' });
+    if (type === undefined) {
+        return;
+    }
+    const kind = await vscode.window.showQuickPick(['Classic', 'Interactive'], { placeHolder: 'The kind of the task' });
+    if (kind === undefined) {
+        return;
+    }
+    await createAndOpen(workspace, tasks.manualTask(name.trim(), type.id, kind === 'Interactive', 1));
+}
+
+async function addPart(): Promise<void> {
+    const workspace = requireProject();
+    const task = workspace && await requireTask(workspace);
+    if (!workspace || !task) {
+        return;
+    }
+    const available = tasks.parts(workspace);
+    if (available.length === 0) {
+        vscode.window.showWarningMessage(`The project has no templates of parts: ${workspace.settings.templatesDirectory}/parts`);
+        return;
+    }
+    const picked = await vscode.window.showQuickPick(available.map(part => ({
+        label: tasks.title(part),
+        description: path.basename(tasks.partFile(workspace, task, part)) + (isFile(tasks.partFile(workspace, task, part)) ? ' (there already)' : ''),
+        part,
+    })), { placeHolder: `A part of ${task}` });
+    if (picked === undefined) {
+        return;
+    }
+    try {
+        await open(tasks.createPart(workspace, task, picked.part));
+    } catch (error) {
+        report(error, 'Could not create the part');
+    }
+}
+
+async function addTest(): Promise<void> {
+    const workspace = requireProject();
+    const task = workspace && await requireTask(workspace);
+    if (!workspace || !task) {
+        return;
+    }
+    try {
+        const test = tasks.addTest(workspace, task);
+        testing?.refresh();
+        await open(test.input);
+        await open(test.answer, 1, 1, true);
+    } catch (error) {
+        report(error, 'Could not create the test');
+    }
+}
+
+async function toggleRelease(): Promise<void> {
+    const workspace = requireProject();
+    const task = workspace && await requireTask(workspace);
+    if (!workspace || !task) {
+        return;
+    }
+    if (workspace.language.id === 'python') {
+        vscode.window.showInformationMessage('A Python task has one way of being run.');
+        return;
+    }
+    const description = tasks.load(workspace, task) ?? {};
+    description.release = description.release !== true;
+    tasks.save(workspace, task, description);
+    updateStatus();
+}
+
+// ---- running ----
+
+/** Runs the current task on its tests, or stress tests it. Resolves to whether everything passed. */
+async function run(stress: boolean): Promise<boolean> {
+    const workspace = requireProject();
+    const task = workspace && await requireTask(workspace);
+    if (!workspace || !task) {
+        return false;
+    }
+    await vscode.workspace.saveAll(false);
+    if (stress) {
+        if (!tasks.parts(workspace).includes(tasks.STRESS)) {
+            vscode.window.showWarningMessage('The project has no template for the stress set of a task: ' +
+                `${workspace.settings.templatesDirectory}/parts/${tasks.STRESS}${workspace.sourceExtension}`);
+            return false;
+        }
+        const file = tasks.createPart(workspace, task, tasks.STRESS);
+        if (tasks.isUntouched(workspace, task, tasks.STRESS)) {
+            await open(file);
+            vscode.window.showInformationMessage('Write the stress set of the task, then start the stress test again.');
+            return false;
+        }
+    }
+    lastTask = task;
+    vscode.commands.executeCommand('workbench.panel.testResults.view.focus');
+    return await testing?.start(task, stress) ?? false;
+}
+
+/** Runs a command of the project in a terminal, where it can be typed to. */
+function inTerminal(workspace: Workspace, name: string, command: string[], environment: Record<string, string>): Thenable<vscode.TaskExecution> {
+    const task = new vscode.Task({ type: 'chelper' }, vscode.TaskScope.Workspace, name, 'CHelper',
+        new vscode.ProcessExecution(command[0], command.slice(1), { cwd: workspace.root, env: environment }), []);
+    task.presentationOptions = { reveal: vscode.TaskRevealKind.Always, focus: true, panel: vscode.TaskPanelKind.Dedicated, clear: true };
+    return vscode.tasks.executeTask(task);
+}
+
+async function runInTerminal(): Promise<void> {
+    const workspace = requireProject();
+    const task = workspace && await requireTask(workspace);
+    if (!workspace || !task) {
+        return;
+    }
+    await vscode.workspace.saveAll(false);
+    await inTerminal(workspace, task, runCommand(workspace, task, tasks.load(workspace, task)),
+        testerEnvironment(workspace, task, { report: false }));
+}
+
+async function libraryTests(): Promise<void> {
+    const workspace = requireProject();
+    if (workspace === null) {
+        return;
+    }
+    await vscode.workspace.saveAll(false);
+    await inTerminal(workspace, 'tests', testsCommand(workspace), {});
+}
+
+/** Runs a command of the project to its end, with a notification that can stop it. */
+function execute(workspace: Workspace, title: string, command: string[]): Thenable<{ code: number | null; text: string }> {
+    return vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title, cancellable: true }, (_, token) =>
+        new Promise(resolve => {
+            let text = '';
+            let process: cp.ChildProcess;
+            try {
+                process = cp.spawn(command[0], command.slice(1), {
+                    cwd: workspace.root, detached: globalThis.process.platform !== 'win32', windowsHide: true,
+                });
+            } catch (error) {
+                resolve({ code: null, text: String(error) });
+                return;
+            }
+            process.stdin?.end();
+            const stop = token.onCancellationRequested(() => kill(process));
+            for (const stream of [process.stdout, process.stderr]) {
+                stream?.setEncoding('utf8');
+                stream?.on('data', (chunk: string) => text += chunk);
+            }
+            process.on('error', error => {
+                stop.dispose();
+                resolve({ code: null, text: `Could not run ${command[0]}: ${error.message}` });
+            });
+            process.on('close', code => {
+                stop.dispose();
+                resolve({ code: token.isCancellationRequested ? null : code, text });
+            });
+        }));
+}
+
+/** Has the project write the submission of a task, and returns it; null if that did not work. */
+async function submission(workspace: Workspace, task: string): Promise<string | null> {
+    await vscode.workspace.saveAll(false);
+    const command = submissionCommand(workspace, task, tasks.load(workspace, task));
+    const result = await execute(workspace, `Writing the submission of ${task}`, command);
+    output.appendLine(`> ${command.join(' ')}`);
+    output.appendLine(plain(result.text));
+    if (result.code !== 0) {
+        if (result.code !== null || result.text !== '') {
+            const tail = plain(result.text).trim().split(/\r?\n/).filter(line => line.trim() !== '').slice(-3).join(' | ');
+            vscode.window.showErrorMessage(`The submission of ${task} was not made: ${tail}`, 'Show Output').then(choice => {
+                if (choice !== undefined) {
+                    output.show();
+                }
+            });
+        }
+        return null;
+    }
+    const source = readOrNull(workspace.submissionFile);
+    if (source === null) {
+        vscode.window.showErrorMessage(`${workspace.settings.outputFile} was not written: the build of the task is the one to write it`);
+    }
+    return source;
+}
+
+async function copySubmission(): Promise<void> {
+    const workspace = requireProject();
+    const task = workspace && await requireTask(workspace);
+    if (!workspace || !task) {
+        return;
+    }
+    const source = await submission(workspace, task);
+    if (source !== null) {
+        await vscode.env.clipboard.writeText(source);
+        vscode.window.showInformationMessage(`The submission of ${task} is in the clipboard`);
+    }
+}
+
+/**
+ * Puts the submission into a file of its own under what the build of the project makes, and returns its
+ * path relative to the project. Files of earlier days are removed.
+ */
+export function submissionCopy(workspace: Workspace, source: string, now = Date.now()): string {
+    const main = 'main' + workspace.sourceExtension;
+    const holder = path.join(builtDirectory(workspace), 'chelper');
+    fs.mkdirSync(holder, { recursive: true });
+    for (const name of fs.readdirSync(holder)) {
+        if (/^\d+$/.test(name) && now - Number(name) > 24 * 60 * 60 * 1000) {
+            fs.rmSync(path.join(holder, name), { recursive: true, force: true });
+        }
+    }
+    let time = now;
+    while (fs.existsSync(path.join(holder, String(time)))) {
+        time++;
+    }
+    fs.mkdirSync(path.join(holder, String(time)));
+    fs.writeFileSync(path.join(holder, String(time), main), source);
+    return path.relative(workspace.root, path.join(holder, String(time), main)).split(path.sep).join('/');
+}
+
+async function submit(): Promise<void> {
+    const workspace = requireProject();
+    const task = workspace && await requireTask(workspace);
+    if (!workspace || !task) {
+        return;
+    }
+    const description = tasks.load(workspace, task);
+    let url = typeof description?.url === 'string' ? description.url : '';
+    if (!tasks.isWebAddress(url)) {
+        url = (await vscode.window.showInputBox({ prompt: 'The task has no URL yet. Its problem page:' }))?.trim() ?? '';
+        if (url === '') {
+            return;
+        }
+        if (!tasks.isWebAddress(url)) {
+            vscode.window.showErrorMessage(`Not a web address: ${url}`);
+            return;
+        }
+        if (description !== null) {
+            description.url = url;
+            tasks.save(workspace, task, description);
+        }
+    }
+    const source = await submission(workspace, task);
+    if (source === null) {
+        return;
+    }
+    if (!SUBMITTER_SITES.has(tasks.site(url))) {
+        await vscode.env.clipboard.writeText(source);
+        vscode.window.showWarningMessage(`The submitter tool does not support this site; the submission of ${task} is in the clipboard`);
+        return;
+    }
+    try {
+        const file = submissionCopy(workspace, source);
+        const command = [...splitArguments(workspace.settings.submitterCommand), url, workspace.settings.submitLanguage, file];
+        await inTerminal(workspace, `submit ${task}`, command, {});
+    } catch (error) {
+        report(error, 'Could not submit');
+    }
+}
+
+async function debug(task?: string, test?: string | null): Promise<void> {
+    const workspace = requireProject();
+    task = task ?? (workspace && await requireTask(workspace)) ?? undefined;
+    if (!workspace || !task) {
+        return;
+    }
+    await vscode.workspace.saveAll(false);
+    if (test === undefined || test === null) {
+        const skipped = tasks.disabledTests(workspace, task);
+        test = tasks.testNames(workspace, task).find(name => !skipped.includes(name)) ?? null;
+    }
+    const lldb = vscode.extensions.getExtension('vadimcn.vscode-lldb') !== undefined;
+    const needed = workspace.language.id === 'python' ? ['ms-python.debugpy']
+        : workspace.language.id === 'rust' ? ['vadimcn.vscode-lldb'] : ['vadimcn.vscode-lldb', 'ms-vscode.cpptools'];
+    if (!needed.some(id => vscode.extensions.getExtension(id) !== undefined)) {
+        vscode.window.showWarningMessage(`Debugging a ${workspace.language.title} task needs a debugger extension: ${needed.join(' or ')}`);
+        return;
+    }
+    const build = debugBuildCommand(workspace, task);
+    if (build !== null) {
+        const built = await execute(workspace, `Building ${task}`, build);
+        if (built.code !== 0) {
+            output.appendLine(plain(built.text));
+            output.show();
+            vscode.window.showErrorMessage(`${task} could not be built`);
+            return;
+        }
+    }
+    const root = vscode.workspace.workspaceFolders?.find(candidate => candidate.uri.fsPath === workspace.root);
+    await vscode.debug.startDebugging(root, debugConfiguration(workspace, task, test, lldb) as unknown as vscode.DebugConfiguration);
+}
+
+// ---- the archive ----
+
+async function closeEditors(workspace: Workspace, names: string[]): Promise<void> {
+    const gone = vscode.window.tabGroups.all.flatMap(group => group.tabs).filter(tab => {
+        const uri = (tab.input as { uri?: vscode.Uri } | undefined)?.uri;
+        return uri?.scheme === 'file' && names.includes(workspace.taskOf(uri.fsPath) ?? '');
+    });
+    await vscode.window.tabGroups.close(gone, true);
+}
+
+async function remove(workspace: Workspace, names: string[], mode: tasks.ArchiveMode): Promise<void> {
+    await vscode.workspace.saveAll(false);
+    await closeEditors(workspace, names);
+    const done: string[] = [];
+    for (const name of names) {
+        try {
+            tasks.archive(workspace, name, mode);
+            done.push(name);
+        } catch (error) {
+            report(error, `Could not archive ${name}`);
+        }
+    }
+    testing?.refresh();
+    updateStatus();
+    if (done.length > 0) {
+        vscode.window.showInformationMessage(done.length === 1 ? `Task ${done[0]} is done with` : `${done.length} tasks are done with`);
+    }
+}
+
+async function archive(): Promise<void> {
+    const workspace = requireProject();
+    if (workspace === null) {
+        return;
+    }
+    const contests = tasks.contests(workspace);
+    if (contests.size === 0) {
+        vscode.window.showInformationMessage('There are no tasks to archive');
+        return;
+    }
+    const current = currentTask(workspace);
+    const items: (vscode.QuickPickItem & { task?: string })[] = [];
+    for (const [contest, names] of contests) {
+        items.push({ label: contest, kind: vscode.QuickPickItemKind.Separator });
+        const mine = current !== null && names.includes(current);
+        items.push(...names.map(name => ({ label: name, task: name, picked: mine })));
+    }
+    const picked = await vscode.window.showQuickPick(items, { canPickMany: true, placeHolder: 'The tasks to archive' });
+    const names = (picked ?? []).map(item => item.task).filter((name): name is string => name !== undefined);
+    if (names.length === 0) {
+        return;
+    }
+    const modes: { label: string; mode: tasks.ArchiveMode }[] = [{ label: 'Archive', mode: 'solution' }];
+    if (tasks.canArchiveWithTests(workspace)) {
+        modes.push({ label: 'Archive with tests', mode: 'solutionAndTests' });
+    }
+    modes.push({ label: 'Delete', mode: 'delete' });
+    const mode = await vscode.window.showQuickPick(modes, { placeHolder: names.length === 1 ? `What to do with ${names[0]}` : `What to do with ${names.length} tasks` });
+    if (mode !== undefined) {
+        await remove(workspace, names, mode.mode);
+    }
+}
+
+async function deleteTask(): Promise<void> {
+    const workspace = requireProject();
+    const task = workspace && await requireTask(workspace);
+    if (!workspace || !task) {
+        return;
+    }
+    const choice = await vscode.window.showWarningMessage(`Delete task ${task} with its tests?`, { modal: true }, 'Delete');
+    if (choice === 'Delete') {
+        await remove(workspace, [task], 'delete');
+    }
+}
+
+async function restore(): Promise<void> {
+    const workspace = requireProject();
+    if (workspace === null) {
+        return;
+    }
+    const files = await vscode.window.showOpenDialog({
+        defaultUri: vscode.Uri.file(fs.existsSync(workspace.archive) ? workspace.archive : workspace.root),
+        canSelectMany: true, openLabel: 'Restore', title: 'The archived solutions to make tasks again',
+        filters: { [workspace.language.title]: [workspace.language.extension] },
+    });
+    const bare: string[] = [];
+    for (const file of files ?? []) {
+        try {
+            const restored = tasks.restore(workspace, file.fsPath);
+            if (!restored.described) {
+                bare.push(restored.task);
+            }
+            testing?.refresh();
+            await open(workspace.mainFile(restored.task));
+        } catch (error) {
+            report(error, `Could not restore ${path.basename(file.fsPath)}`);
+        }
+    }
+    if (bare.length > 0) {
+        vscode.window.showWarningMessage(`Restored without tests and settings, which were not archived: ${bare.join(', ')}`);
+    }
+}
+
+// ---- the browser ----
+
+async function startListener(loud: boolean): Promise<void> {
+    const port = vscode.workspace.getConfiguration('chelper').get<number>('port', 4243);
+    const on = await listener!.start(port);
+    if (!on && loud) {
+        vscode.window.showWarningMessage(`Port ${port} is taken, probably by another window or by an IDE with CHelper. ` +
+            'Tasks from the browser go there.');
+    }
+    updateStatus();
+}
+
+async function toggleListener(): Promise<void> {
+    if (listener!.isListening) {
+        listener!.stop();
+        updateStatus();
+    } else if (requireProject() !== null) {
+        await startListener(true);
+    }
+}
+
+export async function activate(context: vscode.ExtensionContext): Promise<void> {
+    starterDirectory = path.join(context.extensionPath, 'starter');
+    output = vscode.window.createOutputChannel('CHelper');
+    taskStatus = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 10);
+    taskStatus.command = 'chelper.run';
+    listenerStatus = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 9);
+    listenerStatus.command = 'chelper.toggleListener';
+    listener = new Listener(task => {
+        const workspace = project();
+        if (workspace !== null) {
+            createAndOpen(workspace, task);
+        }
+    });
+    testing = new Testing(project, (task, test) => debug(task, test));
+    const commands: Record<string, () => unknown> = {
+        'chelper.setup': setup,
+        'chelper.newTask': newTask,
+        'chelper.run': () => run(false),
+        'chelper.stress': () => run(true),
+        'chelper.runInTerminal': runInTerminal,
+        'chelper.debug': () => debug(),
+        'chelper.copySubmission': copySubmission,
+        'chelper.submit': submit,
+        'chelper.addPart': addPart,
+        'chelper.addTest': addTest,
+        'chelper.toggleRelease': toggleRelease,
+        'chelper.archive': archive,
+        'chelper.restore': restore,
+        'chelper.deleteTask': deleteTask,
+        'chelper.libraryTests': libraryTests,
+        'chelper.toggleListener': toggleListener,
+    };
+    for (const [id, handler] of Object.entries(commands)) {
+        context.subscriptions.push(vscode.commands.registerCommand(id, handler));
+    }
+    const settings = vscode.workspace.createFileSystemWatcher(`**/${SETTINGS_FILE}`);
+    settings.onDidChange(projectChanged);
+    settings.onDidCreate(projectChanged);
+    settings.onDidDelete(projectChanged);
+    context.subscriptions.push(output, taskStatus, listenerStatus, testing, settings,
+        { dispose: () => listener?.stop() },
+        vscode.window.onDidChangeActiveTextEditor(updateStatus),
+        vscode.workspace.onDidChangeWorkspaceFolders(projectChanged),
+        vscode.workspace.onDidSaveTextDocument(document => {
+            if (path.basename(document.uri.fsPath) === 'task.json') {
+                testing?.refresh();
+                updateStatus();
+            }
+        }));
+    await projectChanged();
+}
+
+export function deactivate(): void {
+    listener?.stop();
+}

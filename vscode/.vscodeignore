@@ -1,0 +1,6 @@
+**
+!dist/extension.js
+!starter/**
+!package.json
+!README.md
+!CHANGELOG.md

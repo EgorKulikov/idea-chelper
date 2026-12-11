@@ -1,0 +1,193 @@
+import * as path from 'path';
+import { Workspace } from './workspace';
+import { Description, disabledTests } from './tasks';
+
+/**
+ * The commands a project is run by. Building and testing are the business of the project: a cargo
+ * workspace, the cmake script of a C++ project, the tool of a Python one. This says how each is started.
+ */
+
+/** Splits arguments the way a shell does: quotes keep one with spaces together. */
+export function splitArguments(value: string): string[] {
+    const result: string[] = [];
+    let current = '';
+    let quote = '';
+    let started = false;
+    for (const c of value) {
+        if (quote !== '') {
+            if (c === quote) {
+                quote = '';
+            } else {
+                current += c;
+            }
+        } else if (c === '"' || c === "'") {
+            quote = c;
+            started = true;
+        } else if (/\s/.test(c)) {
+            if (started || current !== '') {
+                result.push(current);
+            }
+            current = '';
+            started = false;
+        } else {
+            current += c;
+        }
+    }
+    if (started || current !== '') {
+        result.push(current);
+    }
+    return result;
+}
+
+/** The command that runs Python for a Python project: what the settings say, or the name it has here. */
+export function pythonCommand(workspace: Workspace, platform: string = process.platform): string[] {
+    const given = splitArguments(workspace.settings.arguments);
+    return given.length > 0 ? given : [platform === 'win32' ? 'python' : 'python3'];
+}
+
+function isRelease(description: Description | null): boolean {
+    return description?.release === true || description?.release === 'true';
+}
+
+function cmake(workspace: Workspace, task: string, action: string, release: boolean): string[] {
+    const command = ['cmake', `-DTASK=${task}`, `-DACTION=${action}`, `-DCONFIG=${release ? 'Release' : 'Debug'}`];
+    if (workspace.settings.arguments.trim() !== '') {
+        command.push('-DCONFIGURE=' + workspace.settings.arguments);
+    }
+    return [...command, '-P', 'tools/chelper.cmake'];
+}
+
+/**
+ * What runs a task on its tests, in the directory of the project. Which build it is the task says, with
+ * "release" in its task.json; debugging takes the debug build whatever it says.
+ */
+export function runCommand(workspace: Workspace, task: string, description: Description | null,
+                           mayBeRelease = true, platform: string = process.platform): string[] {
+    const release = mayBeRelease && isRelease(description);
+    switch (workspace.language.id) {
+        case 'cpp':
+            return cmake(workspace, task, 'run', release);
+        case 'python':
+            return [...pythonCommand(workspace, platform), 'tools/chelper.py', 'run', task];
+        default: {
+            const own = typeof description?.cargoArguments === 'string' ? description.cargoArguments : '';
+            const extra = splitArguments(workspace.settings.arguments + ' ' + own).filter(argument => argument !== '--release' && argument !== '-r');
+            const profile = extra.some(argument => argument === '--profile' || argument.startsWith('--profile='));
+            return ['cargo', 'run', ...(release && !profile ? ['--release'] : []), ...extra, '--package', task, '--bin', task];
+        }
+    }
+}
+
+/** What writes the submission of a task to the submission file of the project, and checks it where it can. */
+export function submissionCommand(workspace: Workspace, task: string, description: Description | null,
+                                  platform: string = process.platform): string[] {
+    switch (workspace.language.id) {
+        case 'cpp':
+            return cmake(workspace, task, 'submission', isRelease(description));
+        case 'python':
+            return [...pythonCommand(workspace, platform), 'tools/chelper.py', 'submission', task];
+        default:
+            return ['cargo', 'build', '--package', task];
+    }
+}
+
+/** What runs the tasks that are kept as tests of the library. */
+export function testsCommand(workspace: Workspace, platform: string = process.platform): string[] {
+    switch (workspace.language.id) {
+        case 'cpp':
+            return cmake(workspace, '', 'tests', true).filter(argument => argument !== '-DTASK=');
+        case 'python':
+            return [...pythonCommand(workspace, platform), 'tools/chelper.py', 'tests'];
+        default:
+            return ['cargo', 'test', ...splitArguments(workspace.settings.arguments)];
+    }
+}
+
+export interface RunOptions {
+    /** The names of the stored tests to run; all of them without it. */
+    tests?: string[];
+    stress?: boolean;
+    /** Whether the tests are to be reported as service messages, for a test tree. */
+    report?: boolean;
+}
+
+/**
+ * What the tester of a task is told through its environment: to report, and then either that this is a
+ * stress run, or which tests to run, or which tests are switched off.
+ */
+export function testerEnvironment(workspace: Workspace, task: string, options: RunOptions): Record<string, string> {
+    const variables: Record<string, string> = {};
+    if (options.report !== false) {
+        variables.CHELPER_TEAMCITY = '1';
+    }
+    if (workspace.language.id === 'rust') {
+        variables.RUST_BACKTRACE = '1';
+    }
+    if (workspace.language.id === 'python') {
+        variables.PYTHONUNBUFFERED = '1';
+    }
+    if (options.stress) {
+        variables.CHELPER_STRESS = '1';
+    } else if (options.tests !== undefined) {
+        variables.CHELPER_TESTS = options.tests.join(',');
+    } else {
+        const skipped = disabledTests(workspace, task);
+        if (skipped.length > 0) {
+            variables.CHELPER_SKIP_TESTS = skipped.join(',');
+        }
+    }
+    return variables;
+}
+
+/** The sites the submitter tool knows; for the rest the submission is copied to the clipboard. */
+export const SUBMITTER_SITES = new Set(['codeforces', 'codechef', 'ucup', 'eolymp', 'toph', 'yandex', 'uoj', 'kattis',
+    'atcoder', 'luogu', 'kep', 'repovive', 'yosupo', 'doj', 'samcoding']);
+
+/** Where the build of the project keeps what it makes: a copy of a submission goes under it. */
+export function builtDirectory(workspace: Workspace): string {
+    return path.join(workspace.root, workspace.language.id === 'rust' ? 'target' : 'build');
+}
+
+/**
+ * What debugging a task takes, as a launch configuration for the debugger of the language: CodeLLDB for
+ * Rust, the Python debugger for Python, and for C++ CodeLLDB if it is there, the C++ tools otherwise.
+ * A Rust task tests itself and is told which tests to run; the others read the test as their input.
+ *
+ * @param lldb whether CodeLLDB is installed
+ */
+export function debugConfiguration(workspace: Workspace, task: string, test: string | null, lldb: boolean,
+                                   platform: string = process.platform): Record<string, unknown> {
+    const input = test === null ? null : path.join(workspace.taskDirectory(task), 'tests', test + workspace.settings.inputExtension);
+    const name = `CHelper: ${task}`;
+    switch (workspace.language.id) {
+        case 'python':
+            return {
+                type: 'debugpy', request: 'launch', name, program: workspace.mainFile(task), cwd: workspace.root,
+                env: { PYTHONPATH: workspace.root, CHELPER_LOCAL: '1' }, console: 'integratedTerminal',
+                args: input === null ? [] : ['<', input],
+            };
+        case 'cpp': {
+            const program = path.join(workspace.root, 'build', 'debug', 'bin', task + (platform === 'win32' ? '.exe' : ''));
+            if (lldb) {
+                return { type: 'lldb', request: 'launch', name, program, cwd: workspace.taskDirectory(task),
+                    stdio: input === null ? null : [input, null, null] };
+            }
+            return {
+                type: platform === 'win32' ? 'cppvsdbg' : 'cppdbg', request: 'launch', name, program,
+                cwd: workspace.taskDirectory(task), args: input === null ? [] : ['<', input],
+                ...(platform === 'win32' ? { console: 'integratedTerminal' } : { MIMode: platform === 'darwin' ? 'lldb' : 'gdb' }),
+            };
+        }
+        default:
+            return {
+                type: 'lldb', request: 'launch', name, cwd: workspace.root,
+                cargo: { args: ['build', '--package', task, '--bin', task], filter: { name: task, kind: 'bin' } },
+                env: { RUST_BACKTRACE: '1', ...(test === null ? {} : { CHELPER_TESTS: test }) },
+            };
+    }
+}
+
+/** What builds the program of a C++ task for the debugger, in the debug build of the project. */
+export function debugBuildCommand(workspace: Workspace, task: string): string[] | null {
+    return workspace.language.id === 'cpp' ? cmake(workspace, task, 'build', false) : null;
+}

@@ -1,0 +1,74 @@
+# The tests of the plugin and of the Visual Studio Code extension, with the real tools of every language,
+# on the three systems. The walk both of them do is e2e/scenario.json.
+name: tests
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  # publish.yml runs them before it publishes
+  workflow_call:
+
+jobs:
+  plugin:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      # the Kotlin library KotlinInlinerTest inlines sample tasks against
+      - uses: actions/checkout@v4
+        with:
+          repository: EgorKulikov/kotlin_algo
+          path: kotlin_algo
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Tests
+        shell: bash
+        run: >
+          ./gradlew test buildPlugin :runtime:jar
+          -PchelperTestLibrary=kotlin_algo/src/main/kotlin
+          -PchelperTestRustCargo="$RUNNER_TEMP/chelper-cargo"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: plugin-${{ matrix.os }}
+          path: |
+            build/reports/tests
+            build/distributions
+
+  vscode:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: vscode
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: dtolnay/rust-toolchain@stable
+      - run: npm ci
+      - run: npm test
+      - name: In a real Visual Studio Code
+        if: runner.os != 'Linux'
+        run: npm run integration
+      - name: In a real Visual Studio Code (with a display)
+        if: runner.os == 'Linux'
+        run: xvfb-run -a npm run integration

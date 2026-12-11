@@ -16,6 +16,8 @@ export class Testing implements vscode.Disposable {
     readonly controller: vscode.TestController;
     private readonly disposables: vscode.Disposable[] = [];
     private refreshing: NodeJS.Timeout | undefined;
+    /** The tests that failed in the run that was started last, as the tree names them: `<task>/<test>`. */
+    lastFailed: string[] = [];
 
     /**
      * @param workspace the project as it is now, or null
@@ -188,6 +190,8 @@ export class Testing implements vscode.Disposable {
                     token: vscode.CancellationToken): Promise<boolean> {
         const parent = this.taskItem(workspace, task);
         const description = tasks.load(workspace, task);
+        const failures: string[] = [];
+        this.lastFailed = failures;
         const command = runCommand(workspace, task, description);
         // what an earlier run reported is gone, the tests of this one appear as they are reported
         parent.children.forEach(child => {
@@ -251,6 +255,7 @@ export class Testing implements vscode.Disposable {
                         if (current !== undefined) {
                             const duration = Number(message.attributes.duration);
                             if (failure !== undefined) {
+                                failures.push(current.id);
                                 run.failed(current, failure, Number.isFinite(duration) ? duration : undefined);
                             } else {
                                 run.passed(current, Number.isFinite(duration) ? duration : undefined);

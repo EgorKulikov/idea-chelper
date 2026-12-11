@@ -1,17 +1,62 @@
 import * as assert from 'node:assert/strict';
+import * as cp from 'child_process';
 import * as fs from 'fs';
 import * as http from 'http';
 import * as path from 'path';
 import * as vscode from 'vscode';
 
-const TASK = {
-    name: 'A. Sum', group: 'Codeforces - Probe Round', url: 'https://example.com/contest/1/problem/A',
-    interactive: false, timeLimit: 2000, tests: [{ input: '2\n1 2\n-3 4\n', output: '3\n1\n' }],
-    testType: 'multiNumber', input: { type: 'stdin' }, output: { type: 'stdout' },
-};
+/**
+ * The walk of ../../../e2e/scenario.json in the window Visual Studio Code has started with the extension
+ * on an empty folder, for the language run.ts names, and after it a debugging session on the task. The
+ * extension is driven by its commands and by what the browser would send; what each step came to is
+ * written to the file run.ts reads.
+ */
 
-async function until(what: string, condition: () => boolean | Promise<boolean>): Promise<void> {
-    for (let i = 0; i < 200; i++) {
+interface Step {
+    step: string;
+    status: 'passed' | 'skipped' | 'failed' | 'not run';
+    note?: string;
+}
+
+interface TextFile {
+    file: string;
+    text: string;
+}
+
+interface LanguageData {
+    main: string;
+    tests: string;
+    submission: string;
+    setup: string[];
+    library: TextFile[];
+    append: TextFile[];
+    edits: { find: string; replace: string }[];
+    submissionHas: string[];
+    submissionLacks: string[];
+    standalone: { build: string[] | null; run: string[] };
+    stressFiles: TextFile[];
+    archived: string;
+}
+
+interface Scenario {
+    task: { tests: { input: string; output: string }[] } & Record<string, unknown>;
+    directory: string;
+    output: string;
+    wrong: { answer: string; test: string };
+    stress: { in: string; ans: string };
+    languages: Record<string, LanguageData>;
+}
+
+/** A step that is left out, with the reason. */
+class Skipped extends Error {
+}
+
+const SECOND = 1000;
+const MINUTE = 60 * SECOND;
+
+async function until(what: string, condition: () => boolean | Promise<boolean>, timeout = 20 * SECOND): Promise<void> {
+    const end = Date.now() + timeout;
+    while (Date.now() < end) {
         if (await condition()) {
             return;
         }
@@ -31,54 +76,325 @@ function post(port: number, body: string): Promise<number> {
     });
 }
 
-/** What Visual Studio Code calls in the window it has started with the extension. */
-export async function run(): Promise<void> {
-    const root = vscode.workspace.workspaceFolders![0].uri.fsPath;
-    const extension = vscode.extensions.all.find(candidate => candidate.packageJSON.name === 'chelper')!;
-    assert.ok(extension, 'the extension is there');
-    await extension.activate();
-    const all = await vscode.commands.getCommands(true);
-    for (const command of extension.packageJSON.contributes.commands) {
-        assert.ok(all.includes(command.command), command.command + ' is registered');
+function read(file: string): string {
+    return fs.readFileSync(file, 'utf8').replace(/\r/g, '');
+}
+
+function count(text: string, piece: string): number {
+    return text.split(piece).length - 1;
+}
+
+/** The file with the name somewhere under the directory, or null. */
+function find(directory: string, name: string): string | null {
+    if (!fs.existsSync(directory)) {
+        return null;
+    }
+    for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+        const full = path.join(directory, entry.name);
+        const found = entry.isDirectory() ? find(full, name) : entry.name === name ? full : null;
+        if (found !== null) {
+            return found;
+        }
+    }
+    return null;
+}
+
+function isThere(command: string): boolean {
+    const found = cp.spawnSync(command, ['--version'], { stdio: 'ignore' });
+    return found.error === undefined;
+}
+
+/** What a debugger says as a session goes: where it stopped, and how the program ended. */
+class Debugged implements vscode.Disposable {
+    readonly stops: { session: vscode.DebugSession; thread: number; reason: string }[] = [];
+    readonly output: string[] = [];
+    exitCode: number | undefined;
+    ended = false;
+    private readonly disposables: vscode.Disposable[];
+
+    constructor() {
+        this.disposables = [
+            vscode.debug.registerDebugAdapterTrackerFactory('*', {
+                createDebugAdapterTracker: session => ({
+                    onDidSendMessage: (message: { type?: string; event?: string; body?: Record<string, unknown> }) => {
+                        if (message.type !== 'event') {
+                            return;
+                        }
+                        if (message.event === 'stopped') {
+                            this.stops.push({ session, thread: Number(message.body?.threadId), reason: String(message.body?.reason) });
+                        } else if (message.event === 'exited') {
+                            this.exitCode = Number(message.body?.exitCode);
+                        } else if (message.event === 'output') {
+                            this.output.push(String(message.body?.output ?? ''));
+                        }
+                    },
+                }),
+            }),
+            // the session of the program: a debugger may have others under it, which end before it does
+            vscode.debug.onDidTerminateDebugSession(session => this.ended = this.ended || session.parentSession === undefined),
+        ];
     }
 
-    // a task comes from the browser: it is made, and its solution is open with the caret in it
-    const main = path.join(root, 'tasks', 'a_sum', 'main.py');
-    let status = 0;
-    await until('the listener takes a task', async () => {
+    dispose(): void {
+        this.disposables.forEach(disposable => disposable.dispose());
+    }
+
+    /** Waits for the stop with the number, and returns the value the expression has in its top frame. */
+    async valueAt(stop: number, expression: string, timeout: number): Promise<string> {
+        await until(`the debugger stops, time ${stop + 1}; it said: ${this.output.join('').slice(-2000)}`,
+            () => this.stops.length > stop || this.ended, timeout);
+        assert.ok(this.stops.length > stop, `the program ended before stop ${stop + 1}; the debugger said: ${this.output.join('').slice(-2000)}`);
+        const { session, thread, reason } = this.stops[stop];
+        assert.equal(reason, 'breakpoint', 'what it stopped at');
+        const trace = await session.customRequest('stackTrace', { threadId: thread, startFrame: 0, levels: 1 });
+        const value = await session.customRequest('evaluate', { expression, frameId: trace.stackFrames[0].id, context: 'watch' });
+        return String(value.result);
+    }
+
+    async proceed(stop: number): Promise<void> {
+        await this.stops[stop].session.customRequest('continue', { threadId: this.stops[stop].thread });
+    }
+}
+
+/** What Visual Studio Code calls in the window it has started with the extension. */
+export async function run(): Promise<void> {
+    const id = process.env.CHELPER_E2E_LANGUAGE!;
+    const scenario: Scenario = JSON.parse(fs.readFileSync(process.env.CHELPER_E2E_SCENARIO!, 'utf8'));
+    const data = scenario.languages[id];
+    const port = Number(process.env.CHELPER_E2E_PORT);
+    const work = process.env.CHELPER_E2E_WORK!;
+    const root = vscode.workspace.workspaceFolders![0].uri.fsPath;
+    const task = scenario.directory;
+    const main = path.join(root, data.main);
+    const tests = path.join(root, data.tests);
+    const first = scenario.task.tests[0];
+    const steps: Step[] = [];
+    let broken = false;
+
+    /** A step of the walk. Once one has failed the rest are not run: each stands on the ones before it. */
+    const step = async (name: string, body: () => Promise<void>): Promise<void> => {
+        if (broken) {
+            steps.push({ step: name, status: 'not run' });
+            return;
+        }
         try {
-            status = await post(14243, 'json\n' + JSON.stringify(TASK));
-            return true;
-        } catch {
-            return false;
+            await body();
+            steps.push({ step: name, status: 'passed' });
+        } catch (error) {
+            if (error instanceof Skipped) {
+                steps.push({ step: name, status: 'skipped', note: error.message });
+            } else {
+                broken = true;
+                steps.push({ step: name, status: 'failed', note: error instanceof Error ? error.stack ?? error.message : String(error) });
+            }
+        }
+        const last = steps[steps.length - 1];
+        console.log(`[chelper e2e] ${id}: ${name}: ${last.status}${last.note === undefined ? '' : ': ' + last.note}`);
+        fs.writeFileSync(process.env.CHELPER_E2E_RESULT!, JSON.stringify(steps, null, 2));
+    };
+
+    const extension = vscode.extensions.all.find(candidate => candidate.packageJSON.name === 'chelper')!;
+    assert.ok(extension, 'the extension is there');
+    const api: { failedTests(): string[] } = await extension.activate();
+    const execute = <T>(command: string, ...given: unknown[]) => vscode.commands.executeCommand<T>(command, ...given);
+    const showMain = async () => {
+        await vscode.window.showTextDocument(vscode.Uri.file(main));
+    };
+
+    await step('1. set up', async () => {
+        const all = await vscode.commands.getCommands(true);
+        for (const command of extension.packageJSON.contributes.commands) {
+            assert.ok(all.includes(command.command), command.command + ' is registered');
+        }
+        assert.deepEqual(fs.readdirSync(root).filter(name => name !== '.vscode'), [], 'the folder is empty');
+        await execute('chelper.setup', id);
+        for (const file of data.setup) {
+            assert.ok(fs.statSync(path.join(root, file), { throwIfNoEntry: false })?.isFile(), `${file} is there`);
+        }
+        await until('the settings of the project are open',
+            () => vscode.window.activeTextEditor?.document.uri.fsPath === path.join(root, 'chelper.properties'));
+    });
+
+    await step('2. create', async () => {
+        // the task comes from the browser: it is made, and its solution is open with the caret in it
+        let status = 0;
+        await until('the listener takes a task', async () => {
+            try {
+                status = await post(port, 'json\n' + JSON.stringify(scenario.task));
+                return true;
+            } catch {
+                return false;
+            }
+        });
+        assert.equal(status, 200);
+        await until('the solution is open', () => vscode.window.activeTextEditor?.document.uri.fsPath === main);
+        assert.ok(!read(main).includes('$'), `no $ is left in ${data.main}`);
+        // the caret is told of a moment after the editor is
+        const editor = vscode.window.activeTextEditor!;
+        const caret = () => editor.document.lineAt(editor.selection.active.line).text + '|' + editor.selection.active.character;
+        await until('the caret is in the solution', () => caret() === '    |4', 5 * SECOND).catch(() => undefined);
+        assert.equal(caret(), '    |4', 'the line of the caret and where in it the caret is');
+    });
+
+    await step('3. edit', async () => {
+        for (const file of data.library) {
+            fs.mkdirSync(path.dirname(path.join(root, file.file)), { recursive: true });
+            fs.writeFileSync(path.join(root, file.file), file.text);
+        }
+        for (const file of data.append) {
+            fs.appendFileSync(path.join(root, file.file), file.text);
+        }
+        // the solution is written in the editor, and is not saved: the run is to do that
+        const document = vscode.window.activeTextEditor!.document;
+        for (const edit of data.edits) {
+            const text = document.getText();
+            const found = count(text.replace(/\r/g, ''), edit.find);
+            assert.equal(found, 1, `TODO the data of the scenario: languages.${id}.edits has the find text ${JSON.stringify(edit.find)}, ` +
+                `which is in ${data.main} ${found} times and not once. The file is:\n${text}`);
+            const at = text.indexOf(text.includes(edit.find) ? edit.find : edit.find.replace(/\n/g, '\r\n'));
+            const length = text.includes(edit.find) ? edit.find.length : edit.find.replace(/\n/g, '\r\n').length;
+            const change = new vscode.WorkspaceEdit();
+            change.replace(document.uri, new vscode.Range(document.positionAt(at), document.positionAt(at + length)), edit.replace);
+            assert.ok(await vscode.workspace.applyEdit(change), 'the edit is made');
+        }
+        assert.ok(document.isDirty, 'the solution is not saved yet');
+    });
+
+    await step('4. run', async () => {
+        assert.equal(await execute('chelper.run'), true, 'every test passes');
+        assert.equal(read(path.join(tests, '1.out')), scenario.output);
+        for (const edit of data.edits) {
+            assert.ok(read(main).includes(edit.replace), 'the solution was saved before the run');
+        }
+        assert.deepEqual(api.failedTests(), []);
+    });
+
+    let submission = '';
+    await step('5. submission', async () => {
+        await execute('chelper.copySubmission');
+        submission = read(path.join(root, data.submission));
+        assert.equal((await vscode.env.clipboard.readText()).replace(/\r/g, ''), submission, 'the submission is in the clipboard');
+        for (const text of data.submissionHas) {
+            assert.ok(submission.includes(text), `${data.submission} has ${JSON.stringify(text)}:\n${submission}`);
+        }
+        for (const text of data.submissionLacks) {
+            assert.ok(!submission.includes(text), `${data.submission} has no ${JSON.stringify(text)}:\n${submission}`);
         }
     });
-    assert.equal(status, 200);
-    await until('the solution is open', () => vscode.window.activeTextEditor?.document.uri.fsPath === main);
-    const editor = vscode.window.activeTextEditor!;
-    assert.equal(editor.document.lineAt(editor.selection.active.line).text, '    ');
-    assert.equal(editor.selection.active.character, 4);
 
-    // written where the caret is, it passes its test
-    await editor.edit(edit => edit.insert(editor.selection.active, 'print(sum(map(int, input().split())))'));
-    assert.equal(await vscode.commands.executeCommand('chelper.run'), true);
-    assert.equal(fs.readFileSync(path.join(root, 'tasks', 'a_sum', 'tests', '1.out'), 'utf8').replace(/\r/g, ''), '3\n1\n');
-    assert.ok(fs.readFileSync(main, 'utf8').includes('print(sum(map('), 'the solution was saved before the run');
+    await step('5. submission, by itself', async () => {
+        const source = path.join(work, path.basename(data.submission));
+        const exe = path.join(work, 'submission' + (process.platform === 'win32' ? '.exe' : ''));
+        const fill = (command: string[]) => command.map(part => part.split('{source}').join(source).split('{exe}').join(exe));
+        fs.writeFileSync(source, submission);
+        for (const command of [data.standalone.build, data.standalone.run]) {
+            if (command !== null && !command[0].includes('{') && !isThere(command[0])) {
+                throw new Skipped(`${command[0]} is not here: the submission was not built and run by itself`);
+            }
+        }
+        if (data.standalone.build !== null) {
+            const [command, ...given] = fill(data.standalone.build);
+            const built = cp.spawnSync(command, given, { cwd: work, encoding: 'utf8' });
+            assert.equal(built.status, 0, `${command} ${given.join(' ')}:\n${built.stdout}${built.stderr}`);
+        }
+        const [command, ...given] = fill(data.standalone.run);
+        const ran = cp.spawnSync(command, given, { cwd: work, encoding: 'utf8', input: first.input, timeout: MINUTE });
+        assert.equal(ran.status, 0, `${command} ${given.join(' ')}:\n${ran.stdout}${ran.stderr}`);
+        assert.equal(ran.stdout.replace(/\r/g, ''), scenario.output);
+    });
 
-    // the submission goes to the clipboard
-    await vscode.commands.executeCommand('chelper.copySubmission');
-    assert.equal(await vscode.env.clipboard.readText(), fs.readFileSync(path.join(root, 'output', 'main.py'), 'utf8'));
-    assert.ok((await vscode.env.clipboard.readText()).includes('print(sum(map('));
+    await step('6. wrong answer', async () => {
+        const answer = path.join(tests, scenario.wrong.test + '.ans');
+        const right = fs.readFileSync(answer);
+        fs.writeFileSync(answer, scenario.wrong.answer);
+        try {
+            await showMain();
+            assert.equal(await execute('chelper.run'), false, 'the run fails');
+            assert.deepEqual(api.failedTests(), [`${task}/${scenario.wrong.test}`], 'the tests that failed');
+        } finally {
+            fs.writeFileSync(answer, right);
+        }
+    });
 
-    // a wrong answer is a failed run
-    fs.writeFileSync(path.join(root, 'tasks', 'a_sum', 'tests', '1.ans'), '3\n2\n');
-    assert.equal(await vscode.commands.executeCommand('chelper.run'), false);
+    await step('7. stress', async () => {
+        const kept = ['_1.in', '_1.ans', '_1.out'].map(name => path.join(tests, name));
+        for (const file of data.stressFiles) {
+            fs.mkdirSync(path.dirname(path.join(root, file.file)), { recursive: true });
+            fs.writeFileSync(path.join(root, file.file), file.text);
+        }
+        try {
+            await showMain();
+            assert.equal(await execute('chelper.stress'), false, 'the stress run fails');
+            assert.ok(fs.existsSync(kept[0]), `the failed test is kept as ${data.tests}/_1.in; the tests are: ${fs.readdirSync(tests).join(', ')}`);
+            assert.equal(read(kept[0]), scenario.stress.in);
+            assert.equal(read(kept[1]), scenario.stress.ans);
+        } finally {
+            for (const file of [...kept, ...data.stressFiles.map(file => path.join(root, file.file))]) {
+                fs.rmSync(file, { force: true });
+            }
+        }
+    });
 
-    // a new test opens its two files; the stress test asks for the stress set first
-    await vscode.commands.executeCommand('chelper.addTest');
-    assert.ok(fs.existsSync(path.join(root, 'tasks', 'a_sum', 'tests', '2.in')));
-    await vscode.commands.executeCommand('workbench.action.closeAllEditors');
-    await vscode.window.showTextDocument(vscode.Uri.file(main));
-    assert.equal(await vscode.commands.executeCommand('chelper.stress'), false);
-    await until('the stress set is open', () => vscode.window.activeTextEditor?.document.uri.fsPath === path.join(root, 'tasks', 'a_sum', 'stress.py'));
+    let archived = '';
+    await step('8. archive', async () => {
+        await showMain();
+        await execute('chelper.archive', [task], 'solution');
+        assert.ok(!fs.existsSync(path.join(root, 'tasks', task)), 'the directory of the task is gone');
+        archived = find(path.join(root, 'archive'), data.archived) ?? '';
+        assert.notEqual(archived, '', `${data.archived} is in the archive`);
+        assert.ok(vscode.window.tabGroups.all.flatMap(group => group.tabs)
+            .every(tab => (tab.input as { uri?: vscode.Uri } | undefined)?.uri?.fsPath !== main), 'the editor of the solution is closed');
+    });
+
+    await step('9. restore', async () => {
+        await execute('chelper.restore', [archived]);
+        assert.ok(fs.existsSync(main), 'the task is back');
+        await until('the solution is open', () => vscode.window.activeTextEditor?.document.uri.fsPath === main);
+        assert.equal(await execute('chelper.run'), true, 'a run passes');
+        assert.equal(read(path.join(tests, '1.out')), scenario.output);
+    });
+
+    await step('debug', async () => {
+        const needed = id === 'python' ? ['ms-python.debugpy'] : id === 'rust' ? ['vadimcn.vscode-lldb'] : ['vadimcn.vscode-lldb', 'ms-vscode.cpptools'];
+        if (!needed.some(one => vscode.extensions.getExtension(one) !== undefined)) {
+            throw new Skipped(`${needed.join(' or ')} is not installed in this Visual Studio Code: ${process.env.CHELPER_E2E_EXTENSIONS ?? ''}`);
+        }
+        // the breakpoint is on the line that prints the sum, the last one the scenario writes into the
+        // solution: the two numbers of a case are read by then, and it is come to once for every case
+        const line = data.edits[data.edits.length - 1].replace.split('\n').filter(text => text.trim() !== '').pop()!;
+        const lines = read(main).split('\n');
+        assert.equal(lines.filter(text => text === line).length, 1, `${JSON.stringify(line)} is one line of ${data.main}`);
+        const numbers = first.input.split(/\s+/).filter(text => text !== '').map(Number);
+        const cases = numbers[0];
+        const breakpoint = new vscode.SourceBreakpoint(new vscode.Location(vscode.Uri.file(main), new vscode.Position(lines.indexOf(line), 0)));
+        const debugged = new Debugged();
+        vscode.debug.addBreakpoints([breakpoint]);
+        try {
+            await showMain();
+            assert.equal(await execute('chelper.debug'), true, 'the debugger starts');
+            assert.ok(vscode.debug.activeDebugSession !== undefined || debugged.ended, 'a session is there');
+            for (let i = 0; i < cases; i++) {
+                // the first stop comes after the debugger and the program are built and started
+                assert.equal(Number(await debugged.valueAt(i, 'a', i === 0 ? 10 * MINUTE : MINUTE)), numbers[1 + 2 * i], `a of case ${i + 1}`);
+                assert.equal(Number(await debugged.valueAt(i, 'b', MINUTE)), numbers[2 + 2 * i], `b of case ${i + 1}`);
+                await debugged.proceed(i);
+            }
+            await until('the program ends', () => debugged.ended, MINUTE);
+            assert.equal(debugged.stops.length, cases, 'the stops');
+            if (debugged.exitCode !== undefined) {
+                assert.equal(debugged.exitCode, 0, `the program ends well; the debugger said: ${debugged.output.join('').slice(-2000)}`);
+            }
+        } finally {
+            vscode.debug.removeBreakpoints([breakpoint]);
+            if (!debugged.ended) {
+                await vscode.debug.stopDebugging();
+            }
+            debugged.dispose();
+        }
+    });
+
+    const failed = steps.filter(result => result.status === 'failed');
+    if (failed.length > 0) {
+        throw new Error(`${id}: ${failed.map(result => `${result.step}: ${result.note}`).join('\n')}`);
+    }
 }

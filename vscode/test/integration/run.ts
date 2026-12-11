@@ -1,30 +1,133 @@
+import * as cp from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { runTests } from '@vscode/test-electron';
-import { Settings, language } from '../../src/workspace';
-import * as starter from '../../src/starter';
+import { downloadAndUnzipVSCode, resolveCliPathFromVSCodeExecutablePath, runTests } from '@vscode/test-electron';
 
 /**
- * Starts a real Visual Studio Code with the extension on a new Python project, and runs suite.ts in
- * it. The editor is downloaded the first time, to ~/.cache/chelper-vscode-test.
+ * Runs the scenario of ../e2e, see suite.ts, in a real Visual Studio Code: for Python, C++ and Rust, each
+ * in a window of its own on an empty folder. The editor is downloaded the first time, to
+ * ~/.cache/chelper-vscode-test, where the debugger extensions it is given and what cargo builds are kept
+ * too. A language whose tools are not on this machine is skipped.
+ *
+ * CHELPER_E2E_LANGUAGES=python,cpp runs only those. CHELPER_E2E_CPP_DEBUGGER=cpptools debugs C++ with the
+ * C/C++ extension, in an editor that has no CodeLLDB, which is what the extension takes when it is there.
  */
+const CACHE = path.join(os.homedir(), '.cache', 'chelper-vscode-test');
+const LANGUAGES = ['python', 'cpp', 'rust'];
+
+/** The debugger extension the session of a language needs: CodeLLDB debugs C++ as well as Rust. */
+const DEBUGGERS: Record<string, string> = { python: 'ms-python.debugpy', cpp: 'vadimcn.vscode-lldb', rust: 'vadimcn.vscode-lldb' };
+
+interface Step {
+    step: string;
+    status: string;
+    note?: string;
+}
+
+function isThere(command: string): boolean {
+    return cp.spawnSync(command, ['--version'], { stdio: 'ignore' }).error === undefined;
+}
+
+/** What of the tools of a language is not here, or null. */
+function missing(language: string): string | null {
+    const needed = language === 'rust' ? ['cargo'] : language === 'cpp' ? ['cmake', 'c++'] : ['python3'];
+    const absent = needed.filter(command => !isThere(command));
+    return absent.length === 0 ? null : absent.join(', ');
+}
+
+/** Installs an extension into the directory of extensions, unless it is there. Returns what went wrong, or null. */
+function install(executable: string, extensions: string, id: string): string | null {
+    const installed = () => fs.existsSync(extensions) && fs.readdirSync(extensions).some(name => name.toLowerCase().startsWith(id.toLowerCase() + '-'));
+    if (installed()) {
+        return null;
+    }
+    console.log(`[chelper e2e] installing ${id}`);
+    const done = cp.spawnSync(resolveCliPathFromVSCodeExecutablePath(executable), ['--extensions-dir=' + extensions,
+        '--user-data-dir=' + path.join(CACHE, 'install-user'), '--install-extension', id, '--force'], {
+        encoding: 'utf8', shell: process.platform === 'win32', timeout: 10 * 60 * 1000,
+        // under WSL the command line of the editor asks whether it is the one that is meant
+        env: { ...process.env, DONT_PROMPT_WSL_INSTALL: '1' },
+    });
+    return installed() ? null : `${id} could not be installed: ${(done.stdout ?? '') + (done.stderr ?? '') + (done.error?.message ?? '')}`.trim();
+}
+
 async function main(): Promise<void> {
     const extension = path.resolve(__dirname, '..', '..', '..');
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'chelper-vscode-it-'));
-    const settings = new Settings(language('python')!);
-    settings.save(root);
-    starter.create(path.join(extension, 'starter'), root, settings);
-    fs.mkdirSync(path.join(root, '.vscode'));
-    // a port of its own: the one of CHelper may be taken by an IDE that is open
-    fs.writeFileSync(path.join(root, '.vscode', 'settings.json'), '{"chelper.port": 14243}\n');
-    await runTests({
-        extensionDevelopmentPath: extension,
-        extensionTestsPath: path.join(__dirname, 'suite.js'),
-        launchArgs: [root, '--disable-extensions', '--disable-gpu', '--no-sandbox', '--disable-workspace-trust',
-            '--user-data-dir', path.join(os.tmpdir(), 'chelper-vscode-it-user')],
-        cachePath: path.join(os.homedir(), '.cache', 'chelper-vscode-test'),
-    });
+    const scenario = path.resolve(extension, '..', 'e2e', 'scenario.json');
+    const asked = (process.env.CHELPER_E2E_LANGUAGES ?? LANGUAGES.join(',')).split(',').map(name => name.trim()).filter(name => name !== '');
+    const executable = await downloadAndUnzipVSCode({ cachePath: CACHE });
+    const cpptools = process.env.CHELPER_E2E_CPP_DEBUGGER === 'cpptools';
+    const results = new Map<string, Step[]>();
+    for (const language of asked) {
+        const absent = missing(language);
+        if (absent !== null) {
+            console.log(`[chelper e2e] ${language} IS SKIPPED: ${absent} not found on this machine`);
+            results.set(language, [{ step: 'everything', status: 'skipped', note: `${absent} not found on this machine` }]);
+            continue;
+        }
+        const other = cpptools && language === 'cpp';
+        const extensions = path.join(CACHE, other ? 'extensions-cpptools' : 'extensions');
+        fs.mkdirSync(extensions, { recursive: true });
+        const problem = install(executable, extensions, other ? 'ms-vscode.cpptools' : DEBUGGERS[language]);
+        if (problem !== null) {
+            console.log(`[chelper e2e] ${problem}`);
+        }
+        const work = fs.mkdtempSync(path.join(os.tmpdir(), `chelper-vscode-it-${language}-`));
+        const root = path.join(work, 'project');
+        const result = path.join(work, 'result.json');
+        fs.mkdirSync(path.join(root, '.vscode'), { recursive: true });
+        // a port of its own: the one of CHelper may be taken by an IDE that is open
+        fs.writeFileSync(path.join(root, '.vscode', 'settings.json'), '{"chelper.port": 14243}\n');
+        let error: unknown;
+        try {
+            await runTests({
+                vscodeExecutablePath: executable,
+                extensionDevelopmentPath: extension,
+                extensionTestsPath: path.join(__dirname, 'suite.js'),
+                launchArgs: [root, '--disable-gpu', '--no-sandbox', '--disable-workspace-trust', '--skip-welcome',
+                    '--skip-release-notes', '--extensions-dir=' + extensions, '--user-data-dir=' + path.join(work, 'user')],
+                extensionTestsEnv: {
+                    CHELPER_E2E_LANGUAGE: language,
+                    CHELPER_E2E_SCENARIO: scenario,
+                    CHELPER_E2E_PORT: '14243',
+                    CHELPER_E2E_WORK: work,
+                    CHELPER_E2E_RESULT: result,
+                    CHELPER_E2E_EXTENSIONS: problem ?? '',
+                    // a new project builds its crates anew: with one place for all the runs, only the first is long
+                    ...(language === 'rust' ? { CARGO_TARGET_DIR: process.env.CARGO_TARGET_DIR ?? path.join(CACHE, 'cargo-target') } : {}),
+                },
+            });
+        } catch (thrown) {
+            error = thrown;
+        }
+        let steps: Step[] = [];
+        try {
+            steps = JSON.parse(fs.readFileSync(result, 'utf8'));
+        } catch {
+            // nothing was written: the window did not get to the first step
+        }
+        if (error !== undefined && !steps.some(step => step.status === 'failed')) {
+            steps.push({ step: 'the window', status: 'failed', note: String(error) });
+        }
+        results.set(language, steps);
+        if (!steps.some(step => step.status === 'failed')) {
+            fs.rmSync(work, { recursive: true, force: true });
+        } else {
+            console.log(`[chelper e2e] ${language} failed: its project is left in ${root}`);
+        }
+    }
+    console.log('\n[chelper e2e] the scenario in Visual Studio Code:');
+    let failed = false;
+    for (const [language, steps] of results) {
+        for (const step of steps) {
+            failed = failed || step.status === 'failed';
+            console.log(`[chelper e2e] ${language.padEnd(6)} ${step.step.padEnd(26)} ${step.status.toUpperCase()}` +
+                (step.note === undefined ? '' : ': ' + step.note.split('\n').slice(0, step.status === 'failed' ? 30 : 1).join('\n    ')));
+        }
+    }
+    console.log(failed ? '[chelper e2e] FAILED' : '[chelper e2e] OK');
+    process.exit(failed ? 1 : 0);
 }
 
 main().catch(error => {

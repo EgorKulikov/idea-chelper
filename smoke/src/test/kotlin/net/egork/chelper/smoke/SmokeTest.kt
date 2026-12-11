@@ -1,0 +1,522 @@
+package net.egork.chelper.smoke
+
+import com.intellij.driver.client.Driver
+import com.intellij.driver.client.service
+import com.intellij.driver.client.utility
+import com.intellij.driver.model.OnDispatcher
+import com.intellij.driver.sdk.Project
+import com.intellij.driver.sdk.ModuleManager
+import com.intellij.driver.sdk.getNotifications
+import com.intellij.driver.sdk.getPlugin
+import com.intellij.driver.sdk.invokeAction
+import com.intellij.driver.sdk.singleProject
+import com.intellij.driver.sdk.toggleLineBreakpoint
+import com.intellij.driver.sdk.ui.components.elements.JComboBoxUiComponent
+import com.intellij.driver.sdk.ui.components.elements.dialog
+import com.intellij.driver.sdk.ui.ui
+import com.intellij.driver.sdk.waitForIndicators
+import com.intellij.ide.starter.ci.CIServer
+import com.intellij.ide.starter.ci.NoCIServer
+import com.intellij.platform.testFramework.teamCity.TeamCityReporter
+import com.intellij.ide.starter.di.di
+import com.intellij.ide.starter.driver.engine.runIdeWithDriver
+import com.intellij.ide.starter.models.IdeInfo
+import com.intellij.ide.starter.models.TestCase
+import com.intellij.ide.starter.path.GlobalPaths
+import com.intellij.ide.starter.plugins.PluginConfigurator
+import com.intellij.ide.starter.project.LocalProjectInfo
+import com.intellij.ide.starter.runner.Starter
+import com.intellij.tools.ide.starter.product.clion.CLion
+import com.intellij.tools.ide.starter.product.pycharm.PyCharm
+import com.intellij.tools.ide.starter.product.rustrover.RustRover
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.fail
+import org.kodein.di.DI
+import org.kodein.di.bindSingleton
+import java.net.ServerSocket
+import java.net.URI
+import java.net.http.HttpClient
+import java.net.http.HttpRequest
+import java.net.http.HttpResponse
+import java.nio.file.Files
+import java.nio.file.Path
+import java.util.concurrent.CopyOnWriteArrayList
+import kotlin.io.path.exists
+import kotlin.io.path.readText
+import kotlin.io.path.writeText
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.minutes
+import kotlin.time.Duration.Companion.seconds
+
+/**
+ * The walk of `e2e/scenario.json` in the real IDEs, as far as only they can do it: the IDE of the language
+ * starts with the plugin, sets an empty project up, takes a task from the "browser", runs it, and debugs
+ * it with the debugger of its own language plugin.
+ *
+ * What it needs comes as system properties from the build script: `chelper.plugin`, the zip of the plugin;
+ * `chelper.scenario`; `chelper.smoke.work`, a directory (not on a Windows drive) for the IDEs and projects.
+ */
+class SmokeTest {
+    private val scenario = Scenario.load(Path.of(System.getProperty("chelper.scenario")))
+    private val plugin = Path.of(System.getProperty("chelper.plugin"))
+    private val work = Path.of(System.getProperty("chelper.smoke.work"))
+
+    /** What the IDE reported as its errors (exceptions in its log, freezes) once it is closed. */
+    private val ideErrors = CopyOnWriteArrayList<String>()
+
+    /** The checks that were done, in order, for the report at the end. */
+    private val passed = ArrayList<String>()
+
+    /**
+     * What went wrong and could be walked around, so that what comes after it is checked too. The test
+     * fails with all of it at the end.
+     */
+    private val findings = ArrayList<String>()
+
+    init {
+        check(Files.isRegularFile(plugin)) { "No plugin at $plugin: build it first (./gradlew buildPlugin in the root project)" }
+        Files.createDirectories(work)
+        val errors = ideErrors
+        val checkout = work
+        di = DI {
+            extend(di)
+            // the IDEs are downloaded to and run in a directory of ours, not in the checkout
+            bindSingleton<GlobalPaths>(overrides = true) { object : GlobalPaths(checkout) {} }
+            bindSingleton<CIServer>(overrides = true) {
+                object : CIServer by NoCIServer {
+                    override fun reportTestFailure(testName: String, message: String, details: String, linkToLogs: String?,
+                                                   kind: TeamCityReporter.SyntheticTestKind, flaky: Boolean,
+                                                   metadata: List<TeamCityReporter.TestMetadata>) {
+                        errors.add("$message\n$details")
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun pycharmPython() = walk(IdeInfo.PyCharm, "python")
+
+    @Test
+    fun rustroverRust() = walk(IdeInfo.RustRover, "rust")
+
+    @Test
+    fun clionCpp() = walk(IdeInfo.CLion, "cpp")
+
+    private fun walk(ide: IdeInfo, languageId: String) {
+        val language = scenario.language(languageId)
+        val root = Files.createDirectories(work.resolve("projects")).let { Files.createTempDirectory(it, "$languageId-") }
+        if (languageId == "python") {
+            // what a Python project has before it is opened in PyCharm; see Walk.interpreter
+            val made = ProcessBuilder("python3", "-m", "venv", "--without-pip", root.resolve(".venv").toString())
+                .inheritIO().start().waitFor()
+            check(made == 0) { "python3 -m venv failed" }
+        }
+        // not the port of an IDE the developer may have open
+        val port = ServerSocket(0).use { it.localPort }
+        val started = System.currentTimeMillis()
+        var testCase = TestCase(ide, LocalProjectInfo(root))
+        System.getProperty("chelper.smoke.ide.version")?.takeIf { it.isNotBlank() }?.let { testCase = testCase.withVersion(it) }
+        System.getProperty("chelper.smoke.ide.build")?.takeIf { it.isNotBlank() }?.let { testCase = testCase.withBuildNumber(it) }
+        val context = Starter.newContext("chelper-$languageId", testCase).apply {
+            PluginConfigurator(this).installPluginFromPath(plugin)
+            // a licence key, base64, for an IDE that is not to live on the trial it starts by itself
+            System.getenv("CHELPER_SMOKE_LICENSE")?.takeIf { it.isNotBlank() }?.let { setLicense(it) }
+            applyVMOptionsPatch {
+                addSystemProperty("chelper.port", port)
+                addSystemProperty("idea.trust.all.projects", true)
+                addSystemProperty("ide.show.tips.on.startup.default.value", false)
+            }
+        }
+        val result = context.runIdeWithDriver(runTimeout = 40.minutes).useDriverAndCloseIde {
+            Walk(this, language, root, port).run()
+        }
+        // 1, the other half: nothing of the plugin went wrong while it was all done
+        val log = result.runContext.logsDir.resolve("idea.log")
+        val ours = (ideErrors + errorsOf(log)).filter { error -> PLUGIN_MARKS.any { error.contains(it, true) } }
+        println("[smoke] $languageId: IDE log at $log")
+        if (ours.isNotEmpty()) {
+            finding("The IDE reported errors of the plugin:\n" + ours.joinToString("\n----\n"))
+        } else {
+            ok("no error of the plugin in the IDE log")
+        }
+        if (ideErrors.isNotEmpty()) {
+            println("[smoke] $languageId: errors of the IDE that are not the plugin's (${ideErrors.size}):")
+            ideErrors.forEach { println("[smoke]   " + it.lineSequence().take(3).joinToString(" | ")) }
+        }
+        val seconds = (System.currentTimeMillis() - started) / 1000
+        println("[smoke] $languageId: ${passed.size} passed, ${findings.size} failed in $seconds s")
+        passed.forEach { println("[smoke]   passed: $it") }
+        findings.forEach { println("[smoke]   FAILED: " + it.lineSequence().first()) }
+        if (findings.isNotEmpty()) {
+            fail("${ide.fullName} / $languageId:\n" + findings.joinToString("\n\n"))
+        }
+    }
+
+    private fun finding(what: String) {
+        findings.add(what)
+        println("[smoke] FAILED: $what")
+    }
+
+    private fun ok(what: String) {
+        passed.add(what)
+        println("[smoke] PASSED: $what")
+    }
+
+    /** The errors of an idea.log, each with the lines that follow it (its stack trace). */
+    private fun errorsOf(log: Path): List<String> {
+        if (!log.exists()) {
+            return emptyList()
+        }
+        val errors = ArrayList<StringBuilder>()
+        var current: StringBuilder? = null
+        for (line in Files.readAllLines(log)) {
+            val head = LOG_LINE.find(line)
+            if (head != null) {
+                current = if (head.groupValues[1] == "ERROR" || head.groupValues[1] == "SEVERE") StringBuilder().also { errors.add(it) } else null
+            }
+            current?.appendLine(line)
+        }
+        return errors.map { it.toString() }
+    }
+
+    private inner class Walk(val driver: Driver, val language: Scenario.Language, val root: Path, val port: Int) {
+        val task = scenario.directory
+        lateinit var project: Project
+
+        fun run() {
+            start()
+            setUp()
+            createTask()
+            solve()
+            runTask()
+            copySource()
+            // last: it is the one that depends most on the IDE, and what is before it is checked even if it fails
+            try {
+                debug()
+            } catch (e: AssertionError) {
+                finding("Debug: ${e.message}")
+                closeDialogs()
+            }
+        }
+
+        /** 1: the IDE is up with the project, and the plugin is in it. */
+        fun start() {
+            driver.waitForIndicators(10.minutes)
+            project = driver.singleProject()
+            val descriptor = driver.getPlugin(PLUGIN_ID) ?: fail("The plugin $PLUGIN_ID is not in the IDE")
+            assertTrue(descriptor.isEnabled(), "the plugin is enabled")
+            val version = driver.getProductVersion()
+            println("[smoke] IDE ${version.productCode}-${version.asString}, project $root")
+            ok("${version.productCode}-${version.asString} started with the plugin loaded")
+            if (language.id == "python") {
+                interpreter()
+            }
+        }
+
+        /**
+         * PyCharm debugs with the interpreter of the project. It takes the virtual environment it finds in
+         * a project for it, by itself, a moment after the project is opened.
+         */
+        fun interpreter() {
+            val modules = driver.service<ModuleManager>(project)
+            val roots = driver.utility<ModuleRootsRef>()
+            var sdk: String? = null
+            await("PyCharm to take .venv of the project for its interpreter", 3.minutes) {
+                sdk = modules.getModules().firstNotNullOfOrNull { roots.getInstance(it).getSdk()?.getHomePath() }
+                sdk != null
+            }
+            driver.waitForIndicators(project, 10.minutes)
+            println("[smoke] the interpreter of the project is $sdk")
+        }
+
+        /** The dialogs that are open, as the texts in them; a run that cannot start asks in one. */
+        fun dialogs(): List<String> = driver.ui.xx("//div[@class='MyDialog']").list()
+            .map { dialog -> dialog.getAllTexts().joinToString(" | ") { it.text } }
+
+        /** 2: Edit CHelper Project Settings on a project that is none yet, with what the dialog offers. */
+        fun setUp() {
+            assertTrue(!root.resolve("chelper.properties").exists(), "the project is not set up yet")
+            // the dialog is modal: the action returns when it is closed
+            driver.invokeAction("editProjectProperties", false)
+            driver.ui.dialog({ byTitle("CHelper Project Settings") }) {
+                val languages = x(JComboBoxUiComponent::class.java) { byClass("ComboBox") }
+                val offered = languages.getSelectedItem()
+                val wanted = TITLES.getValue(language.id)
+                if (offered != wanted) {
+                    finding("CHelper Project Settings offers '$offered' for a new project in ${driver.getProductVersion().productCode}, not '$wanted'")
+                    languages.selectItem(wanted)
+                }
+                okButton.click()
+            }
+            await("the files of a ${language.id} project", 1.minutes) { language.setup.all { root.resolve(it).exists() } }
+            val properties = root.resolve("chelper.properties").readText()
+            assertTrue(properties.lines().any { it.trim() == "language=${language.id}" },
+                "the IDE of ${language.id} sets a ${language.id} project up; chelper.properties:\n$properties")
+            ok("CHelper Project Settings made the project a ${language.id} one: ${language.setup.joinToString(", ")}")
+            if (language.id == "cpp") {
+                toolchains()
+            }
+        }
+
+        /**
+         * The first CMake project CLion loads makes it ask for the toolchain and the CMake profile to use,
+         * in its Open Project Wizard; the project became a CMake one when CMakeLists.txt was created.
+         * What it detected is taken.
+         */
+        fun toolchains() {
+            try {
+                await("the Open Project Wizard of CLion", 30.seconds) { driver.ui.xx { byTitle(CLION_WIZARD) }.list().isNotEmpty() }
+            } catch (e: AssertionError) {
+                println("[smoke] CLion did not ask for a toolchain")
+                return
+            }
+            driver.ui.dialog({ byTitle(CLION_WIZARD) }) {
+                println("[smoke] $CLION_WIZARD: " + getAllTexts().joinToString(" | ") { it.text })
+                okButton.click()
+            }
+            driver.waitForIndicators(project, 10.minutes)
+        }
+
+        /** 3, the first half: the task comes the way Competitive Companion sends it. */
+        fun createTask() {
+            val request = HttpRequest.newBuilder(URI("http://localhost:$port/"))
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(scenario.taskJson)).build()
+            await("the listener on port $port", 1.minutes) {
+                try {
+                    HttpClient.newHttpClient().send(request, HttpResponse.BodyHandlers.discarding()).statusCode() == 200
+                } catch (e: java.io.IOException) {
+                    false
+                }
+            }
+            val main = root.resolve(language.main)
+            await("the source of the task, ${language.main}", 2.minutes) { main.exists() }
+            assertTrue('$' !in main.readText(), "the template is filled in")
+            await("the run configuration of the task", 1.minutes) { selectedConfiguration()?.getName() == task }
+            assertEquals(CONFIGURATION_TYPE, selectedConfiguration()!!.getType().getId())
+            ok("the task sent to port $port became ${language.main} and the run configuration $task")
+        }
+
+        /** 3, the second half: the solution, with a piece of the library in it. */
+        fun solve() {
+            for (file in language.library) {
+                val target = root.resolve(file.file)
+                Files.createDirectories(target.parent)
+                target.writeText(file.text)
+            }
+            for (file in language.append) {
+                val target = root.resolve(file.file)
+                target.writeText(target.readText() + file.text)
+            }
+            val main = root.resolve(language.main)
+            var text = main.readText()
+            for (edit in language.edits) {
+                assertEquals(1, text.split(edit.find).size - 1, "'${edit.find}' is in ${language.main} once")
+                text = text.replace(edit.find, edit.replace)
+            }
+            main.writeText(text)
+            refresh()
+            ok("the solution is written")
+        }
+
+        /** The IDE sees what was written behind its back, and is done with what that makes it do. */
+        fun refresh() {
+            // File | Reload All from Disk
+            driver.invokeAction("Synchronize")
+            val main = root.resolve(language.main)
+            val file = driver.utility<LocalFileSystemRef>().getInstance().refreshAndFindFileByPath(main.toString())!!
+            await("the IDE to see the solution that was written", 1.minutes) {
+                driver.withReadAction { service<DocumentManagerRef>().getDocument(file)?.getText() } == main.readText()
+            }
+            driver.waitForIndicators(project, 10.minutes)
+        }
+
+        fun selectedConfiguration(): RunSettingsRef? = driver.service<RunManagerRef>(project).getSelectedConfiguration()
+
+        fun descriptors(name: String): List<RunDescriptorRef> =
+            driver.service<RunContentManagerRef>(project).getAllDescriptors().filter { it.getDisplayName() == name }
+
+        /** 4: Run on the configuration of the task, and what the test runner window has then. */
+        fun runTask() {
+            val out = root.resolve(language.tests).resolve("1.out")
+            Files.deleteIfExists(out)
+            // the Run button: the selected configuration, which is the task's
+            act("Run")
+            await("the run of $task to end", 10.minutes) {
+                descriptors(task).any { it.getProcessHandler()?.isProcessTerminated() == true }
+            }
+            val descriptor = descriptors(task).first { it.getProcessHandler()?.isProcessTerminated() == true }
+            val tests = driver.cast(descriptor.getExecutionConsole()!!, ConsoleRef::class).getResultsViewer().getTestsRootNode()
+            // the tree is filled from the output of the process, a moment after it ends
+            await("the test runner to be done", 1.minutes) { !tests.isInProgress() }
+            val leaves = tests.getAllTests().filter { it.isLeaf() }
+            val report = leaves.joinToString { it.getName() + (if (it.isPassed()) " passed" else " FAILED") }
+            assertEquals(0, descriptor.getProcessHandler()!!.getExitCode(), "the exit code of the run; tests: $report")
+            assertTrue(leaves.isNotEmpty() && leaves.all { it.isPassed() }, "every test passed: $report")
+            assertEquals(scenario.output, out.readText(), "${language.tests}/1.out")
+            ok("Run passed in the test runner ($report) and 1.out is the expected output")
+        }
+
+        /** 5: Debug on the configuration of the task stops at a breakpoint in the solution. */
+        fun debug() {
+            val main = root.resolve(language.main)
+            val line = main.readText().lines().indexOf(language.breakpointText)
+            assertTrue(line >= 0, "the line '${language.breakpointText}' is in the solution")
+            // the file is named by its path in the project
+            driver.toggleLineBreakpoint(language.main, line)
+            if (language.id == "cpp") {
+                println("[smoke] " + cmakeState())
+            }
+            act("Debug")
+            try {
+                awaitStop(main, line)
+            } catch (e: AssertionError) {
+                if (dialogs().any { NO_INTERPRETER in it }) {
+                    val works = try {
+                        pickInterpreter()
+                        awaitStop(main, line, 1.minutes)
+                        "with an interpreter picked in that dialog by hand it does stop at the breakpoint"
+                    } catch (again: Throwable) {
+                        "picking an interpreter in that dialog by hand did not help: ${again.message}"
+                    }
+                    throw AssertionError("${e.message}\n($works)", e)
+                }
+                throw e
+            }
+            ok("Debug stopped at ${language.main}:${line + 1}")
+        }
+
+        /** The debugger stops at the line, in a session of the configuration the task was handed to; the session is ended. */
+        fun awaitStop(main: Path, line: Int, timeout: Duration = 5.minutes) {
+            val debugger = driver.service<DebuggerManagerRef>(project)
+            try {
+                await("the debugger to stop at ${language.main}:${line + 1}", timeout) {
+                    val asked = dialogs()
+                    if (asked.isNotEmpty()) {
+                        throw AssertionError("Debug opened a dialog instead of starting:\n" + asked.joinToString("\n"))
+                    }
+                    val refused = driver.getNotifications(project).filter { it.getGroupId() == "Execution" }
+                    if (refused.isNotEmpty()) {
+                        throw AssertionError("Debug did not start: " + refused.joinToString { "${it.getTitle()} ${it.getContent()}" })
+                    }
+                    debugger.getCurrentSession()?.getCurrentPosition() != null
+                }
+            } catch (e: AssertionError) {
+                val sessions = debugger.getDebugSessions().joinToString { it.getSessionName() + (if (it.isStopped()) " (stopped)" else "") }
+                val runs = driver.service<RunContentManagerRef>(project).getAllDescriptors().joinToString {
+                    "${it.getDisplayName()}: " + (it.getProcessHandler()?.let { p -> if (p.isProcessTerminated()) "exit ${p.getExitCode()}" else "running" } ?: "no process")
+                }
+                throw AssertionError("${e.message}\ndebug sessions: [$sessions]\nruns: [$runs]", e)
+            }
+            val session = debugger.getCurrentSession()!!
+            val position = session.getCurrentPosition()!!
+            assertEquals(main.toString(), position.getFile().getPath(), "the file the debugger stopped in")
+            assertEquals(line, position.getLine(), "the line the debugger stopped at (from 0)")
+            assertTrue(session.isSuspended(), "the session is suspended")
+            assertEquals("$task (debug)", session.getSessionName(), "the session is of the configuration the task was handed to")
+            driver.withContext(OnDispatcher.EDT) { session.stop() }
+            await("the debug session to end", 2.minutes) { debugger.getDebugSessions().isEmpty() }
+        }
+
+        /**
+         * In the dialog PyCharm shows for a configuration that has no interpreter: the first interpreter it
+         * offers, and Debug. Tells what else of the hand-over works when this one thing is put right.
+         */
+        fun pickInterpreter() {
+            val dialog = driver.ui.x("//div[@class='MyDialog']")
+            val combos = dialog.xx(JComboBoxUiComponent::class.java) { byType("javax.swing.JComboBox") }.list()
+            val interpreters = combos.firstOrNull { combo -> combo.listValues().any { ".venv" in it || "Python 3" in it } }
+                ?: throw AssertionError("no list of interpreters in the dialog; lists: " + combos.map { it.listValues() })
+            val values = interpreters.listValues()
+            println("[smoke] interpreters offered: $values")
+            interpreters.selectItem(values.first { ".venv" in it || "Python 3" in it })
+            dialog.x { and(byType("javax.swing.JButton"), byAccessibleName("Debug")) }.click()
+        }
+
+        /**
+         * Copy Source builds the task, which writes the submission, and puts it on the clipboard. The file
+         * is left as the run made it: cargo has no reason to write it again if it is removed.
+         */
+        fun copySource() {
+            val submission = root.resolve(language.submission)
+            act("copySource")
+            try {
+                await("Copy Source to say it is done", 10.minutes) { notifications().contains("copied to the clipboard") }
+            } catch (e: AssertionError) {
+                throw AssertionError("${e.message}\nnotifications:\n${notifications()}", e)
+            }
+            val source = submission.readText()
+            for (text in language.submissionHas) {
+                assertTrue(text in source, "the submission has '$text'")
+            }
+            for (text in language.submissionLacks) {
+                assertTrue(text !in source, "the submission has no '$text'")
+            }
+            val clipboard = driver.utility<ClipboardUtilRef>().getTextInClipboard()
+            assertEquals(source, clipboard, "the clipboard")
+            ok("Copy Source wrote ${language.submission} and put it on the clipboard")
+        }
+
+        /**
+         * A button of the toolbar is pressed, once the IDE is done with what it is doing: while it indexes,
+         * the actions of CHelper are not there ("will be available once project analysis is finished").
+         */
+        fun act(action: String) {
+            driver.waitForIndicators(project, 10.minutes)
+            driver.invokeAction(action, false)
+        }
+
+        /** What CLion knows of the CMake project, which is where it takes the program to debug from. */
+        fun cmakeState(): String = try {
+            val workspace = driver.utility<CMakeWorkspaceRef>().getInstance(project)
+            "CLion's CMake workspace: initialized=${workspace.isInitialized()}, targets=${workspace.getModelTargets().map { it.getName() }}"
+        } catch (e: Throwable) {
+            "CLion's CMake workspace could not be asked: ${e.message?.lineSequence()?.firstOrNull { it.isNotBlank() }}"
+        }
+
+        /** Cancel in every dialog that is open, so that the IDE can be closed. */
+        fun closeDialogs() {
+            try {
+                for (dialog in driver.ui.xx("//div[@class='MyDialog']").list()) {
+                    dialog.x { byAccessibleName("Cancel") }.click()
+                }
+            } catch (e: Throwable) {
+                println("[smoke] could not close a dialog: ${e.message}")
+            }
+        }
+
+        fun notifications(): String = (driver.getNotifications(project) + driver.getNotifications(null)).joinToString("\n") { "  [${it.getGroupId()}] ${it.getTitle()} ${it.getContent()}" }
+    }
+
+    companion object {
+        const val PLUGIN_ID = "CHelper"
+        const val CONFIGURATION_TYPE = "CHelperRustTask"
+        const val CLION_WIZARD = "Open Project Wizard"
+
+        /** What PyCharm says in the dialog of a configuration it cannot run for want of an interpreter. */
+        const val NO_INTERPRETER = "<No interpreter>"
+
+        /** What the settings dialog calls the languages. */
+        val TITLES = mapOf("rust" to "Rust", "cpp" to "C++", "python" to "Python")
+
+        /** What tells an error of the plugin from the other errors an IDE has in its log. */
+        val PLUGIN_MARKS = listOf("net.egork.", "Plugin: $PLUGIN_ID]", "plugin $PLUGIN_ID")
+        private val LOG_LINE = Regex("^\\d{4}-\\d{2}-\\d{2} [\\d:,]+ \\[ *\\d+] +(\\w+) ")
+
+        fun await(what: String, timeout: Duration, condition: () -> Boolean) {
+            val deadline = System.nanoTime() + timeout.inWholeNanoseconds
+            while (true) {
+                if (condition()) {
+                    return
+                }
+                if (System.nanoTime() > deadline) {
+                    throw AssertionError("Waited $timeout for $what")
+                }
+                Thread.sleep(500)
+            }
+        }
+    }
+}

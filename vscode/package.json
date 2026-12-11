@@ -98,6 +98,7 @@
     "compile": "tsc -p . --noEmit && npm run starter && esbuild src/extension.ts --bundle --outfile=dist/extension.js --external:vscode --format=cjs --platform=node --target=node18",
     "test": "tsc -p tsconfig.test.json && node --test out/test/core.test.js",
     "integration": "npm run compile && tsc -p tsconfig.test.json && node out/test/integration/run.js",
+    "smoke": "npm run compile && tsc -p tsconfig.test.json && node out/test/smoke/smoke.js",
     "package": "npm run compile && vsce package --no-dependencies",
     "vscode:prepublish": "npm run compile"
   },
@@ -107,6 +108,7 @@
     "@vscode/test-electron": "^2.4.0",
     "@vscode/vsce": "^3.0.0",
     "esbuild": "^0.24.0",
+    "playwright-core": "^1.66.0",
     "typescript": "^5.5.0"
   }
 }

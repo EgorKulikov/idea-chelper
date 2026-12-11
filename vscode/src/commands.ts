@@ -1,6 +1,6 @@
 import * as path from 'path';
 import { Workspace } from './workspace';
-import { Description, disabledTests } from './tasks';
+import { Description, disabledTests, load } from './tasks';
 
 /**
  * The commands a project is run by. Building and testing are the business of the project: a cargo
@@ -49,6 +49,17 @@ function isRelease(description: Description | null): boolean {
     return description?.release === true || description?.release === 'true';
 }
 
+/**
+ * The arguments for cargo of a Rust task, the ones of the project and then its own. Which build it is is
+ * the switch's to say: `--release` among them is dropped, and a `--profile` there is the build whatever
+ * the switch says.
+ */
+function cargoArguments(workspace: Workspace, description: Description | null): { extra: string[]; profile: boolean } {
+    const own = typeof description?.cargoArguments === 'string' ? description.cargoArguments : '';
+    const extra = splitArguments(workspace.settings.arguments + ' ' + own).filter(argument => argument !== '--release' && argument !== '-r');
+    return { extra, profile: extra.some(argument => argument === '--profile' || argument.startsWith('--profile=')) };
+}
+
 function cmake(workspace: Workspace, task: string, action: string, release: boolean): string[] {
     const command = ['cmake', `-DTASK=${task}`, `-DACTION=${action}`, `-DCONFIG=${release ? 'Release' : 'Debug'}`];
     if (workspace.settings.arguments.trim() !== '') {
@@ -70,9 +81,12 @@ export function runCommand(workspace: Workspace, task: string, description: Desc
         case 'python':
             return [...pythonCommand(workspace, platform), 'tools/chelper.py', 'run', task];
         default: {
-            const own = typeof description?.cargoArguments === 'string' ? description.cargoArguments : '';
-            const extra = splitArguments(workspace.settings.arguments + ' ' + own).filter(argument => argument !== '--release' && argument !== '-r');
-            const profile = extra.some(argument => argument === '--profile' || argument.startsWith('--profile='));
+            const { extra, profile } = cargoArguments(workspace, description);
+            if (workspace.processTester) {
+                // the tester is run, and builds the task itself, with the arguments for cargo after a -- of their own
+                return ['cargo', 'run', '--quiet', '--package', 'tester', '--', 'run', task, ...(release && !profile ? ['--release'] : []),
+                    ...(extra.length === 0 ? [] : ['--', ...extra])];
+            }
             return ['cargo', 'run', ...(release && !profile ? ['--release'] : []), ...extra, '--package', task, '--bin', task];
         }
     }
@@ -151,7 +165,8 @@ export function builtDirectory(workspace: Workspace): string {
 /**
  * What debugging a task takes, as a launch configuration for the debugger of the language: CodeLLDB for
  * Rust, the Python debugger for Python, and for C++ CodeLLDB if it is there, the C++ tools otherwise.
- * A Rust task tests itself and is told which tests to run; the others read the test as their input.
+ * The solution reads the test as its input; a Rust task of a project whose tester is a library tests
+ * itself, and is told which tests to run.
  *
  * @param lldb whether CodeLLDB is installed
  */
@@ -179,6 +194,15 @@ export function debugConfiguration(workspace: Workspace, task: string, test: str
             };
         }
         default:
+            if (workspace.processTester) {
+                // the solution itself is debugged, in the debug build, with nothing of the tester around it
+                const { extra } = cargoArguments(workspace, load(workspace, task));
+                return {
+                    type: 'lldb', request: 'launch', name, cwd: workspace.root,
+                    cargo: { args: ['build', ...extra, '--package', task, '--bin', task], filter: { name: task, kind: 'bin' } },
+                    env: { RUST_BACKTRACE: '1' }, stdio: input === null ? null : [input, null, null],
+                };
+            }
             return {
                 type: 'lldb', request: 'launch', name, cwd: workspace.root,
                 cargo: { args: ['build', '--package', task, '--bin', task], filter: { name: task, kind: 'bin' } },

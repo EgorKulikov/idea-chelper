@@ -88,7 +88,11 @@ async function open(file: string, line = 1, column = 1, beside = false): Promise
 
 // ---- the project ----
 
-async function setup(): Promise<void> {
+/**
+ * Makes the folder a project. The language is asked for, unless it is given: a test, or a key binding,
+ * may name it.
+ */
+async function setup(given?: unknown): Promise<void> {
     const root = folder();
     if (root === null) {
         vscode.window.showWarningMessage('Open the folder of the project first.');
@@ -104,15 +108,23 @@ async function setup(): Promise<void> {
                 'here it is Rust, C++ and Python.');
             return;
         }
-        const picked = await vscode.window.showQuickPick(LANGUAGES.map(known => ({
-            label: known.title,
-            description: isFile(path.join(root, known.manifest)) ? `the folder has ${known.manifest}` : undefined,
-            language: known,
-        })), { placeHolder: 'The language of the tasks of this project' });
-        if (picked === undefined) {
-            return;
+        if (typeof given === 'string') {
+            language = LANGUAGES.find(known => known.id === given.trim().toLowerCase());
+            if (language === undefined) {
+                vscode.window.showWarningMessage(`CHelper has no projects of ${given}: it is ${LANGUAGES.map(known => known.id).join(', ')}.`);
+                return;
+            }
+        } else {
+            const picked = await vscode.window.showQuickPick(LANGUAGES.map(known => ({
+                label: known.title,
+                description: isFile(path.join(root, known.manifest)) ? `the folder has ${known.manifest}` : undefined,
+                language: known,
+            })), { placeHolder: 'The language of the tasks of this project' });
+            if (picked === undefined) {
+                return;
+            }
+            language = picked.language;
         }
-        language = picked.language;
     }
     const settings = new Settings(language, properties);
     try {
@@ -463,11 +475,12 @@ async function submit(): Promise<void> {
     }
 }
 
-async function debug(task?: string, test?: string | null): Promise<void> {
+/** Starts the debugger on a task reading a test, the first one if none is named. Resolves to whether it started. */
+async function debug(task?: string, test?: string | null): Promise<boolean> {
     const workspace = requireProject();
     task = task ?? (workspace && await requireTask(workspace)) ?? undefined;
     if (!workspace || !task) {
-        return;
+        return false;
     }
     await vscode.workspace.saveAll(false);
     if (test === undefined || test === null) {
@@ -479,7 +492,7 @@ async function debug(task?: string, test?: string | null): Promise<void> {
         : workspace.language.id === 'rust' ? ['vadimcn.vscode-lldb'] : ['vadimcn.vscode-lldb', 'ms-vscode.cpptools'];
     if (!needed.some(id => vscode.extensions.getExtension(id) !== undefined)) {
         vscode.window.showWarningMessage(`Debugging a ${workspace.language.title} task needs a debugger extension: ${needed.join(' or ')}`);
-        return;
+        return false;
     }
     const build = debugBuildCommand(workspace, task);
     if (build !== null) {
@@ -488,11 +501,11 @@ async function debug(task?: string, test?: string | null): Promise<void> {
             output.appendLine(plain(built.text));
             output.show();
             vscode.window.showErrorMessage(`${task} could not be built`);
-            return;
+            return false;
         }
     }
     const root = vscode.workspace.workspaceFolders?.find(candidate => candidate.uri.fsPath === workspace.root);
-    await vscode.debug.startDebugging(root, debugConfiguration(workspace, task, test, lldb) as unknown as vscode.DebugConfiguration);
+    return await vscode.debug.startDebugging(root, debugConfiguration(workspace, task, test, lldb) as unknown as vscode.DebugConfiguration);
 }
 
 // ---- the archive ----
@@ -524,9 +537,22 @@ async function remove(workspace: Workspace, names: string[], mode: tasks.Archive
     }
 }
 
-async function archive(): Promise<void> {
+const ARCHIVE_MODES: tasks.ArchiveMode[] = ['solution', 'solutionAndTests', 'delete'];
+
+/**
+ * Archives tasks. Which ones and how is asked for, unless both are given: the names of the tasks, and
+ * "solution", "solutionAndTests" or "delete".
+ */
+async function archive(given?: unknown, how?: unknown): Promise<void> {
     const workspace = requireProject();
     if (workspace === null) {
+        return;
+    }
+    if (Array.isArray(given) && ARCHIVE_MODES.includes(how as tasks.ArchiveMode)) {
+        const known = given.filter((name): name is string => typeof name === 'string' && workspace.hasTask(name));
+        if (known.length > 0) {
+            await remove(workspace, known, how as tasks.ArchiveMode);
+        }
         return;
     }
     const contests = tasks.contests(workspace);
@@ -569,16 +595,18 @@ async function deleteTask(): Promise<void> {
     }
 }
 
-async function restore(): Promise<void> {
+/** Makes archived solutions tasks again. The files are asked for, unless their paths are given. */
+async function restore(given?: unknown): Promise<void> {
     const workspace = requireProject();
     if (workspace === null) {
         return;
     }
-    const files = await vscode.window.showOpenDialog({
-        defaultUri: vscode.Uri.file(fs.existsSync(workspace.archive) ? workspace.archive : workspace.root),
-        canSelectMany: true, openLabel: 'Restore', title: 'The archived solutions to make tasks again',
-        filters: { [workspace.language.title]: [workspace.language.extension] },
-    });
+    const files = Array.isArray(given) ? given.filter((file): file is string => typeof file === 'string').map(file => vscode.Uri.file(file))
+        : await vscode.window.showOpenDialog({
+            defaultUri: vscode.Uri.file(fs.existsSync(workspace.archive) ? workspace.archive : workspace.root),
+            canSelectMany: true, openLabel: 'Restore', title: 'The archived solutions to make tasks again',
+            filters: { [workspace.language.title]: [workspace.language.extension] },
+        });
     const bare: string[] = [];
     for (const file of files ?? []) {
         try {
@@ -618,7 +646,13 @@ async function toggleListener(): Promise<void> {
     }
 }
 
-export async function activate(context: vscode.ExtensionContext): Promise<void> {
+/** What the extension shows of itself to who activates it: its own tests ask it what a run ended with. */
+export interface Api {
+    /** The tests that failed in the run that was started last, each as `<task>/<test>`. */
+    failedTests(): string[];
+}
+
+export async function activate(context: vscode.ExtensionContext): Promise<Api> {
     starterDirectory = path.join(context.extensionPath, 'starter');
     output = vscode.window.createOutputChannel('CHelper');
     taskStatus = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 10);
@@ -632,7 +666,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         }
     });
     testing = new Testing(project, (task, test) => debug(task, test));
-    const commands: Record<string, () => unknown> = {
+    const commands: Record<string, (...given: unknown[]) => unknown> = {
         'chelper.setup': setup,
         'chelper.newTask': newTask,
         'chelper.run': () => run(false),
@@ -668,6 +702,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
             }
         }));
     await projectChanged();
+    return { failedTests: () => [...(testing?.lastFailed ?? [])] };
 }
 
 export function deactivate(): void {

@@ -227,6 +227,14 @@ function isTakenTarget(name: string): boolean {
             .some(suffix => name.endsWith(suffix));
 }
 
+/**
+ * Whether a task of that name would have the name of a part of another: where the parts of a Rust task
+ * are programs, the checker of the task a is the program a_checker.
+ */
+function isPartName(workspace: Workspace, name: string): boolean {
+    return workspace.processTester && parts(workspace).some(part => name.endsWith('_' + part));
+}
+
 function isSameTask(existing: Description, created: Description): boolean {
     const url = text(existing, 'url');
     if (url !== '' && text(created, 'url') !== '') {
@@ -249,10 +257,11 @@ export function create(workspace: Workspace, source: Description): Created {
     const base = taskName(text(task, 'name'));
     let name = base;
     let suffix = 2;
-    while (manifest.some(line => line.includes(`"${workspace.member(name)}"`)) || fs.existsSync(workspace.taskDirectory(name)) ||
-        (cpp && isTakenTarget(name))) {
-        // a directory that is there already is this task only if it says so
-        if (rust || fs.existsSync(workspace.taskDirectory(name))) {
+    const listed = (candidate: string) => manifest.some(line => line.includes(`"${workspace.member(candidate)}"`));
+    while (listed(name) || fs.existsSync(workspace.taskDirectory(name)) || (cpp && isTakenTarget(name)) || isPartName(workspace, name)) {
+        // a task that is there already is this task only if it says so; a name that is only in the way
+        // of the build is no task
+        if (listed(name) || fs.existsSync(workspace.taskDirectory(name))) {
             const existing = load(workspace, name);
             if (existing === null || isSameTask(existing, task)) {
                 return { task: name, line: 0, column: 0, existed: true };
@@ -409,7 +418,14 @@ export function title(part: string): string {
     return spaced.charAt(0).toUpperCase() + spaced.slice(1);
 }
 
+/**
+ * The file of a part. Where the tester runs programs, a part of a Rust task is a program of its crate,
+ * named after the task so that no two programs of the project have one name.
+ */
 export function partFile(workspace: Workspace, task: string, part: string): string {
+    if (workspace.processTester) {
+        return path.join(workspace.sourceDirectory(task), 'bin', `${task}_${part}${workspace.sourceExtension}`);
+    }
     return path.join(workspace.sourceDirectory(task), part + workspace.sourceExtension);
 }
 
@@ -425,6 +441,7 @@ export function createPart(workspace: Workspace, task: string, part: string): st
         if (template === null) {
             throw new Error(`${workspace.settings.templatesDirectory}/parts/${part}${workspace.sourceExtension} not found`);
         }
+        fs.mkdirSync(path.dirname(file), { recursive: true });
         fs.writeFileSync(file, template);
     }
     return file;
@@ -528,12 +545,18 @@ function libraryTestTemplate(workspace: Workspace): string | null {
 }
 
 /**
- * Whether the project is set up for tasks to be archived as tests. A Rust one says how a task becomes a
- * test with a template; in a C++ or Python one the task is kept as it is, in the directory of the
- * tests, and the tools of the project run every task there as a test.
+ * Whether the project is set up for tasks to be archived as tests. A Rust one whose tester is a library
+ * says how a task becomes a test with a template; in the others the task is kept in the directory of
+ * the tests, and the tools of the project run every task there as a test.
  */
 export function canArchiveWithTests(workspace: Workspace): boolean {
-    return workspace.language.id !== 'rust' ? workspace.libraryTests !== null : libraryTestTemplate(workspace) !== null;
+    return workspace.language.id !== 'rust' || workspace.processTester ? workspace.libraryTests !== null
+        : libraryTestTemplate(workspace) !== null;
+}
+
+/** Where the sources of the tasks that are kept as tests are: the examples of the crate the tests are of. */
+function keptSources(tests: string): string {
+    return path.join(path.dirname(path.resolve(tests)), 'examples');
 }
 
 const FEATURE = 'feature\\s*=\\s*"[^"]*"';
@@ -544,8 +567,8 @@ function attribute(condition: string): string {
 }
 
 /**
- * A Rust task as one source file that stands on its own outside its crate, for the library_test
- * template: its main.rs with the modules it keeps in other files of its src directory put in place, and
+ * A Rust task as one source file that stands on its own outside its crate, to be kept as a test (an
+ * example of the library, or what the library_test template is filled with): its main.rs with the modules it keeps in other files of its src directory put in place, and
  * with the conditions that only its own build knows settled. Those are `#[cfg(feature = "...")]`, which
  * holds here, `#[cfg(<part>)]`, which holds if the task has that part, and `#[cfg(not(...))]` of either.
  * A source that uses a feature or a part in another way is refused.
@@ -645,8 +668,9 @@ export function archiveFolder(workspace: Workspace, task: Description | null): s
 /**
  * Removes a task. Unless it is just deleted, the solution is kept in the archive, with the other source
  * files of the task as `<task>_<file>` and its description with its tests as `<task>.json`. With tests,
- * the task also becomes a test: a Rust one through the library_test template of the project, a C++ or
- * Python one by being kept as it is in the directory of the tests.
+ * the task also becomes a test: a C++ or Python one by being kept as it is in the directory of the tests,
+ * a Rust one as an example of the crate that directory is in, with its description and tests in the
+ * directory (through the library_test template instead, in a project whose tester is a library).
  */
 export function archive(workspace: Workspace, name: string, mode: ArchiveMode): void {
     const rust = workspace.language.id === 'rust';
@@ -658,9 +682,26 @@ export function archive(workspace: Workspace, name: string, mode: ArchiveMode): 
         // the test is made first: a task that cannot become one is left as it is
         let kept: string | null = null;
         let test: string | null = null;
+        // where the tester runs programs, a Rust task is kept as an example of the library, a program
+        // that is built with it, next to its description and its tests
+        let example: string | null = null;
         if (mode === 'solutionAndTests') {
             const tests = workspace.libraryTests;
-            if (rust) {
+            if (workspace.processTester) {
+                if (tests === null) {
+                    throw new Error('The project does not say where tasks are kept as tests: enableUnitTests and ' +
+                        'testDirectory of chelper.properties');
+                }
+                if (fs.existsSync(path.join(tests, name)) || fs.existsSync(path.join(keptSources(tests), name + '.rs'))) {
+                    throw new Error(`it cannot be archived with tests: there is a test called ${name} already. ` +
+                        'Archive it without them');
+                }
+                try {
+                    example = standaloneSource(workspace, name);
+                } catch (error) {
+                    throw new Error(`it cannot be archived with tests: ${(error as Error).message}. Archive it without them`);
+                }
+            } else if (rust) {
                 const template = libraryTestTemplate(workspace);
                 if (template === null || tests === null) {
                     throw new Error('The project does not say how a task becomes a test: it needs the library_test.rs ' +
@@ -696,6 +737,30 @@ export function archive(workspace: Workspace, name: string, mode: ArchiveMode): 
                 writeLines(path.join(folder, `${name}_${file}`), lines(full));
             }
         }
+        // the parts that are programs have the name of the task in theirs already
+        const programs = workspace.processTester
+            ? parts(workspace).map(part => partFile(workspace, name, part)).filter(file => isFile(file)) : [];
+        for (const file of programs) {
+            writeLines(path.join(folder, path.basename(file)), lines(file));
+        }
+        if (example !== null) {
+            const tests = workspace.libraryTests!;
+            const sources = keptSources(tests);
+            fs.mkdirSync(sources, { recursive: true });
+            fs.mkdirSync(path.join(tests, name, 'tests'), { recursive: true });
+            fs.writeFileSync(path.join(sources, name + '.rs'), example + '\n');
+            for (const file of programs) {
+                fs.copyFileSync(file, path.join(sources, path.basename(file)), fs.constants.COPYFILE_EXCL);
+            }
+            fs.writeFileSync(path.join(tests, name, 'task.json'), JSON.stringify(description, null, 2) + '\n');
+            if (isDirectory(path.join(directory, 'tests'))) {
+                for (const file of fs.readdirSync(path.join(directory, 'tests'))) {
+                    if (isFile(path.join(directory, 'tests', file)) && !file.endsWith('.out')) {
+                        fs.copyFileSync(path.join(directory, 'tests', file), path.join(tests, name, 'tests', file));
+                    }
+                }
+            }
+        }
         if (test !== null) {
             const tests = workspace.libraryTests!;
             fs.mkdirSync(tests, { recursive: true });
@@ -728,12 +793,18 @@ export function archive(workspace: Workspace, name: string, mode: ArchiveMode): 
 
 /**
  * The other source files a task may have been archived with: for Rust the modules its source keeps in
- * files of their own, for the rest the parts the project has templates for.
+ * files of their own, and the parts where those are programs; for the rest the parts the project has
+ * templates for.
  */
 function modules(workspace: Workspace, source: string): string[] {
     if (workspace.language.id !== 'rust') {
         return parts(workspace);
     }
+    return [...new Set([...declaredModules(source), ...(workspace.processTester ? parts(workspace) : [])])];
+}
+
+/** The modules a Rust source keeps in files of their own. */
+function declaredModules(source: string): string[] {
     return [...source.matchAll(new RegExp(MODULE, 'gm'))].map(found => found[3]);
 }
 
@@ -853,10 +924,15 @@ export function restore(workspace: Workspace, file: string): Restored {
             fs.writeFileSync(path.join(directory, 'Cargo.toml'), cargo);
         }
         writeLines(workspace.mainFile(name), main);
+        const declared = rust ? declaredModules(main.join('\n')) : [];
         for (const module of modules(workspace, main.join('\n'))) {
             const archived = path.join(folder, `${name}_${module}${extension}`);
             if (isFile(archived)) {
-                writeLines(path.join(workspace.sourceDirectory(name), module + extension), lines(archived));
+                // a module of the solution is a file next to it; a part that is a program has a place of its own
+                const restored = workspace.processTester && !declared.includes(module) ? partFile(workspace, name, module)
+                    : path.join(workspace.sourceDirectory(name), module + extension);
+                fs.mkdirSync(path.dirname(restored), { recursive: true });
+                writeLines(restored, lines(archived));
             }
         }
         const tester = rust ? readOrNull(path.join(templates, 'tester.rs')) : null;

@@ -1,0 +1,95 @@
+# Publishing the plugin and the extension
+
+Status on 2026-12-11: the Gradle configuration and the workflow are written, nothing has run, nothing is
+pushed or published. The steps under "To do" need accounts and secrets only the owner can set up.
+
+## How it works
+
+Pushing a version tag runs `.github/workflows/publish.yml`. The tag gives the version of both the plugin
+and the extension, and its minor number says which channel:
+
+| Tag | Channel | JetBrains Marketplace | Visual Studio Marketplace / Open VSX |
+|---|---|---|---|
+| `v5.2.0` (even minor) | release | default (stable) channel | regular version |
+| `v5.1.3` (odd minor) | beta | channel `beta` | pre-release version |
+
+Odd and even because Visual Studio Code takes only `major.minor.patch` and offers the highest version, so
+a beta has to be a number of its own that a later release is above. With this scheme the betas before the
+first new release are 5.1.x and the first stable one is 5.2.0 (5.0.0 is skipped).
+
+The workflow:
+
+1. runs the tests (`tests.yml`);
+2. `./gradlew publishPlugin -PchelperVersion=<version> [-PchelperChannel=beta]`;
+3. packages the extension with that version, `vsce publish --oidc` and `ovsx publish` (with `--pre-release`
+   for a beta);
+4. creates a GitHub release with the plugin zip and the vsix.
+
+A marketplace whose secret or switch is missing is skipped, so the steps below can be done one at a time.
+
+## To do
+
+### JetBrains Marketplace
+
+- [ ] Create a token at <https://plugins.jetbrains.com/author/me/tokens> and add it to the repository as
+      the secret `PUBLISH_TOKEN`.
+- [ ] Optional, signing (an unsigned plugin shows a warning when it is installed). Generate a key and a
+      certificate:
+
+      ```
+      openssl genpkey -aes-256-cbc -algorithm RSA -out private_encrypted.pem -pkeyopt rsa_keygen_bits:4096
+      openssl rsa -in private_encrypted.pem -out private.pem
+      openssl req -key private.pem -new -x509 -days 365 -out chain.crt
+      ```
+
+      and add, Base64-encoded, `chain.crt` as the secret `CERTIFICATE_CHAIN`, `private.pem` as
+      `PRIVATE_KEY`, and the password as `PRIVATE_KEY_PASSWORD`.
+- [ ] Tell beta users the repository to add under Settings → Plugins → Manage Plugin Repositories:
+      `https://plugins.jetbrains.com/plugins/beta/list`.
+
+The plugin is on the Marketplace already, so the rule that the first upload is manual is met. One version
+cannot be uploaded twice. Updates reach users after JetBrains has verified them.
+
+### Visual Studio Marketplace
+
+- [ ] Create a publisher at <https://marketplace.visualstudio.com/manage>.
+- [ ] Put its id into `vscode/package.json` as `publisher` (it is the placeholder `egork` now).
+- [ ] In the publisher, Trusted Publishing → Create: repository owner `EgorKulikov`, repository
+      `idea-chelper`, workflow `publish.yml`, environment empty.
+- [ ] Set the repository variable `VSCODE_MARKETPLACE` to `true`.
+
+No token is involved: the workflow proves who it is (`id-token: write`, `vsce publish --oidc`). Publishing
+with an Azure DevOps token is on its way out: global tokens are retired on January 27, 2027 according to
+Microsoft's blog (the Visual Studio Code documentation still says December 1, 2026).
+
+### Open VSX (VSCodium, Cursor and other forks)
+
+- [ ] An eclipse.org account whose GitHub user name is yours; log in to <https://open-vsx.org> with GitHub,
+      "Log in with Eclipse", and agree to the publisher agreement.
+- [ ] A token at <https://open-vsx.org/user-settings/tokens>; add it as the secret `OVSX_TOKEN`.
+- [ ] `npx ovsx create-namespace <publisher id> -p <token>`.
+
+Not confirmed: that `ovsx publish` takes `--pre-release`. If it does not, the workflow step for a beta fails
+and that flag has to go.
+
+### Before the first release of the extension
+
+- [ ] A licence file (the README says LGPL; no version is stated anywhere).
+- [ ] An icon of 128×128 or more (`icon` in `vscode/package.json`).
+- [ ] Decide: are odd/even minors fine, with 5.2.0 as the first stable version? The alternative is separate
+      version numbers for the plugin and the extension.
+- [ ] Decide: betas only from tags, or also from every push to a `beta` branch?
+
+## Trying it
+
+- A beta first: `git tag v5.1.0 && git push origin v5.1.0`.
+- Locally, without publishing: `./gradlew buildPlugin -PchelperVersion=5.1.0` and, in `vscode/`,
+  `npx @vscode/vsce package --no-dependencies --pre-release`.
+
+## Sources
+
+- <https://plugins.jetbrains.com/docs/intellij/publishing-plugin.html>
+- <https://plugins.jetbrains.com/docs/intellij/plugin-signing.html>
+- <https://code.visualstudio.com/api/working-with-extensions/publishing-extension>
+- <https://devblogs.microsoft.com/devops/retirement-of-global-personal-access-tokens-in-azure-devops>
+- <https://github.com/eclipse/openvsx/wiki/Publishing-Extensions>

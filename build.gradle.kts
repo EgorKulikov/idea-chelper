@@ -7,7 +7,8 @@ plugins {
 }
 
 group = "net.egork"
-version = "5.0.0"
+// the publishing workflow gives the version of the tag it runs for
+version = providers.gradleProperty("chelperVersion").getOrElse("5.0.0")
 
 repositories {
     mavenCentral()
@@ -57,6 +58,18 @@ intellijPlatform {
             sinceBuild = "263"
             untilBuild = provider { null }
         }
+    }
+    // ./gradlew publishPlugin, see .github/workflows/publish.yml: the token of JetBrains Marketplace, and the
+    // channel, "beta" for one that only those who added the beta repository get; no channel is a release
+    publishing {
+        token = providers.environmentVariable("PUBLISH_TOKEN")
+        channels = providers.gradleProperty("chelperChannel").map { listOf(it) }.orElse(emptyList())
+    }
+    // signed when the certificate is given (Base64 of the files, as the Marketplace documentation has it)
+    signing {
+        certificateChain = providers.environmentVariable("CERTIFICATE_CHAIN")
+        privateKey = providers.environmentVariable("PRIVATE_KEY")
+        password = providers.environmentVariable("PRIVATE_KEY_PASSWORD")
     }
     pluginVerification {
         ides {

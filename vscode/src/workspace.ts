@@ -204,6 +204,16 @@ export class Workspace {
         return task !== '' && isFile(this.mainFile(task));
     }
 
+    /**
+     * Whether the tester of a Rust project is a program that runs a solution as a process of its own, on
+     * the standard streams, as the testers of the other languages do. The parts of a task are programs
+     * too then. In an older project, and in one of the command line tool, the tester is a library the
+     * task calls, with its parts as modules.
+     */
+    get processTester(): boolean {
+        return this.language.id === 'rust' && isFile(path.join(this.root, 'tester', 'src', 'main.rs'));
+    }
+
     /** The names of the tasks, in alphabetical order. */
     taskNames(): string[] {
         if (!isDirectory(this.tasks)) {

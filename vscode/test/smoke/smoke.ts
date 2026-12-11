@@ -1,0 +1,155 @@
+import * as assert from 'node:assert/strict';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import { downloadAndUnzipVSCode } from '@vscode/test-electron';
+import { Page, _electron as electron } from 'playwright-core';
+
+/**
+ * The extension as a person uses it, in a real Visual Studio Code that is driven through its window and
+ * not through its commands: the command palette, the quick picks, the editor, the status bar and the
+ * Testing view. One Python task is made, written, run and seen to pass. The scenario of ../integration
+ * is the thorough one; this says that the things one clicks are there and do what they say.
+ */
+const CACHE = path.join(os.homedir(), '.cache', 'chelper-vscode-test');
+const SOLUTION = 'print(sum(map(int, input().split())))';
+
+async function until(what: string, condition: () => boolean | Promise<boolean>, timeout = 30000): Promise<void> {
+    const end = Date.now() + timeout;
+    while (Date.now() < end) {
+        if (await condition()) {
+            return;
+        }
+        await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    throw new Error('It did not happen: ' + what);
+}
+
+/** Runs a command by its title, from the command palette. */
+async function command(window: Page, title: string): Promise<void> {
+    await window.keyboard.press('F1');
+    const input = window.locator('.quick-input-widget .quick-input-box input');
+    await input.waitFor({ state: 'visible' });
+    await input.fill('>' + title);
+    await window.locator('.quick-input-widget .quick-input-list .monaco-list-row.focused', { hasText: title }).waitFor();
+    await window.keyboard.press('Enter');
+}
+
+/** Answers the quick pick or the input box that is asking for the thing the placeholder names. */
+async function answer(window: Page, asked: string, text: string): Promise<void> {
+    const input = window.locator('.quick-input-widget .quick-input-box input');
+    await window.locator('.quick-input-widget', { hasText: asked }).or(window.locator(`.quick-input-widget:has(input[placeholder*="${asked}"])`))
+        .first().waitFor({ state: 'visible' });
+    await input.fill(text);
+    if (await window.locator('.quick-input-widget .quick-input-list .monaco-list-row').count() > 0) {
+        await window.locator('.quick-input-widget .quick-input-list .monaco-list-row.focused', { hasText: text }).waitFor();
+    }
+    await window.keyboard.press('Enter');
+}
+
+async function main(): Promise<void> {
+    if (process.platform !== 'win32' && require('child_process').spawnSync('python3', ['--version']).error !== undefined) {
+        console.log('[chelper smoke] SKIPPED: python3 not found on this machine');
+        return;
+    }
+    const extension = path.resolve(__dirname, '..', '..', '..');
+    const executable = await downloadAndUnzipVSCode({ cachePath: CACHE });
+    const work = fs.mkdtempSync(path.join(os.tmpdir(), 'chelper-vscode-smoke-'));
+    const root = path.join(work, 'project');
+    fs.mkdirSync(path.join(root, '.vscode'), { recursive: true });
+    // a port of its own, and an editor that leaves what is typed as it is typed
+    fs.writeFileSync(path.join(root, '.vscode', 'settings.json'), JSON.stringify({
+        'chelper.port': 14244,
+        'editor.autoClosingBrackets': 'never',
+        'editor.autoClosingQuotes': 'never',
+        'editor.quickSuggestions': { other: 'off', comments: 'off', strings: 'off' },
+        'editor.suggestOnTriggerCharacters': false,
+        'editor.wordBasedSuggestions': 'off',
+        'editor.inlineSuggest.enabled': false,
+        'editor.autoIndent': 'none',
+    }, null, 2));
+    const app = await electron.launch({
+        executablePath: executable,
+        args: [root, '--extensionDevelopmentPath=' + extension, '--disable-extensions', '--disable-gpu', '--no-sandbox',
+            '--disable-workspace-trust', '--skip-welcome', '--skip-release-notes', '--disable-updates',
+            '--extensions-dir=' + path.join(work, 'extensions'), '--user-data-dir=' + path.join(work, 'user')],
+        timeout: 120000,
+    });
+    const steps: string[] = [];
+    const step = async (name: string, body: () => Promise<void>): Promise<void> => {
+        await body();
+        steps.push(name);
+        console.log(`[chelper smoke] ${name}: passed`);
+    };
+    let window: Page | undefined;
+    try {
+        window = await app.firstWindow();
+        const page = window;
+        page.setDefaultTimeout(30000);
+        await page.locator('.monaco-workbench').waitFor();
+        const tab = (name: string) => page.locator('.tabs-container .tab.active', { hasText: name });
+        const main = path.join(root, 'tasks', 'sum', 'main.py');
+
+        await step('1. the command palette sets the project up', async () => {
+            await command(page, 'CHelper: Set Up Project');
+            await answer(page, 'The language of the tasks of this project', 'Python');
+            await tab('chelper.properties').waitFor();
+            assert.ok(fs.existsSync(path.join(root, 'tools', 'chelper.py')));
+        });
+
+        await step('2. the status bar says that tasks are taken from the browser', async () => {
+            const listening = page.locator('.statusbar-item[aria-label*="CHelper takes tasks from the browser"]');
+            await listening.waitFor();
+            assert.match(await listening.innerText(), /CHelper/);
+        });
+
+        await step('3. CHelper: New Task asks its questions and opens the solution', async () => {
+            await command(page, 'CHelper: New Task');
+            await answer(page, 'The name of the task', 'Sum');
+            await answer(page, 'How the tests are read', 'Single test');
+            await answer(page, 'The kind of the task', 'Classic');
+            await tab('main.py').waitFor();
+            assert.ok(fs.existsSync(main));
+        });
+
+        await step('4. the solution is typed, and the task in the status bar runs it', async () => {
+            fs.writeFileSync(path.join(root, 'tasks', 'sum', 'tests', '1.in'), '1 2\n');
+            fs.writeFileSync(path.join(root, 'tasks', 'sum', 'tests', '1.ans'), '3\n');
+            // the caret is where the solution goes
+            await page.locator('.editor-instance .monaco-editor.focused').first().waitFor();
+            await page.keyboard.type(SOLUTION);
+            await page.locator('.statusbar-item', { hasText: /^\s*sum\s*$/ }).locator('a').click();
+            const out = path.join(root, 'tasks', 'sum', 'tests', '1.out');
+            await until('the run writes what the solution printed', () => fs.existsSync(out) && fs.readFileSync(out, 'utf8').trim() === '3');
+            assert.ok(fs.readFileSync(main, 'utf8').includes(SOLUTION), 'what was typed was saved by the run');
+        });
+
+        await step('5. the Testing view shows the task and its test as passed', async () => {
+            await command(page, 'Testing: Focus on Test Explorer View');
+            const rows = page.locator('.test-explorer .monaco-list-row');
+            await rows.filter({ hasText: 'sum' }).first().waitFor();
+            const task = page.locator('.test-explorer .monaco-list-row[aria-label*="sum" i][aria-label*="Passed"]');
+            await task.first().waitFor();
+            // the test of the task is under it
+            await task.first().click();
+            await page.keyboard.press('ArrowRight');
+            await page.locator('.test-explorer .monaco-list-row[aria-label*="Test 1"][aria-label*="Passed"]').first().waitFor();
+        });
+        console.log(`[chelper smoke] OK: ${steps.length} steps`);
+    } catch (error) {
+        const shot = path.join(work, 'failure.png');
+        await window?.screenshot({ path: shot }).catch(() => undefined);
+        const rows = await window?.locator('.test-explorer .monaco-list-row').evaluateAll(all => all.map(row => row.getAttribute('aria-label'))).catch(() => undefined);
+        console.error(`[chelper smoke] the rows of the Testing view: ${JSON.stringify(rows)}`);
+        console.error(`[chelper smoke] FAILED after ${steps.length} steps; the window as it was: ${shot}`);
+        throw error;
+    } finally {
+        await app.close().catch(() => undefined);
+    }
+    fs.rmSync(work, { recursive: true, force: true });
+}
+
+main().catch(error => {
+    console.error(error);
+    process.exit(1);
+});

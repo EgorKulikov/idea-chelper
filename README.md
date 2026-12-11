@@ -293,10 +293,10 @@ offers to create what tasks need (the box is ticked; OK does it):
 - `algo_lib/`: the least of a library, to grow your own in: an `Input` over any reader with `read()` and
   `read_line()`, an `Output` over any writer with `print`, `println` and `flush`, and the test types. What a
   solution uses of it is put into its submission;
-- `tester/`: the crate that runs a task on its tests and talks to the IDE. It does not depend on the
-  library: `main.rs` of a task tells it what the input and the output of a solution are and how to make
-  them (`TaskIo`, an implementation of `tester::Io`: an input from bytes and from a reader, an output to a
-  vector and to a writer, and flushing an output), so with another library only the templates change;
+- `tester/`: the program that tests a task: `cargo run --package tester -- run <task>` builds the task and
+  runs its solution on every test in a process of its own, giving it the test on the standard input, as the
+  testers of the C++ and Python projects do. It knows nothing of the library, and a solution is the same
+  program here and on the judge;
 - `main/`: where the submission of the task built last is written (`main/src/main.rs`);
 - `Cargo.toml`: a workspace of these, or, if the project has a manifest, the workspace section added to it.
 
@@ -311,9 +311,10 @@ The defaults are the layout of a
 [rust-competitive-helper](https://github.com/rust-competitive-helper/rust-competitive-helper) workspace, and
 a cargo workspace that has `templates/main.rs` and no `chelper.properties` is taken for a Rust project with
 them. The plugin creates and archives tasks the way the `rust-competitive-helper` command line tool does,
-with the same files, so both can create tasks in the same workspace. Whether the tool can also archive a
-task "with tests" depends on the templates: it expects every task to have a `tester.rs`, which templates
-that use parts (below) do not make. Inlining stays where it is: the `build.rs` of a task crate writes the
+with the same files, so both can create tasks in the same workspace. Such a workspace has a tester that
+is a library its tasks call, with a `tester.rs` in every task: the plugin runs those tasks as before, with
+`cargo run --package <task>`. It tells the two apart by `tester/src/main.rs`, which only a tester that is a
+program has. Inlining stays where it is: the `build.rs` of a task crate writes the
 submission whenever the task is built.
 
 The plugin knows nothing about the library or the tester of a workspace. Everything a task is made of comes
@@ -380,10 +381,13 @@ there in RustRover and in IDEA with that plugin installed.
   `interactive`, `main/stdin`, `main/stdout`, `main/file_in`, `main/file_out`, `main/regex`) are either a
   file each, `templates/<piece>.rs`, as the command line tool has them, or sections of one file,
   `templates/snippets.rs`, each after its `//=== <piece>` line; a file of its own wins.
-- **Part templates** in `templates/parts/<part>.rs`, with `$TASK`. How a part gets used is the workspace's
-  business. One way is for the `build.rs` template to set `--cfg <part>` for each part file a task has and
-  for the `main.rs` template to use the parts under `#[cfg(<part>)]`.
-- **A tester that talks to the IDE.** The task, when run, is told through its environment:
+- **Part templates** in `templates/parts/<part>.rs`, with `$TASK`. With a tester that is a program, a part
+  is a program too, `src/bin/<task>_<part>.rs` of the crate of the task (the name of the task is in it so
+  that no two programs of the workspace have one name), started by the tester the way the parts of a C++
+  task are: `checker`, `interactor`, `stress`, `extra_tests` and `brute`. With a tester that is a library a
+  part is the module `src/<part>.rs`, and how it gets used is the workspace's business.
+- **A tester that talks to the IDE.** The tester, or with a tester that is a library the task itself, is
+  told through its environment:
   - `CHELPER_TEAMCITY`: report tests as TeamCity service messages. A test kept in files is started with
     `locationHint='chelper-rust://<task>/<test name>'`: that is what opens its file, and what
     *Rerun Failed Tests* takes the name of the test from, so the node itself can be called anything.
@@ -400,12 +404,19 @@ there in RustRover and in IDEA with that plugin installed.
   The plugin shows a diff for a failed test that is reported as a `comparisonFailure` with `expected` and
   `actual`. When the run ends it re-reads the directory of the task, so whatever the tester wrote there,
   such as the output of a test as `tests/<name>.out`, shows up; Edit Tests removes `<name>.out` together
-  with a test it removes. Debugging runs the same program with the same variables except
+  with a test it removes. Debugging runs the solution itself with the first of its tests on the standard
+  input; with a tester that is a library, the same program as a run with the same variables except
   `CHELPER_TEAMCITY`.
-- **For "Archive with tests"**: unit tests switched on in the project settings, with their directory, and a
-  template `templates/library_test.rs`. The test is written to `<directory>/<task>.rs` and the tests of the
-  task move to `<directory>/<task>/`. In the template `$TASK` is the task, `$TIME_LIMIT` its time limit and
-  `$MAIN` the source of the task made to stand on its own outside its crate:
+- **For "Archive with tests"**: unit tests switched on in the project settings, with their directory
+  (`algo_lib/tests`, say). With a tester that is a program the task is kept as an example of the crate the
+  tests are of, a program cargo builds with it: its source goes to `<directory>/../examples/<task>.rs`, its
+  parts to `examples/<task>_<part>.rs`, its description and tests to `<directory>/<task>/task.json` and
+  `<directory>/<task>/tests/`. `cargo run --package tester -- tests` runs every task kept so, and the
+  starter's `algo_lib/tests/kept_tasks.rs` does that as one test of `cargo test`. With a tester that is a
+  library the workspace needs a template `templates/library_test.rs`: the test is written to
+  `<directory>/<task>.rs` and the tests of the task move to `<directory>/<task>/`; in the template `$TASK`
+  is the task, `$TIME_LIMIT` its time limit and `$MAIN` the source of the task. Either way the source is
+  made to stand on its own outside its crate:
   - a module `main.rs` keeps in another file of `src/` is put in place (`mod x;`, `pub mod x;` become
     `mod x { ... }`), a part or not;
   - `#[cfg(feature = "...")]` is removed, whatever the feature, so that what is for running locally is
@@ -584,6 +595,23 @@ Windows. It runs the tool, and the tool runs the solutions with the same Python.
   `python3` is there, runs a task with `tools/chelper.py`: modules written out and put in as modules,
   what is left out, the submission that is refused when it lacks something, generated tests, stress testing.
 - `TaskLayoutTest` and `SubmissionsTest` cover the files of a task and the submissions window.
+
+### End to end
+
+`e2e/scenario.json` describes one walk through the life of a task (set up a project, create the task, solve
+it, run, submit, fail, stress, archive, restore) for Rust, C++ and Python; `e2e/README.md` says what each
+step checks. Three things do that walk, each with its own code:
+
+- `ScenarioTest` here, with the real tools of each language and no IDE window;
+- the extension in a real Visual Studio Code (`npm run integration` in `vscode/`, which also starts a
+  debug session for each language, and `npm run smoke`, which goes through the user interface);
+- `smoke/`, a Gradle build of its own that starts the real RustRover, CLion and PyCharm with the plugin
+  installed and checks that a project is set up, a task from the browser is created, run, copied and
+  debugged up to a breakpoint: `./gradlew -p smoke test` after `./gradlew buildPlugin`. The IDEs are
+  downloaded to `~/.cache/chelper-smoke` (some 20 GB), and start a trial licence of their own.
+
+The last two open windows. `e2e/docker/run.sh [all|plugin|vscode|smoke]` runs everything in a container
+with a display of its own instead, from a copy of the sources.
 
 ## The Visual Studio Code extension
 

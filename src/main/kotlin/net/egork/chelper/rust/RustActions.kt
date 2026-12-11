@@ -242,10 +242,16 @@ object RustActions {
     }
 
     /**
-     * C++ in an IDE that knows CMake and not cargo (CLion), Python in one that knows neither and runs
-     * Python (PyCharm), Rust otherwise.
+     * The language the IDE is for: C++ in CLion and Python in PyCharm, whatever else they bundle (CLion
+     * has the Rust plugin too). In another IDE, C++ if it knows CMake and not cargo, Python if it knows
+     * neither and runs Python, Rust otherwise.
      */
     private fun ideLanguage(): Language {
+        when (com.intellij.openapi.application.ApplicationInfo.getInstance().build.productCode) {
+            "CL" -> return Language.CPP
+            "PY", "PC" -> return Language.PYTHON
+            "RR" -> return Language.RUST
+        }
         val actions = com.intellij.openapi.actionSystem.ActionManager.getInstance()
         val cargo = actions.getAction(RustWorkspace.RELOAD_CARGO) != null
         val cmake = actions.getAction(RustWorkspace.RELOAD_CMAKE) != null

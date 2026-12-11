@@ -1,0 +1,179 @@
+// The tester of the tasks: builds a task and runs its solution on its tests, each in a process of
+// its own that reads the test from its input, the way a judge does, and says which passed. It is
+// started in the root of the workspace, by the IDE and by you:
+//
+//     cargo run --quiet --package tester -- run <task> [--release] [-- <arguments for cargo build>]
+//     cargo run --quiet --package tester -- tests [--release] [-- <arguments for cargo build>]
+//
+// "run" builds the package of the task, <tasks directory>/<task>, and tests it. The programs of a
+// task are <task> itself, the solution (src/main.rs), and its optional parts, each a file of
+// src/bin: <task>_checker.rs, <task>_interactor.rs, <task>_stress.rs (prints a test to look for a
+// failing one), <task>_extra_tests.rs (prints tests that are run every time) and <task>_brute.rs
+// (a slow solution that is right). The tests are tests/<name>.in with the answer in
+// tests/<name>.ans if it is known; what the solution printed is left in tests/<name>.out. The time
+// limit and whether the task is interactive is what its task.json says.
+//
+// How the parts are started:
+//     <task>_checker <the test> <what the solution printed> <the answer>
+//                                    accepts by ending with 0; what it printed is the reason
+//     <task>_interactor <the test> <a file it may write to> <the answer>
+//                                    its input is what the solution prints and the other way
+//                                    round; accepts by ending with 0
+//     <task>_stress <number>         prints the test of that number: 1, 2, 3, ...
+//     <task>_extra_tests [<number>]  prints how many tests it has, or the test of that number
+//     <task>_brute                   reads a test, prints its answer
+// An interactive task with no interactor talks to you: what you type is what the solution reads.
+//
+// "tests" runs the tasks that are kept as tests of the library. Such a task is a directory of the
+// tests directory with its task.json and tests/, and its programs are examples of the crate the
+// tests directory is in: examples/<task>.rs, examples/<task>_checker.rs and so on.
+//
+// Where the tasks and the kept tests are is what chelper.properties says. The tester ends with 0
+// if everything passed.
+//
+// What the IDE asks for comes through the environment:
+//     CHELPER_TEAMCITY    tests are also reported as TeamCity service messages (a test tree)
+//     CHELPER_TESTS       the names of the tests to run, comma separated; all without it
+//     CHELPER_SKIP_TESTS  the names of the tests that are switched off
+//     CHELPER_STRESS      generate tests until one fails, and keep that one as a test
+//
+// It needs nothing but the standard library. This crate belongs to the project: change it as you
+// like.
+
+mod cargo;
+mod interactive;
+mod json;
+mod print;
+mod process;
+mod settings;
+mod task;
+mod test_set;
+
+use print::{ide_message, say, seconds, DEF, GREEN, RED};
+use settings::Settings;
+use std::ffi::OsString;
+use std::process::ExitCode;
+use std::time::Instant;
+use task::Task;
+use test_set::{run_tests, Request};
+
+const USAGE: &str = "usage:
+    cargo run --quiet --package tester -- run <task> [--release] [-- <arguments for cargo build>]
+    cargo run --quiet --package tester -- tests [--release] [-- <arguments for cargo build>]";
+
+fn main() -> ExitCode {
+    let arguments: Vec<OsString> = std::env::args_os().skip(1).collect();
+    // what is after "--" is for cargo
+    let split = arguments.iter().position(|argument| argument == "--").unwrap_or(arguments.len());
+    let mut mine: Vec<String> = arguments[..split].iter().map(|a| a.to_string_lossy().into_owned()).collect();
+    let mut for_cargo: Vec<OsString> = arguments[(split + 1).min(arguments.len())..].to_vec();
+    if let Some(at) = mine.iter().position(|argument| argument == "--release") {
+        mine.remove(at);
+        for_cargo.insert(0, "--release".into());
+    }
+    let settings = Settings::read();
+    let passed = match mine.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        ["run", task] => run(&settings, task, for_cargo),
+        ["tests"] => tests(&settings, for_cargo),
+        _ => {
+            eprintln!("{USAGE}");
+            return ExitCode::from(2);
+        }
+    };
+    if passed {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
+/// Says that something could not be built. The IDE is told of a failed test: that is what it shows.
+fn not_built(message: String) -> bool {
+    say(format!("{RED}{message}{DEF}"));
+    ide_message("testStarted", &[("name", "Build")]);
+    ide_message("testFailed", &[("name", "Build"), ("message", &message)]);
+    ide_message("testFinished", &[("name", "Build")]);
+    false
+}
+
+/// Builds a task of the tasks directory and runs its tests.
+fn run(settings: &Settings, name: &str, for_cargo: Vec<OsString>) -> bool {
+    let directory = settings.tasks.join(name);
+    if !directory.join("Cargo.toml").is_file() {
+        eprintln!("There is no task {}: no {}", name, directory.join("Cargo.toml").display());
+        return false;
+    }
+    let mut arguments: Vec<OsString> = vec!["--package".into(), name.into(), "--bins".into()];
+    arguments.extend(for_cargo);
+    let Some(programs) = cargo::build(&settings.root, &arguments, "bin") else {
+        return not_built(format!("{name} could not be built"));
+    };
+    let Some(mut task) = Task::new(settings, name, &directory, &programs) else {
+        return not_built(format!("{name} was built, but cargo named no program {name}: is that the name of its package?"));
+    };
+    task.located = true;
+    run_tests(&mut task, &Request::from_environment())
+}
+
+/// Builds the tasks kept as tests of the library and runs the tests of each.
+fn tests(settings: &Settings, for_cargo: Vec<OsString>) -> bool {
+    let Some(directory) = &settings.kept_tests else {
+        eprintln!("The project keeps no tasks as tests: enableUnitTests and testDirectory of chelper.properties say where");
+        return false;
+    };
+    // a directory with no task.json is no task: other tests may live there too
+    let mut names: Vec<String> = std::fs::read_dir(directory)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| entry.path().join("task.json").is_file())
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    let mut programs = Default::default();
+    if !names.is_empty() {
+        let manifest = directory.parent().unwrap_or(&settings.root).join("Cargo.toml");
+        let mut arguments: Vec<OsString> = vec!["--examples".into(), "--manifest-path".into(), manifest.into()];
+        arguments.extend(for_cargo);
+        match cargo::build(&settings.root, &arguments, "example") {
+            Some(built) => programs = built,
+            None => return not_built("The tests could not be built".to_string()),
+        }
+    }
+    let mut total = 0;
+    let mut failed = Vec::new();
+    for name in &names {
+        let Some(mut task) = Task::new(settings, name, &directory.join(name), &programs) else {
+            say(format!("{name} is skipped: it has a task.json, but there is no example {name}.rs"));
+            continue;
+        };
+        total += 1;
+        let started = Instant::now();
+        // the IDE gets every test, in a suite of the task; you get the tests of a task that failed
+        ide_message("testSuiteStarted", &[("name", name)]);
+        if !print::ide() {
+            task.quiet = true;
+            print::keep();
+        }
+        // what is asked of the run of one task is not asked of these
+        let passed = run_tests(&mut task, &Request::default());
+        let said = print::kept();
+        ide_message("testSuiteFinished", &[("name", name)]);
+        let took = seconds(started.elapsed().as_millis() as u64);
+        if passed {
+            say(format!("{GREEN}passed{DEF}  {name}  {took}s"));
+        } else {
+            failed.push(name.as_str());
+            say(format!("{RED}FAILED{DEF}  {name}  {took}s"));
+            if !said.is_empty() {
+                say(said.trim_end_matches('\n'));
+            }
+        }
+    }
+    if failed.is_empty() {
+        say(format!("All {GREEN}{total}{DEF} tasks passed"));
+    } else {
+        say(format!("{RED}{}/{total}{DEF} tasks failed: {}", failed.len(), failed.join(", ")));
+    }
+    failed.is_empty()
+}

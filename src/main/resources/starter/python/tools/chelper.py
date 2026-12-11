@@ -7,6 +7,8 @@ can you:
     python tools/chelper.py submission <task>   write the submission and try it, to see that it runs
     python tools/chelper.py tests               run the tasks that are kept as tests of the library
     python tools/chelper.py inline <file>       print a file with what it imports put in
+    python tools/chelper.py debug <task> [test] run the solution in this process, reading that test:
+                                                what the debugger of an IDE is started on
 
 A task is a directory of the tasks directory with a main.py, the solution, and its optional parts
 next to it, each a program of its own: checker.py, interactor.py, stress.py and extra_tests.py
@@ -1337,6 +1339,22 @@ def action_run(settings, name):
         task.close()
 
 
+def action_debug(settings, name, test):
+    """The solution run as the program itself, in this process and not in one of its own, so that a
+    debugger that was started on this tool is in it. It reads the test, if one is named."""
+    task = find_task(settings, name)
+    task.close()
+    import runpy
+    os.environ["CHELPER_LOCAL"] = "1"
+    sys.path.insert(0, str(settings.root))
+    sys.path.insert(0, str(task.directory))
+    sys.argv = [str(task.main)]
+    if test is not None:
+        sys.stdin = open(task.tests / (test + settings.input_extension), "r", encoding="utf-8")
+    runpy.run_path(str(task.main), run_name="__main__")
+    return True
+
+
 def action_check(settings, directory):
     """The tests of a task wherever it is, with no submission written: what a task kept as a test is run by."""
     task = Task(settings, directory)
@@ -1405,6 +1423,8 @@ def main(arguments):
         return action_check(settings, arguments[1])
     if action == "submission" and len(arguments) == 2:
         return action_submission(settings, arguments[1])
+    if action == "debug" and len(arguments) in (2, 3):
+        return action_debug(settings, arguments[1], arguments[2] if len(arguments) == 3 else None)
     if action == "tests" and len(arguments) == 1:
         return action_tests(settings)
     if action == "inline" and len(arguments) == 2:

@@ -120,12 +120,21 @@ class PythonTaskTest : JavaCodeInsightFixtureTestCase() {
         assertTrue(stress.toFile().readText().startsWith("# The stress set of a_sum: prints a test."))
         assertTrue(RustTaskSettings.isUntouched(workspace, "a_sum", "stress"))
 
-        // what debugging it takes: the solution, run from the project, reading the first test
+        // what debugging it takes: the tool of the project, which runs the solution in its own process on the first test
         val options = RustDebugRunner.pythonOptions(workspace, "a_sum", RustDebugRunner.debuggedTest(configuration, workspace))
-        assertEquals(File(root, "tasks/a_sum/main.py"), File(options["SCRIPT_NAME"]!!))
-        assertEquals("true", options["REDIRECT_INPUT"])
-        assertEquals(File(root, "tasks/a_sum/tests/1.in"), File(options["INPUT_FILE"]!!))
-        assertEquals("false", RustDebugRunner.pythonOptions(workspace, "a_sum", null)["REDIRECT_INPUT"])
+        assertEquals(File(root, "tools/chelper.py"), File(options["SCRIPT_NAME"]!!))
+        assertEquals("debug a_sum 1", options["PARAMETERS"])
+        assertNull(options["REDIRECT_INPUT"])
+        assertEquals("debug a_sum", RustDebugRunner.pythonOptions(workspace, "a_sum", null)["PARAMETERS"])
+        // a project whose tool is older is debugged as a script, the IDE giving it the test
+        val tool = File(root, "tools/chelper.py")
+        val current = tool.readText()
+        tool.writeText(current.replace("action == \"debug\"", "action == \"no such\""))
+        val older = RustDebugRunner.pythonOptions(workspace, "a_sum", "1")
+        assertEquals(File(root, "tasks/a_sum/main.py"), File(older["SCRIPT_NAME"]!!))
+        assertEquals("true", older["REDIRECT_INPUT"])
+        assertEquals(File(root, "tasks/a_sum/tests/1.in"), File(older["INPUT_FILE"]!!))
+        tool.writeText(current)
 
         real(workspace)
 
@@ -250,6 +259,9 @@ class PythonTaskTest : JavaCodeInsightFixtureTestCase() {
         File(root, "library/add.py").appendText("# chelper: keep\n")
         run(RustTaskConfiguration.pythonCommand(workspace, "a_sum", "submission"))
         assertTrue(File(root, "output/main.py").readText().contains("def hidden():"))
+
+        // what a debugger is started on: the solution in the process of the tool, reading the test
+        assertEquals("3\n1\n", run(workspace.pythonCommand() + listOf("tools/chelper.py", "debug", "a_sum", "1")).replace("\r\n", "\n"))
 
         // tests that a program makes are run after the ones in files
         File(root, "tasks/a_sum/extra_tests.py").writeText("import sys\nif len(sys.argv) < 2:\n    print(2)\nelse:\n" +

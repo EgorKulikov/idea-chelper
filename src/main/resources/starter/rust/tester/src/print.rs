@@ -1,247 +1,104 @@
-use crate::test_set::TestSet;
-use crate::Outcome;
-use std::fmt::Display;
-use std::time::Duration;
+//! What the tester prints: the colours, the lines for you and the TeamCity service messages for the IDE.
 
-pub(crate) const BLUE: &str = "\x1B[36m";
-const RED: &str = "\x1B[31m";
-const GREEN: &str = "\x1B[32m";
-pub(crate) const DEF: &str = "\x1B[0m";
+use std::io::Write;
+use std::sync::Mutex;
 
-pub(crate) fn start_test_set(name: &str) {
-    println!("=====================================================");
-    println!("{}Test set: {}{}", BLUE, name, DEF);
-}
+pub const BLUE: &str = "\x1B[36m";
+pub const RED: &str = "\x1B[31m";
+pub const GREEN: &str = "\x1B[32m";
+pub const DEF: &str = "\x1B[0m";
+pub const LINE: &str = "=====================================================";
 
-fn print_score_summary(scores: &[i64]) {
-    if scores.is_empty() {
-        return;
-    }
-    let count = scores.len();
-    let sum: i64 = scores.iter().sum();
-    let mean = sum as f64 / count as f64;
-    let mut sorted: Vec<i64> = scores.to_vec();
-    sorted.sort_unstable();
-    let median = sorted[(count - 1) / 2];
-    let min = *sorted.first().unwrap();
-    let max = *sorted.last().unwrap();
-    println!(
-        "{}=== Scores: count={} sum={} mean={:.2} median={} min={} max={} ==={}",
-        BLUE, count, sum, mean, median, min, max, DEF
-    );
-}
+/// At most this much of an input, an answer or an output is printed.
+pub const PRINT_LIMIT: usize = 2000;
 
-pub(crate) fn end_test_set(
-    test_failed: usize,
-    test_total: usize,
-    max_time: Duration,
-    scores: &[Option<i64>],
-) {
-    if test_failed == 0 {
-        println!(
-            "{}All {}{}{} tests passed, max time elapsed: {:.3}s{}",
-            BLUE,
-            GREEN,
-            test_total,
-            BLUE,
-            max_time.as_secs_f64(),
-            DEF
-        );
-    } else {
-        println!(
-            "{}{}/{}{} tests failed{}",
-            RED, test_failed, test_total, BLUE, DEF
-        );
-    }
-    let scored: Vec<i64> = scores.iter().filter_map(|s| *s).collect();
-    print_score_summary(&scored);
-}
+/// What is printed while it is kept instead of shown: see `keep`.
+static KEPT: Mutex<Option<String>> = Mutex::new(None);
 
-pub(crate) fn start_test<TestId: Display>(
-    name: &TestId,
-    input: &[u8],
-    expected: Option<&[u8]>,
-    print_details: bool,
-) {
-    if print_details {
-        println!("=====================================================");
-        println!("{}Test {}{}", BLUE, name, DEF);
-        println!("{}Input:{}", BLUE, DEF);
-        println!("{}", String::from_utf8_lossy(input));
-        if let Some(expected) = expected {
-            println!("{}Expected:{}", BLUE, DEF);
-            println!("{}", String::from_utf8_lossy(expected));
+/// Prints a line. Everything the tester says goes through here, so that lines of different
+/// threads do not mix and a line is seen as soon as it is printed.
+pub fn say(text: impl AsRef<str>) {
+    let mut kept = KEPT.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    match kept.as_mut() {
+        Some(kept) => {
+            kept.push_str(text.as_ref());
+            kept.push('\n');
         }
-    } else {
-        print!("{}Test {}{} ... ", BLUE, name, DEF);
-    }
-}
-
-pub(crate) fn print_output(output: &[u8], print_details: bool) {
-    if print_details && !output.is_empty() {
-        println!("{}Output: {}", BLUE, DEF);
-        println!("{}", String::from_utf8_lossy(output));
-    }
-}
-
-pub(crate) fn print_diff<T: TestSet>(test_set: &T, test_id: &T::TestId) {
-    test_set.output_diff(test_id);
-}
-
-pub(crate) fn print_interacting(print_details: bool) {
-    if print_details {
-        println!("{}Interacting{}", BLUE, DEF);
-    }
-}
-
-pub(crate) fn end_test(outcome: Outcome, print_details: bool) {
-    match outcome {
-        Outcome::OK {
-            duration,
-            input_exhausted,
-            score,
-        } => {
-            let score_suffix = match score {
-                Some(s) => format!(" [score={}]", s),
-                None => String::new(),
-            };
-            if print_details {
-                print!(
-                    "{}Time elapsed: {:.3}s",
-                    BLUE,
-                    (duration.as_millis() as f64) / 1000.,
-                );
-                println!("{}", DEF);
-                if !input_exhausted {
-                    println!("{}Input not exhausted{}", RED, DEF);
-                }
-                println!("{}Verdict: {}OK{}{}", BLUE, GREEN, score_suffix, DEF);
-            } else {
-                println!("{}OK{}{}", GREEN, score_suffix, DEF);
-            }
-        }
-        Outcome::TimeLimit {
-            duration,
-            input_exhausted,
-        } => {
-            if print_details {
-                print!(
-                    "{}Time elapsed: {:.3}s",
-                    BLUE,
-                    (duration.as_millis() as f64) / 1000.,
-                );
-                println!("{}", DEF);
-                if !input_exhausted {
-                    println!("{}Input not exhausted{}", RED, DEF);
-                }
-                println!("{}Verdict: {}Time Limit{}", BLUE, RED, DEF);
-            } else {
-                println!("{}Time Limit{}", RED, DEF);
-            }
-        }
-        Outcome::WrongAnswer {
-            checker_output,
-            input_exhausted,
-        } => {
-            if print_details {
-                if !input_exhausted {
-                    println!("{}Input not exhausted{}", RED, DEF);
-                }
-                println!(
-                    "{}Verdict: {}Wrong Answer ({}){}",
-                    BLUE, RED, checker_output, DEF
-                );
-            } else {
-                println!("{}Wrong Answer{}", RED, DEF);
-            }
-        }
-        Outcome::RuntimeError { panic_reason } => {
-            if print_details {
-                println!(
-                    "{}Verdict: {}RuntimeError ({:?}){}",
-                    BLUE, RED, panic_reason, DEF
-                );
-            } else {
-                println!("{}RuntimeError{}", RED, DEF);
-            }
+        None => {
+            // a console that is gone is no reason to stop
+            let mut out = std::io::stdout().lock();
+            let _ = writeln!(out, "{}", text.as_ref());
+            let _ = out.flush();
         }
     }
 }
 
-/// True when the run is driven by the CHelper IDE plugin (`CHELPER_TEAMCITY` is set): tests are then also
-/// reported as TeamCity service messages, which the IDE turns into a test tree.
-pub(crate) fn ide() -> bool {
-    use std::sync::OnceLock;
-    static IDE: OnceLock<bool> = OnceLock::new();
-    *IDE.get_or_init(|| std::env::var_os("CHELPER_TEAMCITY").is_some())
+/// From now on what is printed is kept, until `kept` takes it.
+pub fn keep() {
+    *KEPT.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(String::new());
 }
 
-/// Sample tests to run, from `CHELPER_TESTS` (comma separated test names); `None` means everything.
-pub(crate) fn selected_tests() -> Option<&'static Vec<String>> {
-    use std::sync::OnceLock;
-    static TESTS: OnceLock<Option<Vec<String>>> = OnceLock::new();
-    TESTS
-        .get_or_init(|| {
-            std::env::var("CHELPER_TESTS").ok().map(|tests| {
-                tests
-                    .split(',')
-                    .map(|test| test.trim().to_string())
-                    .filter(|test| !test.is_empty())
-                    .collect()
-            })
-        })
-        .as_ref()
+/// What was printed since `keep`; printing is shown again.
+pub fn kept() -> String {
+    KEPT.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).take().unwrap_or_default()
 }
 
-/// True when the IDE asked for a stress run (`CHELPER_STRESS` is set): see `tester::stress_requested`.
-pub(crate) fn stress() -> bool {
-    use std::sync::OnceLock;
-    static STRESS: OnceLock<bool> = OnceLock::new();
-    *STRESS.get_or_init(|| std::env::var_os("CHELPER_STRESS").is_some())
-}
-
-/// Sample tests switched off in the IDE, from `CHELPER_SKIP_TESTS` (comma separated test names).
-pub(crate) fn skipped_tests() -> &'static Vec<String> {
-    use std::sync::OnceLock;
-    static TESTS: OnceLock<Vec<String>> = OnceLock::new();
-    TESTS.get_or_init(|| {
-        std::env::var("CHELPER_SKIP_TESTS")
-            .map(|tests| {
-                tests
-                    .split(',')
-                    .map(|test| test.trim().to_string())
-                    .filter(|test| !test.is_empty())
-                    .collect()
-            })
-            .unwrap_or_default()
-    })
-}
-
-fn ide_escape(value: &str) -> String {
-    let mut res = String::with_capacity(value.len());
-    for c in value.chars() {
-        match c {
-            '|' => res.push_str("||"),
-            '\'' => res.push_str("|'"),
-            '\n' => res.push_str("|n"),
-            '\r' => res.push_str("|r"),
-            '[' => res.push_str("|["),
-            ']' => res.push_str("|]"),
-            _ => res.push(c),
-        }
-    }
-    res
+/// Whether the run is driven by an IDE: tests are then also reported as TeamCity service messages.
+pub fn ide() -> bool {
+    std::env::var_os("CHELPER_TEAMCITY").is_some()
 }
 
 /// Prints a TeamCity service message; does nothing outside the IDE.
-pub(crate) fn ide_message(message: &str, attributes: &[(&str, &str)]) {
+pub fn ide_message(message: &str, attributes: &[(&str, &str)]) {
     if !ide() {
         return;
     }
-    let mut line = format!("##teamcity[{}", message);
+    let mut line = format!("##teamcity[{message}");
     for (key, value) in attributes {
-        line.push_str(&format!(" {}='{}'", key, ide_escape(value)));
+        line.push_str(&format!(" {key}='"));
+        for c in value.chars() {
+            match c {
+                '|' => line.push_str("||"),
+                '\'' => line.push_str("|'"),
+                '\n' => line.push_str("|n"),
+                '\r' => line.push_str("|r"),
+                '[' => line.push_str("|["),
+                ']' => line.push_str("|]"),
+                _ => line.push(c),
+            }
+        }
+        line.push('\'');
     }
     line.push(']');
-    println!("{}", line);
+    say(line);
+}
+
+/// The names of an environment variable that holds a comma separated list of them.
+pub fn names_from(variable: &str) -> Vec<String> {
+    std::env::var(variable)
+        .unwrap_or_default()
+        .split(',')
+        .map(|name| name.trim().to_string())
+        .filter(|name| !name.is_empty())
+        .collect()
+}
+
+pub fn trimmed(text: &str) -> String {
+    if text.len() <= PRINT_LIMIT {
+        return text.to_string();
+    }
+    let mut end = PRINT_LIMIT;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}...", &text[..end])
+}
+
+/// The start of a text, without the line ends at its end.
+pub fn first_lines(text: &str) -> String {
+    trimmed(text).trim_end_matches(['\n', '\r']).to_string()
+}
+
+pub fn seconds(milliseconds: u64) -> String {
+    format!("{:.3}", milliseconds as f64 / 1000.0)
 }

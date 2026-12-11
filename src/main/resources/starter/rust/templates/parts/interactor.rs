@@ -1,25 +1,27 @@
-#![allow(unused_variables)]
-#![allow(unused_mut)]
-#![allow(unused_imports)]
+// The interactor of $TASK: talks to the solution. It is started as
+//
+//     $TASK_interactor <the test> <a file it may write to> <the answer of the test>
+//
+// What it prints the solution reads, and what the solution prints it reads: flush after every
+// message. It accepts by ending with 0; anything else, exit(1) say, is a wrong answer. What it
+// wants to say to you goes to eprintln!.
+#![allow(unused_variables, unused_mut)]
 
 use algo_lib::io::input::Input;
 use algo_lib::io::output::Output;
-use crate::TaskIo;
-use tester::interactive::SolutionRunner;
+use std::fs::File;
+use std::process::exit;
 
-/// The interactor of the task: `input` is the test, `expected` the answer stored with it if there
-/// is one. `runner.run()` starts the solution (it can be called again to start it anew) and gives
-/// what the solution prints, to read, and what it reads, to print to and flush. `Ok(None)` accepts,
-/// `Err(message)` is a wrong answer.
-pub(crate) fn interact(
-    mut input: Input,
-    expected: Option<Input>,
-    mut runner: SolutionRunner<TaskIo>,
-) -> Result<Option<i64>, String> {
-    // Setters' interactor talking over its stdin/stdout (testlib style; reads the test from the given file):
-    // return runner.external(&["python3", "interactor.py", "input.txt"], "input.txt");
-    // Setters' testing tool that starts the solution itself (Kattis/Code Jam `testing_tool.py`):
-    // return runner.external_tool(&["python3", "testing_tool.py", "-f", "input.txt", "{solution}"], "input.txt");
-    let (mut sol, mut out): (Input, Output) = runner.run();
-    Ok(None)
+fn main() {
+    let arguments: Vec<String> = std::env::args().collect();
+    if arguments.len() < 2 {
+        eprintln!("usage: $TASK_interactor <input> [<output> [<answer>]]");
+        exit(3);
+    }
+    let mut input = Input::new(Box::new(File::open(&arguments[1]).unwrap()));
+    // what the solution prints, and what it reads
+    let mut solution = Input::new(Box::new(std::io::stdin()));
+    let mut out = Output::new(Box::new(std::io::stdout()));
+
+    out.flush();
 }

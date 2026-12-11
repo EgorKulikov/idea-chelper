@@ -1,233 +1,300 @@
-//! Testing a task without a tester file of its own: `main.rs` of the task says what the solution
-//! is and what its input and output are (`TaskIo`, see [`crate::Io`]), and names the optional parts
-//! the task has.
-//!
-//! ```ignore
-//! let mut tester = tester::Task::<TaskIo>::new("a_task", run);
-//! if matches!(TASK_TYPE, TaskType::Interactive) {
-//!     tester.interactive();
-//! }
-//! #[cfg(checker)]
-//! tester.checker(checker::check);
-//! #[cfg(interactor)]
-//! tester.interactor(interactor::interact);
-//! #[cfg(stress)]
-//! tester.stress(stress::StressTest);
-//! #[cfg(extra_tests)]
-//! tester.extra_tests("Extra tests", extra_tests::ExtraTests);
-//! tester.run();
-//! ```
-//!
-//! Without a checker the answers are compared token by token; without an interactor an
-//! interactive task is talked to from the console, and a "run twice" task is run twice with the
-//! output of the first run given to the second. The time limit comes from `task.json` of the task.
+//! A task: its programs, its tests, and how the solution is run on a test that is a file.
 
-use crate::interactive::SolutionRunner;
-use crate::test_set::GeneratedTestSet;
-use crate::{Checker, Interactor, Io, Runner, Solution, Tester};
-use std::io::{Read, Write};
-use std::thread::yield_now;
+use crate::json::Json;
+use crate::print::{first_lines, seconds, trimmed};
+use crate::process::{Process, Stream};
+use crate::settings::Settings;
+use std::cmp::Ordering;
+use std::collections::HashMap;
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
+use std::time::Instant;
 
-type TestSetRun<I> = Box<dyn FnOnce(&Tester<I>) -> bool>;
-
-const PRINT_LIMIT: usize = 1000;
-const DEFAULT_TIME_LIMIT: u64 = 2000;
-
-pub struct Task<I: Io> {
-    name: String,
-    solution: Solution<I>,
-    interactive: bool,
-    run_twice: Option<bool>,
-    time_limit: Option<u64>,
-    checker: Option<Checker<I>>,
-    interactor: Option<Interactor<I>>,
-    stress: Option<TestSetRun<I>>,
-    extra: Vec<TestSetRun<I>>,
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Ok,
+    WrongAnswer,
+    TimeLimit,
+    RuntimeError,
 }
 
-impl<I: Io> Task<I> {
-    /// `name` is the directory of the task among the tasks of the workspace.
-    pub fn new(name: &str, solution: Solution<I>) -> Self {
-        Self {
+pub struct Verdict {
+    pub kind: Kind,
+    pub message: String,
+    pub milliseconds: u64,
+}
+
+impl Verdict {
+    pub fn ok() -> Verdict {
+        Verdict { kind: Kind::Ok, message: String::new(), milliseconds: 0 }
+    }
+
+    pub fn new(kind: Kind, message: impl Into<String>) -> Verdict {
+        Verdict { kind, message: message.into(), milliseconds: 0 }
+    }
+
+    pub fn passed(&self) -> bool {
+        self.kind == Kind::Ok
+    }
+}
+
+impl std::fmt::Display for Verdict {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self.kind {
+            Kind::Ok => "OK",
+            Kind::WrongAnswer => "Wrong Answer",
+            Kind::TimeLimit => "Time Limit",
+            Kind::RuntimeError => "Runtime Error",
+        })?;
+        if !self.message.is_empty() {
+            write!(f, " ({})", self.message)?;
+        }
+        Ok(())
+    }
+}
+
+pub struct Task {
+    pub name: String,
+    pub tests: PathBuf,
+    /// Milliseconds.
+    pub time_limit: u64,
+    pub interactive: bool,
+    pub solution: PathBuf,
+    pub checker: Option<PathBuf>,
+    pub interactor: Option<PathBuf>,
+    pub stress: Option<PathBuf>,
+    pub extra_tests: Option<PathBuf>,
+    pub brute: Option<PathBuf>,
+    /// A directory for the files of a run, gone when the task is.
+    pub scratch: PathBuf,
+    /// Set while generated tests are run: what the solution says on the way is not shown.
+    pub quiet: bool,
+    /// Whether the tests of the task can be opened in the IDE by their names: those of a task of
+    /// the tasks directory can.
+    pub located: bool,
+    input_extension: String,
+    answer_extension: String,
+}
+
+impl Task {
+    /// The task of that directory, its programs taken by their names from the ones cargo built:
+    /// `<name>` is the solution, `<name>_checker` its checker and so on. Nothing if the solution
+    /// is not among them.
+    pub fn new(settings: &Settings, name: &str, directory: &Path, programs: &HashMap<String, PathBuf>) -> Option<Task> {
+        let part = |part: &str| programs.get(&format!("{name}_{part}")).cloned();
+        let mut task = Task {
             name: name.to_string(),
-            solution,
+            tests: directory.join("tests"),
+            time_limit: 2000,
             interactive: false,
-            run_twice: None,
-            time_limit: None,
-            checker: None,
-            interactor: None,
-            stress: None,
-            extra: Vec::new(),
-        }
-    }
-
-    /// The task is interactive: the solution talks to the interactor, or to the console when the
-    /// task has none.
-    pub fn interactive(&mut self) {
-        self.interactive = true;
-    }
-
-    /// The task is a "run twice" one: see [`Runner::RunTwice`]. With `multi` the test starts with
-    /// the number of test cases.
-    pub fn run_twice(&mut self, multi: bool) {
-        self.run_twice = Some(multi);
-    }
-
-    /// Time limit in milliseconds, for when it should not be the one in `task.json`.
-    pub fn time_limit(&mut self, milliseconds: u64) {
-        self.time_limit = Some(milliseconds);
-    }
-
-    /// The checker of the task: `Ok(None)` accepts, `Ok(Some(score))` accepts with a score,
-    /// `Err(message)` is a wrong answer.
-    pub fn checker(&mut self, checker: Checker<I>) {
-        self.checker = Some(checker);
-    }
-
-    /// The interactor of an interactive task; it starts the solution through the runner.
-    pub fn interactor(&mut self, interactor: Interactor<I>) {
-        self.interactor = Some(interactor);
-    }
-
-    /// The stress set: run instead of the sample tests when stress testing is asked for
-    /// (`tester::stress_requested()`), until a generated test fails.
-    pub fn stress<Set: GeneratedTestSet<I> + 'static>(&mut self, set: Set)
-    where
-        Set::TestId: 'static,
-    {
-        self.stress = Some(Box::new(move |tester| {
-            tester.test_generated("Stress test", false, set)
-        }));
-    }
-
-    /// A set of generated tests that is run, in full detail, after the sample tests every time.
-    pub fn extra_tests<Set: GeneratedTestSet<I> + 'static>(&mut self, name: &str, set: Set)
-    where
-        Set::TestId: 'static,
-    {
-        let name = name.to_string();
-        self.extra
-            .push(Box::new(move |tester| tester.test_generated(&name, true, set)));
-    }
-
-    #[cfg(not(feature = "test"))]
-    fn stored_time_limit(&self) -> Option<u64> {
-        let path = format!("{}/task.json", crate::task_directory(&self.name));
-        let json = std::fs::read_to_string(path).ok()?;
-        let at = json.find("\"timeLimit\"")?;
-        let rest = json[at + "\"timeLimit\"".len()..].trim_start().strip_prefix(':')?;
-        let digits: String = rest
-            .trim_start()
-            .chars()
-            .take_while(|c| c.is_ascii_digit())
-            .collect();
-        digits.parse().ok()
-    }
-
-    #[cfg(feature = "test")]
-    fn stored_time_limit(&self) -> Option<u64> {
-        None
-    }
-
-    /// Runs the tests of the task and says whether all of them passed.
-    pub fn run(self) -> bool {
-        let time_limit = self
-            .time_limit
-            .or_else(|| self.stored_time_limit())
-            .unwrap_or(DEFAULT_TIME_LIMIT);
-        let interactive = self.interactive || self.run_twice.is_some();
-        let runner = match (self.interactor, self.run_twice) {
-            (Some(interactor), _) if interactive => Runner::Interactive {
-                interactor: Some(interactor),
-            },
-            (None, Some(multi)) => Runner::RunTwice {
-                multi,
-                checker: self.checker,
-            },
-            _ if interactive => Runner::Interactive { interactor: None },
-            _ => Runner::Classic {
-                checker: self.checker,
-            },
+            solution: programs.get(name)?.clone(),
+            checker: part("checker"),
+            interactor: part("interactor"),
+            stress: part("stress"),
+            extra_tests: part("extra_tests"),
+            brute: part("brute"),
+            scratch: std::env::temp_dir().join(format!(
+                "chelper_{}_{}_{}",
+                name,
+                std::process::id(),
+                std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos())
+            )),
+            quiet: false,
+            located: false,
+            input_extension: settings.input_extension.clone(),
+            answer_extension: settings.answer_extension.clone(),
         };
-        let tester = Tester::new(
-            time_limit,
-            PRINT_LIMIT,
-            self.name.clone(),
-            self.solution,
-            runner,
-        );
-        if crate::stress_requested() {
-            return match self.stress {
-                Some(stress) => stress(&tester),
-                None => {
-                    // the IDE shows it as a failed test, not as a run that tested nothing
-                    let message = "The task has no stress set: create src/stress.rs";
-                    println!("{}", message);
-                    crate::print::ide_message("testStarted", &[("name", "Stress test")]);
-                    crate::print::ide_message(
-                        "testFailed",
-                        &[("name", "Stress test"), ("message", message)],
-                    );
-                    crate::print::ide_message("testFinished", &[("name", "Stress test")]);
-                    false
+        let described = std::fs::read_to_string(directory.join("task.json")).ok().and_then(|text| Json::parse(&text));
+        if let Some(described) = described {
+            if let Some(limit) = described.get("timeLimit").and_then(Json::as_number) {
+                task.time_limit = (limit as u64).max(1);
+            }
+            task.interactive = described.get("interactive").and_then(Json::as_bool) == Some(true);
+        }
+        let _ = std::fs::create_dir_all(&task.scratch);
+        Some(task)
+    }
+
+    /// The source file of a part, as the messages name it.
+    pub fn part_file(&self, part: &str) -> String {
+        format!("{}_{}.rs", self.name, part)
+    }
+
+    /// A solution that runs longer than this is stopped.
+    pub fn kill_limit(&self) -> u64 {
+        (2 * self.time_limit).max(self.time_limit + 2000)
+    }
+
+    pub fn input_file(&self, test: &str) -> PathBuf {
+        self.tests.join(format!("{}{}", test, self.input_extension))
+    }
+
+    pub fn answer_file(&self, test: &str) -> PathBuf {
+        self.tests.join(format!("{}{}", test, self.answer_extension))
+    }
+
+    pub fn output_file(&self, test: &str) -> PathBuf {
+        self.tests.join(format!("{test}.out"))
+    }
+
+    pub fn test_names(&self) -> Vec<String> {
+        let mut names = Vec::new();
+        for entry in std::fs::read_dir(&self.tests).into_iter().flatten().flatten() {
+            let file = entry.file_name().to_string_lossy().into_owned();
+            let is_file = entry.file_type().is_ok_and(|kind| !kind.is_dir());
+            if is_file && !file.starts_with('.') && file.len() > self.input_extension.len() {
+                if let Some(name) = file.strip_suffix(&self.input_extension) {
+                    names.push(name.to_string());
                 }
+            }
+        }
+        names.sort_by(|a, b| test_order(a, b));
+        names
+    }
+
+    /// Where what the solution says to you goes: to the console, or to a file while that is not shown.
+    pub fn solution_errors(&self) -> Stream {
+        if self.quiet {
+            Stream::File(self.scratch.join("solution.err"))
+        } else {
+            Stream::Inherit
+        }
+    }
+
+    /// Called when the solution did not end well: a colour it set for what it says to you, as the
+    /// one of sites/default.rs does, is still set.
+    pub fn reset_colours(&self) {
+        if !self.quiet {
+            eprint!("\x1B[0m");
+        }
+    }
+
+    /// The answer of a test for a program that is given a file: an empty one if the test has none.
+    pub fn answer_given(&self, answer: &Path) -> PathBuf {
+        if answer.exists() {
+            return answer.to_path_buf();
+        }
+        let empty = self.scratch.join("no.ans");
+        let _ = std::fs::write(&empty, "");
+        empty
+    }
+}
+
+impl Drop for Task {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.scratch);
+    }
+}
+
+/// The text of a file, or nothing if there is no such file.
+pub fn read_file(path: &Path) -> Option<String> {
+    std::fs::read(path).ok().map(|content| String::from_utf8_lossy(&content).into_owned())
+}
+
+/// Numbered tests by number, then the rest by name with the numbers in them compared as numbers.
+fn test_order(a: &str, b: &str) -> Ordering {
+    let number = |name: &str| !name.is_empty() && name.bytes().all(|c| c.is_ascii_digit());
+    if number(a) != number(b) {
+        return if number(a) { Ordering::Less } else { Ordering::Greater };
+    }
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    let (mut i, mut j) = (0, 0);
+    while i < a.len() && j < b.len() {
+        if a[i].is_ascii_digit() && b[j].is_ascii_digit() {
+            let digits = |text: &[u8], from: usize| {
+                let length = text[from..].iter().take_while(|c| c.is_ascii_digit()).count();
+                let zeros = text[from..from + length - 1].iter().take_while(|&&c| c == b'0').count();
+                (from + zeros, from + length)
             };
+            let (from_a, to_a) = digits(a, i);
+            let (from_b, to_b) = digits(b, j);
+            let (value_a, value_b) = (&a[from_a..to_a], &b[from_b..to_b]);
+            let order = value_a.len().cmp(&value_b.len()).then(value_a.cmp(value_b));
+            if order != Ordering::Equal {
+                return order;
+            }
+            i = to_a;
+            j = to_b;
+        } else {
+            if a[i] != b[j] {
+                return a[i].cmp(&b[j]);
+            }
+            i += 1;
+            j += 1;
         }
-        let mut passed = tester.test_samples();
-        for set in self.extra {
-            passed &= set(&tester);
-        }
-        passed
     }
+    (a.len() - i).cmp(&(b.len() - j)).then(a.cmp(b))
 }
 
-/// The solution is run on "first" and the test, then on "second" and what the first run printed;
-/// the output of the second run goes to the checker.
-pub(crate) fn run_twice<I: Io>(
-    multi: bool,
-    checker: Option<Checker<I>>,
-    input: &[u8],
-    expected: Option<&[u8]>,
-    mut runner: SolutionRunner<I>,
-) -> Result<Option<i64>, String> {
-    // the test starts with the line "first", as the statement shows it
-    let mut rest = after_line(input);
-    let mut head = Vec::new();
-    if multi {
-        // the number of test cases, which both runs are given
-        let from = rest.iter().position(|c| !c.is_ascii_whitespace()).unwrap_or(rest.len());
-        let count = &rest[from..];
-        let len = count.iter().position(|c| c.is_ascii_whitespace()).unwrap_or(count.len());
-        head.extend_from_slice(&count[..len]);
-        head.push(b'\n');
-        rest = after_line(&count[len..]);
+/// Compares the output with the answer word by word; says where they differ, if they do.
+fn compare_tokens(answer: &str, output: &str) -> Option<String> {
+    let expected: Vec<&str> = answer.split_ascii_whitespace().collect();
+    let actual: Vec<&str> = output.split_ascii_whitespace().collect();
+    for (i, (one, other)) in expected.iter().zip(&actual).enumerate() {
+        if one != other {
+            return Some(format!("token #{}: expected '{}', found '{}'", i + 1, trimmed(one), trimmed(other)));
+        }
     }
-
-    let (mut sol, mut out) = runner.run_raw();
-    let message = [b"first\n".as_slice(), &head, rest].concat();
-    out.write_all(&message).map_err(|e| e.to_string())?;
-    // that is all the run is given: its input ends here
-    drop(out);
-    while !runner.is_finished() {
-        yield_now();
+    if expected.len() != actual.len() {
+        return Some(format!("expected {} tokens, found {}", expected.len(), actual.len()));
     }
-    let mut first_output = Vec::new();
-    sol.read_to_end(&mut first_output).unwrap();
-
-    let (mut sol, mut out) = runner.run_raw();
-    let message = [b"second\n".as_slice(), &head, &first_output].concat();
-    out.write_all(&message).map_err(|e| e.to_string())?;
-    // that is all the run is given: its input ends here
-    drop(out);
-    let mut answer = Vec::new();
-    sol.read_to_end(&mut answer).unwrap();
-    crate::classic::check(checker, rest, expected, &answer)
+    None
 }
 
-/// What follows the end of the current line; `\r\n` counts as one end of line.
-fn after_line(data: &[u8]) -> &[u8] {
-    match data.iter().position(|&c| c == b'\n') {
-        Some(at) => &data[at + 1..],
-        None => &[],
+/// Has the output checked: by the checker of the task if it has one, otherwise against the answer.
+fn check(task: &Task, input: &Path, answer: &Path, output: &Path) -> Verdict {
+    if let Some(checker) = &task.checker {
+        // as testlib has it: the test, the output, the answer; the exit code is the verdict
+        let said = task.scratch.join("checker.txt");
+        let answer = task.answer_given(answer);
+        let arguments: [&OsStr; 3] = [input.as_ref(), output.as_ref(), answer.as_ref()];
+        let mut checker = Process::start(checker, &arguments, Stream::Null, Stream::File(said.clone()), Stream::ToOutput);
+        if !checker.wait_for(Some(60000)) {
+            checker.stop();
+            return Verdict::new(Kind::WrongAnswer, "the checker did not finish in a minute");
+        }
+        let message = first_lines(&read_file(&said).unwrap_or_default());
+        if !checker.description.is_empty() {
+            let message = if message.is_empty() { format!("checker: {}", checker.description) } else { message };
+            return Verdict::new(Kind::WrongAnswer, message);
+        }
+        return Verdict::new(Kind::Ok, message);
     }
+    if let Some(expected) = read_file(answer) {
+        if let Some(difference) = compare_tokens(&expected, &read_file(output).unwrap_or_default()) {
+            return Verdict::new(Kind::WrongAnswer, difference);
+        }
+    }
+    Verdict::ok()
+}
+
+/// Runs the solution on a test that is a file, its output going to a file.
+pub fn run_classic(task: &Task, input: &Path, answer: &Path, output: &Path) -> Verdict {
+    let started = Instant::now();
+    let mut solution = Process::start(
+        &task.solution,
+        &[],
+        Stream::File(input.to_path_buf()),
+        Stream::File(output.to_path_buf()),
+        task.solution_errors(),
+    );
+    let finished = solution.wait_for(Some(task.kill_limit()));
+    if !finished {
+        solution.stop();
+    }
+    let milliseconds = started.elapsed().as_millis() as u64;
+    if !finished || !solution.description.is_empty() {
+        task.reset_colours();
+    }
+    let mut verdict = if !finished {
+        Verdict::new(Kind::TimeLimit, format!("stopped after {}s", seconds(milliseconds)))
+    } else if !solution.description.is_empty() {
+        Verdict::new(Kind::RuntimeError, solution.description.clone())
+    } else if milliseconds > task.time_limit {
+        Verdict::new(Kind::TimeLimit, "")
+    } else {
+        check(task, input, answer, output)
+    };
+    verdict.milliseconds = milliseconds;
+    verdict
 }

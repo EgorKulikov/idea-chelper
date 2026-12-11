@@ -66,10 +66,25 @@ class RustDebugRunner : ProgramRunner<RunnerSettings> {
                 .createConfiguration("${configuration.name} (debug)", type.configurationFactories[0])
             val cargo = settings.configuration as? CommonProgramRunConfigurationParameters
                 ?: throw ExecutionException("The Rust plugin's cargo configuration is not what it used to be")
-            cargo.programParameters = com.intellij.util.execution.ParametersListUtil.join(configuration.cargoCommand(workspace, false).drop(1))
             cargo.workingDirectory = workspace.rootPath
-            // stress testing is started by its button, which runs and does not debug
-            cargo.envs = debugEnvironment(configuration, workspace, false)
+            if (workspace.processTester) {
+                // the solution itself is debugged, reading its test from the standard input as it does under the tester
+                val arguments = workspace.settings.cargoArguments + " " + RustTaskSettings.read(workspace, configuration.taskName).cargoArguments
+                cargo.programParameters = com.intellij.util.execution.ParametersListUtil.join(configuration.cargoCommand(false, arguments).drop(1))
+                val test = debuggedTest(configuration, workspace)
+                if (test != null) {
+                    val input = (settings.configuration as? InputRedirectAware.InputRedirectOptions)
+                        ?: (settings.configuration as? InputRedirectAware)?.inputRedirectOptions
+                        ?: throw ExecutionException("The Rust plugin's cargo configuration takes no input file any more")
+                    input.isRedirectInput = true
+                    input.redirectInputPath = workspace.taskDirectory(configuration.taskName).resolve("tests")
+                        .resolve(test + workspace.inputExtension).toString()
+                }
+            } else {
+                cargo.programParameters = com.intellij.util.execution.ParametersListUtil.join(configuration.cargoCommand(workspace, false).drop(1))
+                // stress testing is started by its button, which runs and does not debug
+                cargo.envs = debugEnvironment(configuration, workspace, false)
+            }
             settings
         }
         settings.isTemporary = true
@@ -112,7 +127,9 @@ class RustDebugRunner : ProgramRunner<RunnerSettings> {
         // the solution reads its test from the standard input, as it does under the tester
         val test = debuggedTest(configuration, workspace)
         if (test != null) {
-            val input = (application as? InputRedirectAware)?.inputRedirectOptions
+            // CLion's configuration is the options itself; others hand them out
+            val input = (application as? InputRedirectAware.InputRedirectOptions)
+                ?: (application as? InputRedirectAware)?.inputRedirectOptions
                 ?: throw ExecutionException("CLion's CMake application takes no input file any more")
             input.isRedirectInput = true
             input.redirectInputPath = workspace.taskDirectory(task).resolve("tests").resolve(test + workspace.inputExtension).toString()
@@ -140,6 +157,10 @@ class RustDebugRunner : ProgramRunner<RunnerSettings> {
             variables.addContent(org.jdom.Element("env").setAttribute("name", name).setAttribute("value", value))
         }
         element.addContent(variables)
+        // the interpreter is the one of the module, which the configuration has to be told
+        com.intellij.openapi.module.ModuleManager.getInstance(configuration.project).modules.firstOrNull()?.let {
+            element.addContent(org.jdom.Element("module").setAttribute("name", it.name))
+        }
         try {
             settings.configuration.readExternal(element)
         } catch (e: Exception) {
@@ -157,19 +178,30 @@ class RustDebugRunner : ProgramRunner<RunnerSettings> {
         /** Whether the IDE runs Python scripts. */
         fun hasPython(): Boolean = pythonType() != null
 
-        /** The options of the Python configuration that debugs a task, reading a test if there is one. */
+        /**
+         * The options of the Python configuration that debugs a task, reading a test if there is one. The
+         * debugger is started on the tool of the project, which runs the solution in its own process with
+         * the test for its input: a debugger does not always redirect the input itself. A project whose
+         * tool is older than that is debugged as a script, with the input redirected by the IDE.
+         */
         fun pythonOptions(workspace: RustWorkspace, task: String, test: String?): Map<String, String> {
-            val options = linkedMapOf(
-                "SCRIPT_NAME" to workspace.mainFile(task).toString(),
+            val tool = workspace.root.resolve(RustTaskConfiguration.PYTHON_SCRIPT)
+            val common = linkedMapOf(
                 "WORKING_DIRECTORY" to workspace.rootPath,
                 "PARENT_ENVS" to "true",
                 "IS_MODULE_SDK" to "true",
                 "ADD_CONTENT_ROOTS" to "true",
-                "ADD_SOURCE_ROOTS" to "true",
-                "REDIRECT_INPUT" to (test != null).toString(),
-                "INPUT_FILE" to (if (test == null) "" else
-                    workspace.taskDirectory(task).resolve("tests").resolve(test + workspace.inputExtension).toString()))
-            return options
+                "ADD_SOURCE_ROOTS" to "true")
+            if (RustWorkspace.readOrNull(tool)?.contains("action == \"debug\"") == true) {
+                common["SCRIPT_NAME"] = tool.toString()
+                common["PARAMETERS"] = com.intellij.util.execution.ParametersListUtil.join(listOfNotNull("debug", task, test))
+                return common
+            }
+            common["SCRIPT_NAME"] = workspace.mainFile(task).toString()
+            common["REDIRECT_INPUT"] = (test != null).toString()
+            common["INPUT_FILE"] = if (test == null) "" else
+                workspace.taskDirectory(task).resolve("tests").resolve(test + workspace.inputExtension).toString()
+            return common
         }
 
         /** The id of CLion's run configuration type for a program of a CMake project. */

@@ -52,8 +52,10 @@ class RustStarterTest : JavaCodeInsightFixtureTestCase() {
             assertTrue(manifest, manifest.contains("    \"$crate\",\n"))
             assertTrue(File(root, "$crate/Cargo.toml").isFile)
         }
-        assertEquals("target/\n", File(root, ".gitignore").readText())
-        assertEquals(listOf("checker", "extra_tests", "interactor", "stress"), RustTaskSettings.parts(workspace))
+        assertEquals("target/\n*.out\n", File(root, ".gitignore").readText())
+        assertEquals(listOf("brute", "checker", "extra_tests", "interactor", "stress"), RustTaskSettings.parts(workspace))
+        // the tester is a program that runs a solution as a process, and the parts of a task are programs too
+        assertTrue(workspace.processTester)
 
         // and tasks can be made
         val created = RustTasks.create(workspace, RustTasks.parse(task))
@@ -63,7 +65,16 @@ class RustStarterTest : JavaCodeInsightFixtureTestCase() {
         assertFalse(main, main.contains("$"))
         assertTrue(File(root, "Cargo.toml").readText().contains("    \"tasks/a_sum\",\n"))
         assertEquals("2\n1 2\n-3 4\n", File(root, "tasks/a_sum/tests/1.in").readText())
-        RustTaskSettings.createPart(workspace, "a_sum", "stress")
+        assertEquals(File(root, "tasks/a_sum/src/bin/a_sum_stress.rs"), RustTaskSettings.createPart(workspace, "a_sum", "stress").toFile())
+        assertTrue(File(root, "tasks/a_sum/src/bin/a_sum_stress.rs").readText().startsWith("// The stress set of a_sum: prints a test."))
+        assertEquals(listOf("cargo", "run", "--quiet", "--package", "tester", "--", "run", "a_sum", "--release"),
+            (net.egork.chelper.rust.RustSupport.configuration(project, "a_sum", false).configuration as net.egork.chelper.rust.RustTaskConfiguration).testerCommand(true))
+
+        // a task that would have the name of a part of another gets a name of its own
+        val namesake = RustTasks.create(workspace, RustTasks.parse(task.replace("A. Sum", "X checker").replace("problem/A", "problem/X")))
+        assertEquals("x_checker_2", namesake.task)
+        assertFalse(namesake.existed)
+        RustTasks.archive(workspace, "x_checker_2", RustTasks.Archive.DELETE)
 
         // nothing of the project is written over when it is set up again
         File(root, "templates/main.rs").appendText("// mine\n")
@@ -103,13 +114,33 @@ class RustStarterTest : JavaCodeInsightFixtureTestCase() {
             assertEquals(output, 0, process.exitValue())
             return output
         }
-        val output = run("cargo", "run", "--package", "a_sum")
+        val output = run("cargo", "run", "--quiet", "--package", "tester", "--", "run", "a_sum")
         assertTrue(output, output.contains("tests passed"))
         assertFalse(output, output.contains("failed"))
         val submission = File(root, "main/src/main.rs").readText()
         assertTrue(submission, submission.contains("fn solve(") && submission.contains("pub struct Input"))
-        assertFalse(submission, submission.contains("tester::") || submission.contains("TaskIo"))
+        assertFalse(submission, submission.contains("tester") || submission.contains("feature"))
         assertEquals("7\n", run("cargo", "run", "--quiet", "--package", "main", input = "1\n3 4\n").takeLast(2))
+
+        // archived with its tests, it is an example of the library, which the tester runs as a test
+        File(root, "chelper.properties").appendText("enableUnitTests=true\ntestDirectory=algo_lib/tests\n")
+        project.getService(RustWorkspace.Holder::class.java).forget()
+        val testing = RustWorkspace.of(project)!!
+        assertTrue(RustTasks.canArchiveWithTests(testing))
+        RustTasks.archive(testing, "a_sum", RustTasks.Archive.SOLUTION_AND_TESTS)
+        assertFalse(File(root, "tasks/a_sum").exists())
+        assertTrue(File(root, "algo_lib/examples/a_sum.rs").isFile && File(root, "algo_lib/examples/a_sum_stress.rs").isFile)
+        assertTrue(File(root, "algo_lib/tests/a_sum/task.json").isFile)
+        assertEquals("2\n1 2\n-3 4\n", File(root, "algo_lib/tests/a_sum/tests/1.in").readText())
+        assertFalse(File(root, "algo_lib/tests/a_sum/tests/1.out").exists())
+        val kept = run("cargo", "run", "--quiet", "--package", "tester", "--", "tests")
+        assertTrue(kept, kept.replace(Regex("\\u001B\\[[0-9;]*m"), "").contains("All 1 tasks passed"))
+        // and the archive has the solution with its part, to restore the task from
+        val archived = File(root, "archive").walkTopDown().filter { it.isFile }.map { it.name }.sorted().toList()
+        assertEquals(listOf("a_sum.json", "a_sum.rs", "a_sum_stress.rs"), archived)
+        val restored = RustTasks.restore(testing, File(root, "archive").walkTopDown().single { it.name == "a_sum.rs" }.toPath())
+        assertEquals("a_sum", restored.task)
+        assertTrue(File(root, "tasks/a_sum/src/bin/a_sum_stress.rs").isFile && !File(root, "tasks/a_sum/src/a_sum_stress.rs").exists())
     }
 
     fun testProjectThatCargoMade() {
@@ -150,7 +181,7 @@ class RustStarterTest : JavaCodeInsightFixtureTestCase() {
         assertNull(RustStarter.layoutProblem(settings))
         RustStarter.create(root.toPath(), settings)
         val build = File(root, "my/templates/build.rs").readText()
-        assertTrue(build, build.contains("\"../../my/templates/parts\""))
+        assertTrue(build, build.contains("build_new(true)"))
         assertFalse(build, build.contains("\"../../templates/"))
 
         properties.setProperty("defaultDirectory", "problems/current")

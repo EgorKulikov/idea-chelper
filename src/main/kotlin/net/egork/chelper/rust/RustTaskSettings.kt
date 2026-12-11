@@ -81,8 +81,13 @@ object RustTaskSettings {
     /** "extra_tests" is shown as "Extra tests". */
     fun title(part: String): String = part.replace('_', ' ').replaceFirstChar { it.uppercase() }
 
+    /**
+     * The file of a part. Where the tester runs programs, a part of a Rust task is a program of its crate,
+     * named after the task so that no two programs of the project have one name.
+     */
     fun partFile(workspace: RustWorkspace, task: String, part: String): Path =
-        workspace.sourceDirectory(task).resolve(part + workspace.sourceExtension)
+        if (workspace.processTester) workspace.sourceDirectory(task).resolve("bin").resolve("${task}_$part${workspace.sourceExtension}")
+        else workspace.sourceDirectory(task).resolve(part + workspace.sourceExtension)
 
     fun hasPart(workspace: RustWorkspace, task: String, part: String): Boolean =
         Files.isRegularFile(partFile(workspace, task, part))
@@ -100,6 +105,7 @@ object RustTaskSettings {
         if (!Files.isRegularFile(file)) {
             val template = partTemplate(workspace, task, part)
                 ?: throw java.io.IOException("<templates>/parts/$part${workspace.sourceExtension} not found")
+            Files.createDirectories(file.parent)
             Files.writeString(file, template)
         }
         return file

@@ -1,34 +1,28 @@
-#![allow(unused_variables)]
-#![allow(unused_mut)]
-#![allow(unused_imports)]
+// More tests of $TASK, made by a program instead of kept in files: a maximal test, say. They are
+// run after the tests of the task every time. Started with no arguments it prints how many tests
+// it has; started with the number of one, 1, 2, 3, ..., it prints that test. The answers come from
+// $TASK_brute.rs, if the task has one; without it a test fails if the solution crashes, runs out
+// of time, or its checker says so.
+#![allow(unused_variables, unused_mut, unused_imports)]
 
-use crate::TaskIo;
-use algo_lib::io::input::Input;
 use algo_lib::io::output::Output;
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
-use tester::test_set::GeneratedTestSet;
 
-/// Generated tests that are run after the sample tests every time: a maximal test, say.
-pub(crate) struct ExtraTests;
+const TESTS: u64 = 1;
 
-impl GeneratedTestSet<TaskIo> for ExtraTests {
-    type TestId = usize;
+fn main() {
+    let mut out = Output::new(Box::new(std::io::stdout()));
+    let Some(number) = std::env::args().nth(1) else {
+        out.println(TESTS);
+        out.flush();
+        return;
+    };
+    let number: u64 = number.parse().unwrap();
+    // the same test every time
+    let mut random = StdRng::seed_from_u64(239 + number);
+    // let n = random.random_range(1..=10);
+    // out.println(n);
 
-    fn tests(&self) -> impl Iterator<Item = Self::TestId> {
-        1..=1
-    }
-
-    /// Prints the test.
-    fn input(&self, test: &Self::TestId, out: &mut Output) {
-        // the same test every time
-        let mut r = StdRng::seed_from_u64(239);
-        // let n = r.random_range(1..=10);
-    }
-
-    /// Prints the answer to the test and returns true; returns false when there is no answer to
-    /// compare with, and only crashes and the checker count.
-    fn output(&self, test: &Self::TestId, input: &mut Input, out: &mut Output) -> bool {
-        false
-    }
+    out.flush();
 }

@@ -6,6 +6,10 @@
 // classic, interactive: $INTERACTIVE
 // main/stdin, main/file_in, main/regex: $INPUT, by where the input of the task comes from
 // main/stdout, main/file_out: $OUTPUT
+//
+// $INPUT and $OUTPUT are what the solution does on the judge. Built here, where the feature `local`
+// of the task is on, it uses the standard streams as every other task does, which is where the
+// tester gives it a test: see main.rs.
 
 //=== single
 Single

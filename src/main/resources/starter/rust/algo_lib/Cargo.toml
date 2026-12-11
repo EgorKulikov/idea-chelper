@@ -3,7 +3,14 @@ name = "algo_lib"
 version = "0.1.0"
 edition = "2021"
 
-# What tasks archived with their tests need: they become tests of this crate.
+# Tasks archived with their tests become examples of this crate, examples/<task>.rs, with their
+# tests in tests/<task>: `cargo run --package tester -- tests` runs them, and so does `cargo test`.
+# A solution is built to read its test from the standard input by the feature `local`, here as in
+# the package of a task.
+[features]
+local = []
+default = ["local"]
+
+# What the stress and extra tests of such tasks need.
 [dev-dependencies]
-tester = { path = "../tester", features = ["test"] }
 rand = "0.9"

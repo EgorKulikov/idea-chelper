@@ -1,33 +1,19 @@
-#![allow(unused_variables)]
-#![allow(unused_mut)]
-#![allow(unused_imports)]
+// The stress set of $TASK: prints a test. Stress Test starts it with the number of the test, 1, 2,
+// 3, ..., and runs the solution on what it printed until a test fails; that test is then kept with
+// the tests of the task. The answers come from $TASK_brute.rs, if the task has one; without it a
+// test fails if the solution crashes, runs out of time, or its checker says so.
+#![allow(unused_variables, unused_mut, unused_imports)]
 
-use crate::TaskIo;
-use algo_lib::io::input::Input;
 use algo_lib::io::output::Output;
-use rand::Rng;
-use tester::test_set::GeneratedTestSet;
+use rand::rngs::StdRng;
+use rand::{Rng, SeedableRng};
 
-/// The stress set of the task: tests are generated one after another until the solution fails on
-/// one, and that one is kept with the tests of the task.
-pub(crate) struct StressTest;
+fn main() {
+    let number: u64 = std::env::args().nth(1).map_or(1, |number| number.parse().unwrap());
+    let mut random = StdRng::seed_from_u64(number);
+    let mut out = Output::new(Box::new(std::io::stdout()));
+    // let n = random.random_range(1..=10);
+    // out.println(n);
 
-impl GeneratedTestSet<TaskIo> for StressTest {
-    type TestId = usize;
-
-    fn tests(&self) -> impl Iterator<Item = Self::TestId> {
-        1..
-    }
-
-    /// Prints the test.
-    fn input(&self, test: &Self::TestId, out: &mut Output) {
-        let mut r = rand::rng();
-        // let n = r.random_range(1..=10);
-    }
-
-    /// Prints the answer to the test and returns true; returns false when there is no answer to
-    /// compare with, and only crashes and the checker count.
-    fn output(&self, test: &Self::TestId, input: &mut Input, out: &mut Output) -> bool {
-        false
-    }
+    out.flush();
 }

@@ -215,9 +215,9 @@ object RustTasks {
         var name = base
         var suffix = 2
         while (manifest.any { it.contains("\"${workspace.member(name)}\"") } || Files.exists(workspace.taskDirectory(name)) ||
-            (workspace.language == Language.CPP && isTakenTarget(name))) {
+            (workspace.language == Language.CPP && isTakenTarget(name)) || isPartName(workspace, name)) {
             // a name that is only in the way of the build is no task
-            if (rust || Files.exists(workspace.taskDirectory(name))) {
+            if (manifest.any { it.contains("\"${workspace.member(name)}\"") } || Files.exists(workspace.taskDirectory(name))) {
                 val existing = load(workspace, name)
                 if (existing == null || isSameTask(existing, task)) {
                     return Created(name, 0, 0, true)
@@ -380,7 +380,18 @@ object RustTasks {
      * tests, and the tools of the project run every task there as a test.
      */
     fun canArchiveWithTests(workspace: RustWorkspace): Boolean =
-        if (workspace.language != Language.RUST) workspace.libraryTests != null else libraryTestTemplate(workspace) != null
+        if (workspace.language != Language.RUST || workspace.processTester) workspace.libraryTests != null
+        else libraryTestTemplate(workspace) != null
+
+    /**
+     * Whether a task of that name would have the name of a part of another: where the parts of a Rust task
+     * are programs, the checker of the task a is the program a_checker.
+     */
+    private fun isPartName(workspace: RustWorkspace, name: String): Boolean =
+        workspace.processTester && RustTaskSettings.parts(workspace).any { name.endsWith("_$it") }
+
+    /** Where the sources of the tasks that are kept as tests are: the examples of the crate the tests are of. */
+    private fun keptSources(tests: Path): Path = tests.toAbsolutePath().parent.resolve("examples")
 
     private fun attribute(condition: String): String = "#\\s*\\[\\s*cfg\\s*\\(\\s*$condition\\s*\\)\\s*\\]"
 
@@ -534,7 +545,23 @@ object RustTasks {
                 }
                 tests.resolve(name)
             } else null
-            val test = if (mode != Archive.SOLUTION_AND_TESTS || !rust) null else {
+            // where the tester runs programs, a Rust task is kept as an example of the library, a program
+            // that is built with it, next to its description and its tests
+            val example = if (mode == Archive.SOLUTION_AND_TESTS && workspace.processTester) {
+                val tests = workspace.libraryTests
+                    ?: throw IOException("The project does not say where tasks are kept as tests: switch that on " +
+                        "in the project settings")
+                if (Files.exists(tests.resolve(name)) || Files.exists(keptSources(tests).resolve("$name.rs"))) {
+                    throw IOException("it cannot be archived with tests: there is a test called $name already. " +
+                        "Archive it without them")
+                }
+                try {
+                    standaloneSource(workspace, name)
+                } catch (e: IOException) {
+                    throw IOException("it cannot be archived with tests: ${e.message}. Archive it without them", e)
+                }
+            } else null
+            val test = if (mode != Archive.SOLUTION_AND_TESTS || !rust || workspace.processTester) null else {
                 val template = libraryTestTemplate(workspace)
                     ?: throw IOException("The project does not say how a task becomes a test: it needs " +
                         "the library_test.rs template, and unit tests switched on in the project settings")
@@ -558,6 +585,35 @@ object RustTasks {
                     val fileName = file.fileName.toString()
                     if (Files.isRegularFile(file) && fileName.endsWith(extension) && fileName != "main$extension" && fileName != "tester.rs") {
                         writeLines(path.resolve("${name}_$fileName"), lines(file))
+                    }
+                }
+            }
+            val parts = if (workspace.processTester) RustTaskSettings.parts(workspace)
+                .filter { RustTaskSettings.hasPart(workspace, name, it) } else emptyList()
+            // the parts that are programs have the name of the task in theirs already
+            for (part in parts) {
+                val file = RustTaskSettings.partFile(workspace, name, part)
+                writeLines(path.resolve(file.fileName.toString()), lines(file))
+            }
+            if (example != null) {
+                val tests = workspace.libraryTests!!
+                val sources = keptSources(tests)
+                Files.createDirectories(sources)
+                Files.createDirectories(tests.resolve(name))
+                Files.writeString(sources.resolve("$name.rs"), example + "\n")
+                for (part in parts) {
+                    val file = RustTaskSettings.partFile(workspace, name, part)
+                    Files.copy(file, sources.resolve(file.fileName.toString()))
+                }
+                Files.writeString(tests.resolve(name).resolve("task.json"), GSON.toJson(description) + "\n")
+                Files.createDirectories(tests.resolve(name).resolve("tests"))
+                if (Files.isDirectory(directory.resolve("tests"))) {
+                    Files.newDirectoryStream(directory.resolve("tests")).use { files ->
+                        for (file in files) {
+                            if (Files.isRegularFile(file) && !file.fileName.toString().endsWith(".out")) {
+                                Files.copy(file, tests.resolve(name).resolve("tests").resolve(file.fileName.toString()))
+                            }
+                        }
                     }
                 }
             }
@@ -615,8 +671,9 @@ object RustTasks {
      * in files of their own, for C++ the parts the project has templates for.
      */
     private fun modules(workspace: RustWorkspace, source: String): List<String> =
-        if (workspace.language == Language.RUST) MODULE.findAll(source).map { it.groupValues[3] }.toList()
-        else RustTaskSettings.parts(workspace)
+        if (workspace.language != Language.RUST) RustTaskSettings.parts(workspace)
+        else (MODULE.findAll(source).map { it.groupValues[3] }.toList() +
+            (if (workspace.processTester) RustTaskSettings.parts(workspace) else emptyList())).distinct()
 
     private val ARCHIVE_FOLDER = Regex("(\\d{4})\\.(\\d{2})\\.(\\d{2}) - (.*)")
 
@@ -734,10 +791,15 @@ object RustTasks {
                 Files.writeString(directory.resolve("Cargo.toml"), cargo)
             }
             writeLines(workspace.mainFile(name), main)
+            val declared = if (rust) MODULE.findAll(main.joinToString("\n")).map { it.groupValues[3] }.toSet() else emptySet()
             for (module in modules(workspace, main.joinToString("\n"))) {
                 val archived = folder.resolve("${name}_$module$extension")
                 if (Files.isRegularFile(archived)) {
-                    writeLines(workspace.sourceDirectory(name).resolve(module + extension), lines(archived))
+                    // a module of the solution is a file next to it; a part that is a program has a place of its own
+                    val restored = if (workspace.processTester && module !in declared) RustTaskSettings.partFile(workspace, name, module)
+                        else workspace.sourceDirectory(name).resolve(module + extension)
+                    Files.createDirectories(restored.parent)
+                    writeLines(restored, lines(archived))
                 }
             }
             // a workspace whose templates have a tester file for every task, as the command line tool's do

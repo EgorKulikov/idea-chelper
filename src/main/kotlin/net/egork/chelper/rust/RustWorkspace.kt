@@ -55,6 +55,15 @@ class RustWorkspace private constructor(val project: Project, val rootPath: Stri
 
     fun hasTask(task: String): Boolean = task.isNotEmpty() && Files.isRegularFile(mainFile(task))
 
+    /**
+     * Whether the tester of a Rust project is a program that runs a solution as a process of its own, on
+     * the standard streams, as the testers of the other languages do. The parts of a task are programs
+     * too then. In an older project, and in one of the command line tool, the tester is a library the
+     * task calls, with its parts as modules.
+     */
+    val processTester: Boolean
+        get() = language == Language.RUST && Files.isRegularFile(root.resolve("tester").resolve("src").resolve("main.rs"))
+
     val submissionFile: Path
         get() = root.resolve(settings.outputFile)
 
@@ -108,9 +117,30 @@ class RustWorkspace private constructor(val project: Project, val rootPath: Stri
             }
             val action = com.intellij.openapi.actionSystem.ActionManager.getInstance().getAction(id)
                 ?: return@invokeLater
+            if (language == Language.CPP && loadCMake(action.javaClass.classLoader)) {
+                return@invokeLater
+            }
             com.intellij.openapi.actionSystem.ex.ActionUtil.invokeAction(action,
                 com.intellij.openapi.actionSystem.impl.SimpleDataContext.getProjectContext(project), "CHelper", null, null)
         }, project.disposed)
+    }
+
+    /**
+     * Has CLion load the CMake project if it has not: a project that got its CMakeLists.txt after it was
+     * opened is not one for CLion until then, and reloading does nothing to it. CLion is not something the
+     * plugin is built against, so it is asked by name.
+     */
+    private fun loadCMake(clion: ClassLoader): Boolean = try {
+        val type = Class.forName("com.jetbrains.cidr.cpp.cmake.workspace.CMakeWorkspace", true, clion)
+        val cmake = type.getMethod("getInstance", Project::class.java).invoke(null, project)
+        if (type.getMethod("isInitialized").invoke(cmake) == true) {
+            false
+        } else {
+            type.getMethod("linkCMakeProjectAsync", java.io.File::class.java).invoke(cmake, root.toFile())
+            true
+        }
+    } catch (e: Exception) {
+        false
     }
 
     /** Whether the project is inside WSL while the IDE runs on Windows. */

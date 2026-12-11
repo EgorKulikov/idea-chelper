@@ -192,7 +192,23 @@ class RustTaskConfiguration(project: Project, factory: ConfigurationFactory, nam
         if (workspace.language == Language.PYTHON) {
             return pythonCommand(workspace, taskName, "run")
         }
-        return cargoCommand(mayBeRelease && settings.release, workspace.settings.cargoArguments + " " + settings.cargoArguments)
+        val arguments = workspace.settings.cargoArguments + " " + settings.cargoArguments
+        if (workspace.processTester) {
+            return testerCommand(mayBeRelease && settings.release, arguments)
+        }
+        return cargoCommand(mayBeRelease && settings.release, arguments)
+    }
+
+    /**
+     * The command of a project whose tester is a program: the tester is run, and builds the task itself,
+     * with the arguments for cargo after a `--` of their own.
+     */
+    fun testerCommand(release: Boolean, arguments: String = ""): List<String> {
+        val extra = com.intellij.util.execution.ParametersListUtil.parse(arguments).filter { it != "--release" && it != "-r" }
+        val profile = extra.any { it == "--profile" || it.startsWith("--profile=") }
+        return listOf("cargo", "run", "--quiet", "--package", "tester", "--", "run", taskName) +
+            (if (release && !profile) listOf("--release") else emptyList()) +
+            (if (extra.isEmpty()) emptyList() else listOf("--") + extra)
     }
 
     /**

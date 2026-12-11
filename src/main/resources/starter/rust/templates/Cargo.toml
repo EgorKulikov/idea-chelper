@@ -2,16 +2,18 @@
 name = "$TASK"
 version = "0.1.0"
 edition = "2021"
+# the solution is src/main.rs; the parts of the task are the programs of src/bin
+default-run = "$TASK"
 
 [dependencies]
 algo_lib = { path = "../../algo_lib" }
-tester = { path = "../../tester" }
 # for the stress and extra tests of the task; no part of the submission
 rand = "0.9"
 
 [build-dependencies]
 rust_competitive_helper_util = { git = "https://github.com/rust-competitive-helper/rust-competitive-helper" }
 
+# On when the task is built here and never on the judge, where the submission is all there is.
 [features]
 local = []
 default = ["local"]

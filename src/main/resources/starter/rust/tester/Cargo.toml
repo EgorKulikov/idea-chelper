@@ -3,8 +3,5 @@ name = "tester"
 version = "0.1.0"
 edition = "2021"
 
+# Nothing but the standard library: the tester is built before the first task is run.
 [dependencies]
-pretty_assertions = "1.4"
-
-[features]
-test = []

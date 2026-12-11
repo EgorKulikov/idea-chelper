@@ -1,0 +1,216 @@
+{
+  "task": {
+    "name": "A. Sum",
+    "group": "Codeforces - Probe Round",
+    "url": "https://example.com/contest/1/problem/A",
+    "interactive": false,
+    "timeLimit": 2000,
+    "memoryLimit": 256,
+    "tests": [
+      {
+        "input": "2\n1 2\n-3 4\n",
+        "output": "3\n1\n"
+      }
+    ],
+    "testType": "multiNumber",
+    "input": {
+      "type": "stdin"
+    },
+    "output": {
+      "type": "stdout"
+    }
+  },
+  "directory": "a_sum",
+  "output": "3\n1\n",
+  "wrong": {
+    "answer": "3\n2\n",
+    "test": "1"
+  },
+  "stress": {
+    "in": "1\n5 1\n",
+    "ans": "0\n"
+  },
+  "languages": {
+    "python": {
+      "main": "tasks/a_sum/main.py",
+      "tests": "tasks/a_sum/tests",
+      "submission": "output/main.py",
+      "setup": [
+        "chelper.properties",
+        "tools/chelper.py",
+        "templates/main.py",
+        "templates/snippets.py"
+      ],
+      "library": [
+        {
+          "file": "library/add.py",
+          "text": "# the sum\ndef add(a, b):\n    return a + b\n\n\n# nobody needs it\ndef subtract_unused(a, b):\n    return a - b\n"
+        }
+      ],
+      "append": [],
+      "edits": [
+        {
+          "find": "import sys\n",
+          "replace": "import sys\nfrom library.add import add\n"
+        },
+        {
+          "find": "def solve():\n    \n",
+          "replace": "def solve():\n    a, b = map(int, input().split())\n    print(add(a, b))\n"
+        }
+      ],
+      "submissionHas": [
+        "def add(a, b):"
+      ],
+      "submissionLacks": [
+        "subtract_unused",
+        "library.add"
+      ],
+      "standalone": {
+        "build": null,
+        "run": [
+          "python3",
+          "{source}"
+        ]
+      },
+      "stressFiles": [
+        {
+          "file": "tasks/a_sum/stress.py",
+          "text": "import sys\nprint(1)\nprint(sys.argv[1], 1)\n"
+        },
+        {
+          "file": "tasks/a_sum/brute.py",
+          "text": "input()\na, b = map(int, input().split())\nprint(0 if a == 5 else a + b)\n"
+        }
+      ],
+      "archived": "a_sum.py"
+    },
+    "cpp": {
+      "main": "tasks/a_sum/main.cpp",
+      "tests": "tasks/a_sum/tests",
+      "submission": "output/main.cpp",
+      "setup": [
+        "chelper.properties",
+        "CMakeLists.txt",
+        "tools/chelper.cmake",
+        "templates/main.cpp",
+        "templates/snippets.cpp"
+      ],
+      "library": [
+        {
+          "file": "library/add.hpp",
+          "text": "#ifndef ADD_HPP\n#define ADD_HPP\n// the sum\ninline long long add(long long a, long long b) { return a + b; }\n// nobody needs it\ninline long long subtract_unused(long long a, long long b) { return a - b; }\n#endif\n"
+        }
+      ],
+      "append": [],
+      "edits": [
+        {
+          "find": "using namespace std;\n",
+          "replace": "using namespace std;\n\n#include \"add.hpp\"\n"
+        },
+        {
+          "find": "void solve() {\n    \n",
+          "replace": "void solve() {\n    long long a, b;\n    cin >> a >> b;\n    cout << add(a, b) << \"\\n\";\n"
+        }
+      ],
+      "submissionHas": [
+        "inline long long add("
+      ],
+      "submissionLacks": [
+        "subtract_unused",
+        "add.hpp"
+      ],
+      "standalone": {
+        "build": [
+          "c++",
+          "-std=c++20",
+          "-O2",
+          "-o",
+          "{exe}",
+          "{source}"
+        ],
+        "run": [
+          "{exe}"
+        ]
+      },
+      "stressFiles": [
+        {
+          "file": "tasks/a_sum/stress.cpp",
+          "text": "#include <iostream>\nint main(int, char** argv) {\n    std::cout << 1 << \"\\n\" << argv[1] << \" 1\\n\";\n}\n"
+        },
+        {
+          "file": "tasks/a_sum/brute.cpp",
+          "text": "#include <iostream>\nint main() {\n    int t;\n    long long a, b;\n    std::cin >> t >> a >> b;\n    std::cout << (a == 5 ? 0 : a + b) << \"\\n\";\n}\n"
+        }
+      ],
+      "archived": "a_sum.cpp"
+    },
+    "rust": {
+      "main": "tasks/a_sum/src/main.rs",
+      "tests": "tasks/a_sum/tests",
+      "submission": "main/src/main.rs",
+      "setup": [
+        "chelper.properties",
+        "Cargo.toml",
+        "algo_lib/src/lib.rs",
+        "tester/src/main.rs",
+        "templates/main.rs",
+        "templates/snippets.rs"
+      ],
+      "library": [
+        {
+          "file": "algo_lib/src/add.rs",
+          "text": "/// the sum\npub fn add(a: i64, b: i64) -> i64 {\n    a + b\n}\n"
+        }
+      ],
+      "append": [
+        {
+          "file": "algo_lib/src/lib.rs",
+          "text": "pub mod add;\n"
+        }
+      ],
+      "edits": [
+        {
+          "find": "use algo_lib::io::input::Input;\n",
+          "replace": "use algo_lib::add::add;\nuse algo_lib::io::input::Input;\n"
+        },
+        {
+          "find": "_data: &mut PreCalc) {\n    \n",
+          "replace": "_data: &mut PreCalc) {\n    let a: i64 = input.read();\n    let b: i64 = input.read();\n    out.println(add(a, b));\n"
+        }
+      ],
+      "submissionHas": [
+        "pub mod add{",
+        "out.println(add(a, b));"
+      ],
+      "submissionLacks": [
+        "tester",
+        "feature"
+      ],
+      "standalone": {
+        "build": [
+          "rustc",
+          "--edition",
+          "2021",
+          "-O",
+          "-o",
+          "{exe}",
+          "{source}"
+        ],
+        "run": [
+          "{exe}"
+        ]
+      },
+      "stressFiles": [
+        {
+          "file": "tasks/a_sum/src/bin/a_sum_stress.rs",
+          "text": "use algo_lib::io::output::Output;\n\nfn main() {\n    let number: u64 = std::env::args().nth(1).map_or(1, |number| number.parse().unwrap());\n    let mut out = Output::new(Box::new(std::io::stdout()));\n    out.println(1);\n    out.println(format!(\"{} 1\", number));\n    out.flush();\n}\n"
+        },
+        {
+          "file": "tasks/a_sum/src/bin/a_sum_brute.rs",
+          "text": "use algo_lib::io::input::Input;\nuse algo_lib::io::output::Output;\n\nfn main() {\n    let mut input = Input::new(Box::new(std::io::stdin()));\n    let mut out = Output::new(Box::new(std::io::stdout()));\n    let _tests: usize = input.read();\n    let a: i64 = input.read();\n    let b: i64 = input.read();\n    out.println(if a == 5 { 0 } else { a + b });\n    out.flush();\n}\n"
+        }
+      ],
+      "archived": "a_sum.rs"
+    }
+  }
+}

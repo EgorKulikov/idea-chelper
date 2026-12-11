@@ -143,6 +143,16 @@ class RustWorkspace private constructor(val project: Project, val rootPath: Stri
         return line.withWorkDirectory(root.toFile())
     }
 
+    /**
+     * A command to run on the machine of the IDE, in the workspace root. The submitter is run this way even
+     * when the workspace lives inside WSL: it opens pages in the browser, which a process inside WSL cannot do.
+     */
+    fun localCommandLine(command: List<String>, environment: Map<String, String> = emptyMap()): GeneralCommandLine =
+        GeneralCommandLine(command)
+            .withCharset(StandardCharsets.UTF_8)
+            .withEnvironment(environment)
+            .withWorkDirectory(root.toFile())
+
     @Service(Service.Level.PROJECT)
     class Holder(private val project: Project) : com.intellij.openapi.Disposable {
         @Volatile

@@ -222,7 +222,7 @@ object RustActions {
                 Messenger.publishMessage("Could not write the submission file: ${e.message}", NotificationType.ERROR)
                 return@build
             }
-            Submissions.of(project).submit(name.ifEmpty { task }, url, workspace.commandLine(
+            Submissions.of(project).submit(name.ifEmpty { task }, url, workspace.localCommandLine(
                 listOf(workspace.settings.submitterCommand, url, workspace.settings.submitLanguage, file), mapOf("SUBMITTER_EVENTS" to "1")))
         }
     }

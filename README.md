@@ -251,7 +251,9 @@ status, tinted yellow while it is judged and then green or red by the verdict. A
 verdict arrives (the toolbar of the window mutes it). A card links to the submission and the problem and can
 show what submitter printed. The history is kept with the project.
 
-`submitter` has to be on the `PATH`; otherwise set `submitterCommand` in `chelper.properties`. The language
+`submitter` has to be on the `PATH`; otherwise set `submitterCommand` in `chelper.properties`. It is run on the
+machine of the IDE, also for a project inside WSL (so on Windows it is the Windows `submitter` that is needed):
+it opens pages in the browser. The language
 names passed to it are `kotlinSubmitLanguage` (default `Kotlin`) and `javaSubmitLanguage` (default `Java`).
 Log in beforehand with `submitter login <site>`.
 

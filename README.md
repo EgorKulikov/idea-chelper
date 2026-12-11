@@ -118,7 +118,7 @@ opened. Java templates are named as below, Kotlin ones have `Kotlin` before the 
 | `Main.template` | the submission: `%Input%`, `%Output%`, `%Locale%` and `%Solve%` are filled with pieces, `%IMPORTS%` and `%INLINED_SOURCE%` (and `%TASK_SOURCE%` in Kotlin) with the code | `main.rs` |
 | `Snippets.template` | the short pieces, each after its `//=== <piece>` line: `single`, `multi_number`, `multi_eof` for `%Run%` of a task; `main/stdin`, `main/file_in`, `main/regex`, `main/stdout`, `main/file_out`, `main/locale`, `main/run` for the main (`%InputFile%`, `%OutputFile%` and `%Pattern%` are the task's). A piece the file does not have is the plugin's | `snippets.rs` |
 | `UnitTest.template` | the test a task archived with its tests becomes (`%package%`, `%TestClass%`, `%TaskFile%`) | `library_test.rs` |
-| `CheckerClass.template`, `InteractorClass.template`, `TestGeneratorClass.template`, `TestCaseClass.template` | the optional parts of a task | `parts/` |
+| `CheckerClass.template`, `InteractorClass.template`, `RunTwiceClass.template`, `TestGeneratorClass.template`, `TestCaseClass.template` | the optional parts of a task: `RunTwiceClass.template` is the interactor of a ["run twice"](#interactive-and-run-twice-tasks) task (`%package%`, `%InteractorClass%`) | `parts/` |
 
 Besides the class and package names, a task template can use `%Run%`, the body of `run`
 for the test type of the new task, and `%TestType%`, its name (`SINGLE`, `MULTI_NUMBER`, `MULTI_EOF`), for
@@ -174,7 +174,38 @@ Tests come from three places:
 
 ### Interactive and "run twice" tasks
 
-Mark the task as interactive in *Edit Task* and choose its interactor, a class implementing `Interactor`:
+The interactor of a task is a choice of **New Task** and **Edit Task**, the same one in every language:
+
+| Interactor | | Java, Kotlin | Rust, C++, Python |
+|---|---|---|---|
+| None | a task that is not interactive | | |
+| Default | you type what the solution reads in the console; `@@@` ends it | `StdinInteractor` | |
+| External | a program of the problem setters: its command line, kept in `task.json` as `externalInteractor`. With `{solution}` in it, it is a testing tool that starts the solution itself (Kattis, Code Jam) | `ExternalInteractor` | |
+| Custom interactor | an interactor of your own, made from its template | a class, from `InteractorClass.template` | the part `interactor` |
+| Run twice | an interactor that comes written, for the usual way of running a solution twice (`first` and the test, then `second` and what the first run printed); what the second run printed is checked as the output of the test. Yours to change: a constant at its top says that the test starts with the number of test cases | a class `<Task>RunTwice`, from `RunTwiceClass.template` | the part `run_twice` |
+
+A task Competitive Companion reports as interactive is created with the Default interactor. The command of
+an external one is only ever what you type in the dialog: a task that comes from the browser has none.
+
+The program of **External** is run in the directory of the task (a program named with a path is looked for
+there, a bare name on the `PATH`), with `{input}`, `{output}` and `{answer}` in its command replaced by the
+test, a file it may write to and the answer of the test; an interactor that names none of them gets the
+three as its last arguments, as testlib has it. It reads what the solution prints and prints what the
+solution reads; exit code 0 accepts, anything else is a wrong answer with what it wrote to the standard
+error as the reason. An interactor can have the solution ended and started again by printing the line
+`##chelper next`; it is then sent the rest of what that run printed and the line `##chelper end`.
+`e2e/INTERACTION.md` has all of it: the order in which the tester of a Rust, C++ or Python project decides,
+the arguments and placeholders, the verdicts.
+
+The dialogue is shown in the test output, `<` marking lines sent to the solution and `>` lines it printed,
+with a line `--- run 2 ---` where the solution is started again.
+
+#### In a Java or Kotlin project
+
+The tester runs the solution inside its own process, and an interactor is a class implementing `Interactor`.
+The dialog shows the class chooser for **Custom interactor** and **Run twice**: type a name (it offers
+`<Task>Interactor` or `<Task>RunTwice`) and the class is made from its template next to the task, by
+*Create* or when the dialog is closed with a name that is not a class yet. A custom interactor:
 
 ```kotlin
 class TaskAInteractor : Interactor {
@@ -188,19 +219,33 @@ class TaskAInteractor : Interactor {
 }
 ```
 
-The dialogue is shown in the test output, `<` marking lines sent to the solution and `>` lines it printed.
-The dialog creates the class from `InteractorClass.template` / `InteractorClassKotlin.template`. Ready-made
-interactions, as classes to choose or as one-line calls on the runner:
+Ready-made interactions, as classes or as one-line calls on the runner for an interactor of your own:
 
 | Class | Call | What it does |
 |---|---|---|
-| `StdinInteractor` (the default) | `runner.stdin()` | you type what the solution reads; `@@@` ends the interaction |
-| `RunTwiceInteractor`, `RunTwiceMultiInteractor` | `runner.runTwice(input, expected, multiNumber)` | runs the solution on `first` + the test, then on `second` + what the first run printed (after the number of test cases for the "multi" kind), and gives the second output to the checker of the task |
-| | `runner.external(command, inputFile, input)` | a setters' interactor program talking over its standard input and output (testlib style); its exit status is the verdict |
-| | `runner.externalTool(command, inputFile, input)` | a setters' testing tool that starts the solution itself (Kattis, Code Jam); needs python |
+| `StdinInteractor` (Default) | `runner.stdin()` | you type what the solution reads; `@@@` ends the interaction |
+| `ExternalInteractor` (External) | `runner.externalInteractor(commandLine, input, expected)` | runs a program of the problem setters as described above; `runner.externalCommand()` is the command line of the task |
+| `RunTwiceInteractor`, `RunTwiceMultiInteractor` | `runner.runTwice(input, expected, multiNumber)` | what the run twice template does, in one call: runs the solution on `first` + the test, then on `second` + what the first run printed (after the number of test cases for the "multi" kind), and gives the second output to the checker of the task |
+| | `runner.check(input, expected, output)` | the checker of the task on an output: how an interactor of a run twice task ends |
+| | `runner.external(command, inputFile, input)` | the older call for a setters' interactor: the test is written to `inputFile` in the directory of the task, the exit status is the verdict |
+| | `runner.externalTool(command, inputFile, input)` | the older call for a setters' testing tool that starts the solution itself |
 
-Programs are run in the directory of the task. A task Competitive Companion reports as interactive is
-created interactive.
+A task that names one of the ready-made classes, as tasks made before the choice do, runs as it did; the
+dialog shows `RunTwiceInteractor` and `RunTwiceMultiInteractor` as **Run twice**, and any other class as
+**Custom interactor** unless it was made by the **Run twice** choice, which `task.json` remembers as
+`runTwice`.
+
+The files of the program of an **External** task belong in the directory of the task and go where it goes:
+to the archive, and into the test a task archived with its tests becomes (what the directory has besides
+sources and tests is copied there).
+
+What differs from the other languages, the solution being a part of the tester and not a program: no run is
+stopped for taking too long, and where an interactor is given "one time limit more" to ask for the next
+run after a run has ended by itself, that is two seconds. A testing tool is given, in the place of
+`{solution}`, a small python script that passes everything on to the solution, so python has to be
+installed; the dialogue is shown for it too. A solution that throws is a runtime error, naming the run
+("run 2") once the solution was started again, unless the program of the setters has rejected: then that is
+the verdict.
 
 ### Archiving
 
@@ -255,12 +300,21 @@ show what submitter printed. The history is kept with the project.
 machine of the IDE, also for a project inside WSL (so on Windows it is the Windows `submitter` that is needed):
 it opens pages in the browser. The language
 names passed to it are `kotlinSubmitLanguage` (default `Kotlin`) and `javaSubmitLanguage` (default `Java`).
-Log in beforehand with `submitter login <site>`.
 
 The plugin sets `SUBMITTER_EVENTS` for submitter. A submitter that knows the variable reports the submission
 address, the progress and the verdict as `##submitter {json}` lines on standard error, and the window follows
 those. With an older submitter the window reads its ordinary output instead: the verdict is then told from the
 colour of the line, or from its wording when the output has no colours.
+
+The variable is set to `ask`, which lets submitter ask the plugin what it would ask you in a terminal: a
+login and a password the first time, cookies when a session has expired. The plugin shows the question as a
+dialog, with what submitter says about where to get the answer, and gives it your answer; cancelling the
+dialog ends the submission. So there is no need to log in beforehand. A submitter older than that cannot
+ask here: the submission then fails saying that you are not logged in, and `submitter login <address of
+the problem>` in a terminal is the way.
+
+If submitter cannot be started, the card of the submission says which command was tried. For a site
+submitter does not know, the submission is copied to the clipboard instead.
 
 ## Rust
 

@@ -260,6 +260,7 @@ public class NewTester {
         File directory = taskFile.getAbsoluteFile().getParentFile();
         SolutionRunner runner = new SolutionRunner(solution, checker, directory, System.out,
                 truncate ? 2000 : Integer.MAX_VALUE);
+        runner.setExternalCommand(task.externalInteractor);
         long time = System.currentTimeMillis();
         Verdict verdict;
         try {
@@ -284,7 +285,9 @@ public class NewTester {
         if (failure != null) {
             System.out.println(bad("Exception thrown:"));
             failure.printStackTrace(System.out);
-            verdict = new Verdict(Verdict.VerdictType.RTE, failure.getClass().getSimpleName());
+            // once the solution was started again, which run it was
+            verdict = new Verdict(Verdict.VerdictType.RTE, (runner.runs() > 1 ? "run " + runner.failedRun() + ": " : "")
+                    + failure.getClass().getSimpleName());
         }
         lastOutput = runner.output();
         verdicts.add(verdict);

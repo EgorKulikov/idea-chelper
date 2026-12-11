@@ -7,6 +7,7 @@ import net.egork.chelper.task.Task
 import net.egork.chelper.task.TaskFiles
 import net.egork.chelper.task.Test
 import net.egork.chelper.task.TestType
+import net.egork.chelper.tester.ExternalInteractor
 import net.egork.chelper.tester.Interactor
 import net.egork.chelper.tester.NewTester
 import net.egork.chelper.tester.RunTwiceInteractor
@@ -193,6 +194,16 @@ class TwiceTask {
     companion object {
         @Volatile
         var multi = false
+    }
+}
+
+/** The first run does its part; the second one fails. */
+class TwiceCrashTask {
+    fun run(inp: Reader, out: Printer) {
+        if (inp.next() != "first") {
+            throw IllegalStateException("boom")
+        }
+        out.line("x".repeat(inp.int()))
     }
 }
 
@@ -483,6 +494,287 @@ class TesterTest : TestCase() {
         DoubleTask.broken = true
         assertFalse(run(DoubleTask::class.java, TestType.SINGLE, ShellInteractor::class.java, Test("21\n", null)))
         DoubleTask.broken = false
+    }
+
+    /**
+     * Runs a task whose interactor is a program of the problem setters: the command line of the task, and
+     * the files the program is made of, which are put in the directory of the task.
+     */
+    private fun <T> external(taskClass: Class<*>, command: String?, files: Map<String, String>, vararg tests: Test,
+                             check: (ok: Boolean, output: String, directory: File) -> T): T {
+        val directory = Files.createTempDirectory("chelper-tester").toFile()
+        val file = File(directory, "task.json")
+        TaskFiles.save(file, Task(
+            taskClass.simpleName, TestType.SINGLE, StreamConfiguration.STANDARD, StreamConfiguration.STANDARD, tests,
+            "src/" + directory.name, "", "Main", taskClass.name, TokenChecker::class.java.name, "", arrayOf<String>(),
+            null, "", true, Reader::class.java.name, Printer::class.java.name, false, false, null,
+            true, ExternalInteractor::class.java.name
+        ).setExternalInteractor(command))
+        for ((name, text) in files) {
+            File(directory, name).writeText(text)
+            File(directory, name).setExecutable(true)
+        }
+        val printed = java.io.ByteArrayOutputStream()
+        val console = System.out
+        try {
+            System.setOut(java.io.PrintStream(printed, true))
+            val ok = NewTester.test(file.path)
+            System.setOut(console)
+            return check(ok, printed.toString(), directory)
+        } finally {
+            System.setOut(console)
+            directory.deleteRecursively()
+        }
+    }
+
+    /**
+     * Doubling, judged as testlib has it: the test, a file to write to, the answer. It does not flush what
+     * it prints: the tester starts it so that it need not.
+     */
+    private val doubling = """
+import sys
+assert len(sys.argv) == 4, sys.argv
+n = int(open(sys.argv[1]).read())
+answer = open(sys.argv[3]).read().strip()
+open(sys.argv[2], "w").write("seen")
+print(n)
+got = sys.stdin.readline().strip()
+if got != str(2 * n):
+    sys.exit("expected %d, got %s" % (2 * n, got))
+if answer and answer != got:
+    sys.exit("the answer of the test is " + answer)
+"""
+
+    fun testExternalInteractorOfTheTask() {
+        if (!hasPython()) {
+            return
+        }
+        DoubleTask.broken = false
+        // no placeholders: the three files are the last arguments
+        external(DoubleTask::class.java, "python3 interactor.py", mapOf("interactor.py" to doubling),
+            Test("21\n", null), Test("4\n", "8\n")) { ok, output, directory ->
+            assertTrue(output, ok)
+            assertTrue(output, output.contains("< 21") && output.contains("> 42"))
+            // the files of a test are not left with the task, and the old relay script is not used
+            assertEquals(listOf("interactor.py", "task.json", "tests"), directory.list()!!.sorted())
+        }
+        external(DoubleTask::class.java, "python3 interactor.py", mapOf("interactor.py" to doubling), Test("4\n", "9\n")) { ok, output, _ ->
+            assertFalse(output, ok)
+            assertTrue(output, output.contains("Wrong Answer (the answer of the test is 9)"))
+        }
+        DoubleTask.broken = true
+        external(DoubleTask::class.java, "python3 interactor.py", mapOf("interactor.py" to doubling), Test("21\n", null)) { ok, output, _ ->
+            assertFalse(output, ok)
+            assertTrue(output, output.contains("Wrong Answer (expected 42, got 43)"))
+        }
+        DoubleTask.broken = false
+        // placeholders, also inside an argument, and quotes: nothing is appended then
+        val named = """
+import sys
+assert len(sys.argv) == 3 and sys.argv[1].startswith("--answer=") and sys.argv[1].endswith("answer.txt"), sys.argv
+print(int(open(sys.argv[2]).read()))
+sys.exit(0 if sys.stdin.readline().strip() == open(sys.argv[1][9:]).read().strip() else 7)
+"""
+        external(DoubleTask::class.java, "python3 \"by name.py\"  --answer={answer} '{input}'", mapOf("by name.py" to named),
+            Test("21\n", "42\n")) { ok, output, _ -> assertTrue(output, ok) }
+        // one that says nothing is quoted by its exit code
+        external(DoubleTask::class.java, "python3 \"by name.py\" --answer={answer} {input}", mapOf("by name.py" to named),
+            Test("21\n", "43\n")) { ok, output, _ ->
+            assertFalse(output, ok)
+            assertTrue(output, output.contains("Wrong Answer (interactor: exit code 7)"))
+        }
+        // a solution that fails and an interactor that rejects: the interactor has the verdict, and what
+        // the solution threw is shown
+        external(CrashTask::class.java, "python3 interactor.py", mapOf("interactor.py" to doubling), Test("21\n", null)) { ok, output, _ ->
+            assertFalse(output, ok)
+            assertTrue(output, output.contains("Wrong Answer (expected 42, got)"))
+            assertTrue(output, output.contains("IllegalStateException: boom"))
+        }
+        // what cannot be run is a failed test that says so
+        external(DoubleTask::class.java, null, mapOf(), Test("21\n", null)) { ok, output, _ ->
+            assertFalse(output, ok)
+            assertTrue(output, output.contains("the task has no command of an external interactor"))
+        }
+        external(DoubleTask::class.java, "./no_such_interactor {input}", mapOf(), Test("21\n", null)) { ok, output, _ ->
+            assertFalse(output, ok)
+            assertTrue(output, output.contains("the interactor could not be started"))
+        }
+        external(DoubleTask::class.java, "python3 'interactor.py", mapOf(), Test("21\n", null)) { ok, output, _ ->
+            assertFalse(output, ok)
+            assertTrue(output, output.contains("is not a command: no closing quotation"))
+        }
+        if (unix) {
+            // a program named with a path is the one in the directory of the task
+            val script = "#!/bin/sh\nread n < \"\$1\"\necho \"\$n\"\nread got\n[ \"\$got\" = \"\$((n * 2))\" ]\n"
+            external(DoubleTask::class.java, "./interactor.sh", mapOf("interactor.sh" to script), Test("21\n", null)) { ok, output, _ ->
+                assertTrue(output, ok)
+            }
+        }
+    }
+
+    /**
+     * Runs the solution twice, the way a program does it: `first` and the test, the line that asks for the
+     * next run, `second` and what the first run printed. The first argument says when it asks: "early" at
+     * once, otherwise after the first run has said its line and so many seconds more.
+     */
+    private val twice = """
+import sys, time
+n = open(sys.argv[2]).read().split()[0]
+print("first")
+print(n)
+line = ""
+if sys.argv[1] != "early":
+    line = sys.stdin.readline()
+    time.sleep(float(sys.argv[1]))
+print("##chelper next")
+rest = []
+for more in sys.stdin:
+    if more.strip() == "##chelper end":
+        break
+    rest.append(more)
+print("second")
+print(line + "".join(rest), end="")
+got = sys.stdin.readline().strip()
+if got != str(2 * int(n)):
+    sys.exit("expected %s doubled, got %s" % (n, got))
+"""
+
+    fun testExternalInteractorStartsTheSolutionAgain() {
+        if (!hasPython()) {
+            return
+        }
+        TwiceTask.multi = false
+        for (moment in listOf("early", "0")) {
+            external(TwiceTask::class.java, "python3 twice.py $moment {input}", mapOf("twice.py" to twice), Test("5\n", null)) { ok, output, _ ->
+                assertTrue(output, ok)
+                // neither line of the protocol is a part of the dialogue; the line of the run is
+                assertFalse(output, output.contains("##chelper"))
+                val dialogue = output.lines().filter { it.startsWith("< ") || it.startsWith("> ") || it.startsWith("--- ") }
+                assertEquals(output, listOf("< first", "< 5", "> xxxxx", "--- run 2 ---", "< second", "< xxxxx", "> 10"), dialogue)
+            }
+        }
+        // a solution that fails in the second run, and an interactor that makes nothing of it
+        external(TwiceCrashTask::class.java, "python3 twice.py early {input}", mapOf("twice.py" to twice), Test("5\n", null)) { ok, output, _ ->
+            assertFalse(output, ok)
+            assertTrue(output, output.contains("Wrong Answer (expected 5 doubled, got)"))
+            assertTrue(output, output.contains("IllegalStateException: boom"))
+        }
+    }
+
+    fun testExternalInteractorHasATimeLimitToAskForTheNextRun() {
+        if (!hasPython()) {
+            return
+        }
+        TwiceTask.multi = false
+        // the first run has ended by itself, and well: the interactor is still listened to for a while
+        external(TwiceTask::class.java, "python3 twice.py 0.7 {input}", mapOf("twice.py" to twice), Test("5\n", null)) { ok, output, _ ->
+            assertTrue(output, ok)
+            assertTrue(output, output.contains("--- run 2 ---"))
+        }
+        // and then it is not: its input has ended, and asking after that is too late
+        external(TwiceTask::class.java, "python3 twice.py 3 {input}", mapOf("twice.py" to twice), Test("5\n", null)) { ok, output, _ ->
+            assertFalse(output, ok)
+            assertTrue(output, output.contains("Wrong Answer (##chelper next came too late: run 1 had ended more than 2 s before"))
+            assertFalse(output, output.contains("--- run 2 ---"))
+        }
+        // one that neither asks nor ends is not waited for for ever
+        val deaf = "import sys, time\nprint('first')\nprint(open(sys.argv[1]).read())\ntime.sleep(60)\n"
+        val started = System.currentTimeMillis()
+        external(TwiceTask::class.java, "python3 deaf.py", mapOf("deaf.py" to deaf), Test("5\n", null)) { ok, output, _ ->
+            assertFalse(output, ok)
+            assertTrue(output, output.contains("Wrong Answer (the solution has ended and the interactor has not)"))
+            assertTrue("took ${System.currentTimeMillis() - started} ms", System.currentTimeMillis() - started < 20000)
+        }
+    }
+
+    /** A testing tool: it starts the solution itself, with the test for its own standard input. */
+    private val tool = """
+import subprocess, sys
+n = int(open(sys.argv[1]).read())
+assert int(sys.stdin.read()) == n
+p = subprocess.Popen(sys.argv[2:], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+p.stdin.write("%d\n" % n)
+p.stdin.flush()
+got = p.stdout.readline().strip()
+p.stdin.close()
+p.wait()
+if got == str(2 * n):
+    print("accepted")
+    sys.exit(0)
+print("the tool")
+print("")
+print("goes on")
+print("and on")
+print("wrong answer: expected %d, got %s" % (2 * n, got))
+sys.exit(1)
+"""
+
+    fun testTestingToolOfTheTask() {
+        if (!hasPython()) {
+            return
+        }
+        DoubleTask.broken = false
+        external(DoubleTask::class.java, "python3 tool.py {input} {solution}", mapOf("tool.py" to tool), Test("21\n", null)) { ok, output, directory ->
+            assertTrue(output, ok)
+            // what the tool prints is shown, and here the dialogue is too
+            assertTrue(output, output.lines().contains("accepted"))
+            assertTrue(output, output.contains("< 21") && output.contains("> 42"))
+            assertEquals(listOf("task.json", "tests", "tool.py"), directory.list()!!.sorted())
+        }
+        DoubleTask.broken = true
+        external(DoubleTask::class.java, "python3 tool.py {input} {solution}", mapOf("tool.py" to tool), Test("21\n", null)) { ok, output, _ ->
+            assertFalse(output, ok)
+            // the reason is the end of what it printed, the lines that are not empty
+            assertTrue(output, output.contains("Wrong Answer (goes on\nand on\nwrong answer: expected 42, got 43)"))
+        }
+        DoubleTask.broken = false
+        if (unix) {
+            // as a part of an argument the solution is its command in one string
+            external(DoubleTask::class.java, "sh -c 'exec python3 tool.py {input} {solution}'", mapOf("tool.py" to tool), Test("21\n", null)) { ok, output, _ ->
+                assertTrue(output, ok)
+            }
+        }
+        // a tool may start the solution more than once
+        val twoRuns = """
+import subprocess, sys
+n = sys.stdin.read().split()[0]
+first = subprocess.run(sys.argv[1:], input="first\n%s\n" % n, stdout=subprocess.PIPE, text=True).stdout
+second = subprocess.run(sys.argv[1:], input="second\n" + first, stdout=subprocess.PIPE, text=True).stdout
+sys.exit(0 if second.strip() == str(2 * int(n)) else "the second run printed " + second)
+"""
+        TwiceTask.multi = false
+        external(TwiceTask::class.java, "python3 two_runs.py {solution}", mapOf("two_runs.py" to twoRuns), Test("5\n", null)) { ok, output, _ ->
+            assertTrue(output, ok)
+            assertTrue(output, output.contains("--- run 2 ---") && output.contains("> 10"))
+        }
+        // one that ends without ever starting the solution has not tested it
+        external(DoubleTask::class.java, "python3 -c pass {solution}", mapOf(), Test("21\n", null)) { ok, output, _ ->
+            assertFalse(output, ok)
+            assertTrue(output, output.contains("the testing tool ended without running the solution"))
+        }
+    }
+
+    fun testRunsAreNamedOnceThereAreTwo() {
+        val directory = Files.createTempDirectory("chelper-tester").toFile()
+        val printed = java.io.ByteArrayOutputStream()
+        val console = System.out
+        try {
+            val file = File(directory, "task.json")
+            TaskFiles.save(file, Task(
+                "Twice", TestType.SINGLE, StreamConfiguration.STANDARD, StreamConfiguration.STANDARD,
+                arrayOf(Test("5\n", "10\n")), "src/" + directory.name, "", "Main", TwiceCrashTask::class.java.name,
+                TokenChecker::class.java.name, "", arrayOf<String>(), null, "", true, Reader::class.java.name,
+                Printer::class.java.name, false, false, null, true, RunTwiceInteractor::class.java.name
+            ))
+            System.setOut(java.io.PrintStream(printed, true))
+            assertFalse(NewTester.test(file.path))
+        } finally {
+            System.setOut(console)
+            directory.deleteRecursively()
+        }
+        val output = printed.toString()
+        assertTrue(output, output.contains("--- run 2 ---"))
+        assertTrue(output, output.contains("RunTime Error (run 2: IllegalStateException)"))
     }
 
     fun testExternalInteractorProblems() {

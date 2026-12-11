@@ -8,7 +8,6 @@ import net.egork.chelper.tester.Verdict;
 
 import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
-import java.util.Arrays;
 
 public class %InteractorClass% implements Interactor {
     @Override
@@ -18,10 +17,10 @@ public class %InteractorClass% implements Interactor {
         // return runner.stdin();
         // "Run twice" task; pass true when the input starts with the number of test cases:
         // return runner.runTwice(input, expected, false);
-        // Setters' interactor talking over its stdin/stdout (testlib style; reads the test from the given file):
-        // return runner.external(Arrays.asList("python3", "interactor.py", "input.txt"), "input.txt", input);
-        // Setters' testing tool that starts the solution itself (Kattis/Code Jam testing_tool.py):
-        // return runner.externalTool(Arrays.asList("python3", "testing_tool.py", "-f", "input.txt", "{solution}"), "input.txt", input);
+        // A program of the problem setters, as the "External" choice of the task dialog runs it: an interactor
+        // talking over its stdin/stdout (testlib style), or, with {solution} in the command, a testing tool
+        // that starts the solution itself (Kattis/Code Jam testing_tool.py):
+        // return runner.externalInteractor("python3 interactor.py {input} {output} {answer}", input, expected);
 
         // in is the test, sol reads what the solution prints, out is what the solution reads: flush it
         // after every message. runner.run() can be called again to start the solution anew.

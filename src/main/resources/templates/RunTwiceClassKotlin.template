@@ -1,0 +1,36 @@
+package %package%
+
+import net.egork.chelper.tester.Interactor
+import net.egork.chelper.tester.SolutionRunner
+import net.egork.chelper.tester.Verdict
+
+// whether the test starts with the number of test cases: the second run is then given it too, after "second"
+private const val MULTI_TEST = false
+
+/**
+ * Runs the solution twice: on "first" and the test, then, started anew, on "second" and what the first run
+ * printed. What the second run prints is the output of the test. Yours to change where the task wants it
+ * another way.
+ */
+class %InteractorClass% : Interactor {
+    override fun interact(input: String, expected: String?, runner: SolutionRunner): Verdict {
+        // a first line "first", as statements show it, is not sent twice
+        val test = if (input.substringBefore('\n').trim() == "first") input.substringAfter('\n', "") else input
+
+        // the first run reads "first" and the test
+        var solution = runner.run()
+        solution.toSolution.write("first\n$test".toByteArray())
+        solution.toSolution.close()
+        val first = solution.fromSolution.readBytes().toString(Charsets.UTF_8)
+
+        // the second run, the solution started anew, reads "second" and what the first run printed
+        val testCases = if (MULTI_TEST) test.trim().split(Regex("\\s+")).first() + "\n" else ""
+        solution = runner.run()
+        solution.toSolution.write("second\n$testCases$first".toByteArray())
+        solution.toSolution.close()
+        val second = solution.fromSolution.readBytes().toString(Charsets.UTF_8)
+
+        // the checker of the task judges what the second run printed against the answer of the test
+        return runner.check(test, expected, second)
+    }
+}

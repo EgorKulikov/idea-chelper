@@ -54,6 +54,13 @@ public class CodeGenerationUtilities {
                 inputClass, "OutputClass", outputClassShort, "OutputClassFQN", outputClass, "InteractorClass", name);
     }
 
+    /** The source of a new interactor of a "run twice" task: one that comes written, see its template. */
+    public static String createRunTwiceStub(String location, String name, Project project) {
+        String packageName = FileUtilities.getPackage(FileUtilities.getPsiDirectory(project, location));
+        return new Template(createRunTwiceClassTemplateIfNeeded(project)).apply("package", packageName,
+                "InteractorClass", name);
+    }
+
     public static String createStub(Task task, String location, String name, Project project) {
         PsiDirectory directory = FileUtilities.getPsiDirectory(project, location);
         String inputClass = task.inputClass;
@@ -210,7 +217,8 @@ public class CodeGenerationUtilities {
     private static final String[] TEMPLATE_NAMES = {
             "TaskClass.template", "TaskClassKotlin.template", "CheckerClass.template", "CheckerClassKotlin.template",
             "TestCaseClass.template", "TestCaseClassKotlin.template", "TestGeneratorClass.template",
-            "TestGeneratorClassKotlin.template", "InteractorClass.template", "InteractorClassKotlin.template"
+            "TestGeneratorClassKotlin.template", "InteractorClass.template", "InteractorClassKotlin.template",
+            "RunTwiceClass.template", "RunTwiceClassKotlin.template"
     };
 
     /**
@@ -279,6 +287,7 @@ public class CodeGenerationUtilities {
         }
     }
 
+    /** The template of the project, written with the text of the plugin's if the project has none. */
     private static String kotlinTemplate(Project project, String fileName, String defaultText) {
         VirtualFile file = templateFile(project, fileName);
         String text = file == null ? null : FileUtilities.readTextFile(file);
@@ -361,6 +370,11 @@ public class CodeGenerationUtilities {
         String template = defaultTemplate("InteractorClass.template");
         writeTemplate(project, "InteractorClass.template", template);
         return template;
+    }
+
+    public static String createRunTwiceClassTemplateIfNeeded(Project project) {
+        String name = isKotlin(project) ? "RunTwiceClassKotlin.template" : "RunTwiceClass.template";
+        return kotlinTemplate(project, name, defaultTemplate(name));
     }
 
     public static String createTestCaseClassTemplateIfNeeded(Project project) {
@@ -453,6 +467,11 @@ public class CodeGenerationUtilities {
                     net.egork.chelper.task.TaskFiles.write(copy, movePackage(text, oldPackage, newPackage,
                             relative.endsWith(".java")));
                 }
+                if (task1.externalInteractor != null) {
+                    // the program of the problem setters is run in the directory of the task, and so are
+                    // the files it is made of: whatever else the task has there goes with it
+                    copyOtherFiles(source, target);
+                }
                 Test[] tests = new Test[task1.tests.length];
                 for (int i = 0; i < tests.length; i++) {
                     tests[i] = task1.tests[i].setActive(true);
@@ -516,6 +535,35 @@ public class CodeGenerationUtilities {
                 result.add(prefix + name);
             }
         }
+    }
+
+    /**
+     * Copies what a task directory has besides its sources, its settings and its tests, which are written
+     * anew: the files of a program that is run there.
+     */
+    private static void copyOtherFiles(java.io.File source, java.io.File target) throws java.io.IOException {
+        java.io.File[] files = source.listFiles();
+        if (files == null) {
+            return;
+        }
+        for (java.io.File file : files) {
+            String name = file.getName();
+            if (file.isDirectory()) {
+                if (!net.egork.chelper.task.TaskFiles.TESTS_DIRECTORY.equals(name)) {
+                    com.intellij.openapi.util.io.FileUtil.copyDir(file, new java.io.File(target, name),
+                            child -> child.isDirectory() || !isSource(child.getName()));
+                }
+            } else if (!isSource(name) && !net.egork.chelper.task.TaskFiles.TASK_FILE.equals(name)) {
+                com.intellij.openapi.util.io.FileUtil.copy(file, new java.io.File(target, name));
+                if (file.canExecute()) {
+                    new java.io.File(target, name).setExecutable(true);
+                }
+            }
+        }
+    }
+
+    private static boolean isSource(String name) {
+        return name.endsWith(".kt") || name.endsWith(".java");
     }
 
     /** A class of the task's own package, or of one below it, moves with the task; any other stays. */

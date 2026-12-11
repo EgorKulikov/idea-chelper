@@ -43,6 +43,10 @@ public class TaskConfigurationEditor extends SettingsEditor<TaskConfiguration> {
 
     @Override
     protected void applyEditorTo(TaskConfiguration s) throws ConfigurationException {
+        String problem = taskConfigurationPanel.problem();
+        if (problem != null) {
+            throw new ConfigurationException(problem + " is not given");
+        }
         s.setConfiguration(taskConfigurationPanel.getTask());
     }
 

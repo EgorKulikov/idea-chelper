@@ -5,7 +5,8 @@ package net.egork.chelper.tester;
  * solution with it (once, or several times for "run twice" tasks), talks to it and gives the verdict.
  *
  * <p>Ready-made interactors: {@link StdinInteractor} (you are the interactor, typing in the console),
- * {@link RunTwiceInteractor} and {@link RunTwiceMultiInteractor}.
+ * {@link ExternalInteractor} (a program of the problem setters), {@link RunTwiceInteractor} and
+ * {@link RunTwiceMultiInteractor}.
  *
  * @author egor@egork.net
  */

@@ -60,6 +60,8 @@ public class JSONParser {
                 tests[i] = new Test(testInput, testOutput);
             }
 
+            // An interactive task is one talked to from the console. What is read here is never a command:
+            // the externalInteractor of a task is run on this machine, and only the user gives it.
             Task task = new Task(taskName, type, inputConfig, outputConfig, tests,
                     null, "-Xmx" + memoryLimit + "M", mainClass, taskClass,
                     TokenChecker.class.getCanonicalName(), "",

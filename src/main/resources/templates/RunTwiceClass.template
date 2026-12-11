@@ -1,0 +1,47 @@
+package %package%;
+
+import net.egork.chelper.tester.Interactor;
+import net.egork.chelper.tester.SolutionRunner;
+import net.egork.chelper.tester.Verdict;
+
+import java.nio.charset.StandardCharsets;
+import java.util.StringTokenizer;
+
+/**
+ * Runs the solution twice: on "first" and the test, then, started anew, on "second" and what the first run
+ * printed. What the second run prints is the output of the test. Yours to change where the task wants it
+ * another way.
+ */
+public class %InteractorClass% implements Interactor {
+    // whether the test starts with the number of test cases: the second run is then given it too, after "second"
+    private static final boolean MULTI_TEST = false;
+
+    @Override
+    public Verdict interact(String input, String expected, SolutionRunner runner) throws Exception {
+        // a first line "first", as statements show it, is not sent twice
+        String test = input;
+        int lineEnd = test.indexOf('\n');
+        if (lineEnd != -1 && test.substring(0, lineEnd).trim().equals("first")) {
+            test = test.substring(lineEnd + 1);
+        }
+
+        // the first run reads "first" and the test
+        SolutionRunner.Interaction solution = runner.run();
+        solution.toSolution.write(("first\n" + test).getBytes(StandardCharsets.UTF_8));
+        solution.toSolution.close();
+        String first = new String(solution.fromSolution.readAllBytes(), StandardCharsets.UTF_8);
+
+        // the second run, the solution started anew, reads "second" and what the first run printed
+        String header = "second\n";
+        if (MULTI_TEST) {
+            header += new StringTokenizer(test).nextToken() + "\n";
+        }
+        solution = runner.run();
+        solution.toSolution.write((header + first).getBytes(StandardCharsets.UTF_8));
+        solution.toSolution.close();
+        String second = new String(solution.fromSolution.readAllBytes(), StandardCharsets.UTF_8);
+
+        // the checker of the task judges what the second run printed against the answer of the test
+        return runner.check(test, expected, second);
+    }
+}

@@ -56,7 +56,9 @@ class TaskLayoutTest : JavaCodeInsightFixtureTestCase() {
             arrayOfNulls<String>(0), null, "Codeforces - Kotlin Heroes", true, null, null, false, false
         ).setUrl("https://codeforces.com/contest/1/problem/A")
 
-        NewTaskDefaultAction.createTaskInDefaultDirectory(project, parsed, true)
+        // A task that comes from outside is given no command to run, even were its description to have
+        // one: the program of an external interactor is only ever what the user typed in the dialog.
+        NewTaskDefaultAction.createTaskInDefaultDirectory(project, parsed.setExternalInteractor("touch pwned"), true)
 
         val directory = File(root, "src/tasks/a_minutes_before_the_new_year")
         assertTrue(File(directory, "AMinutesBeforeTheNewYear.java").isFile)
@@ -76,6 +78,8 @@ class TaskLayoutTest : JavaCodeInsightFixtureTestCase() {
         assertEquals("tasks.a_minutes_before_the_new_year.AMinutesBeforeTheNewYear", task.taskClass)
         assertEquals(TestType.MULTI_NUMBER, task.testType)
         assertEquals("https://codeforces.com/contest/1/problem/A", task.url)
+        assertNull(task.externalInteractor)
+        assertFalse(File(directory, "task.json").readText().contains("externalInteractor"))
         assertEquals("AMinutesBeforeTheNewYear.java", FileEditorManager.getInstance(project).selectedFiles.single().name)
 
         // Stress Test marks the run it starts; a run marked so, and only such a run, starts the tester in
@@ -188,10 +192,14 @@ class TaskLayoutTest : JavaCodeInsightFixtureTestCase() {
         // a source that already has the name the test class would get
         File(secondDirectory, "BDiverseStringsTest.java").writeText(
             "package tasks.b_diverse_strings;\n\npublic class BDiverseStringsTest {\n}\n")
+        // a program of the problem setters the task has a command for (it is not interactive now, so the
+        // program is not run): it is run in the directory of the task, and has to be there
+        File(secondDirectory, "judge").mkdirs()
+        File(secondDirectory, "judge/interactor.py").writeText("print('hello')\n")
         project.guessProjectDir()!!.refresh(false, true)
         val otherConfiguration = other.configuration as TaskConfiguration
         otherConfiguration.configuration = otherConfiguration.loadConfiguration()
-            .setCheckerClass("tasks.b_diverse_strings.BChecker")
+            .setCheckerClass("tasks.b_diverse_strings.BChecker").setExternalInteractor("python3 judge/interactor.py")
         // through the same door as the dialog: 3 is "archive with tests"
         assertEquals(1, net.egork.chelper.actions.ArchiveAction.apply(project, listOf(kotlin.Pair(other, 3))))
         assertFalse(secondDirectory.exists())
@@ -207,6 +215,13 @@ class TaskLayoutTest : JavaCodeInsightFixtureTestCase() {
         assertEquals("$testPackage.BDiverseStrings", asTest.taskClass)
         assertEquals("the checker of the task moves with it", "$testPackage.BChecker", asTest.checkerClass)
         assertEquals(2, asTest.tests.size)
+        // the command and the program go where the task goes: to the test, and to the archive
+        assertEquals("python3 judge/interactor.py", asTest.externalInteractor)
+        assertEquals("print('hello')\n", File(testDirectory, "judge/interactor.py").readText())
+        assertEquals(listOf("python3 judge/interactor.py", "python3 judge/interactor.py"),
+            (File(root, "archive").walkTopDown().filter { it.name == "task.json" && it.parentFile.name == "b_diverse_strings" } +
+                File(testDirectory, "task.json")).map { TaskFiles.load(it).externalInteractor }.toList())
+        assertTrue(File(root, "archive").walkTopDown().any { it.name == "interactor.py" })
         assertTrue(File(testDirectory, "deep/Deep.java").readText().startsWith("package $testPackage.deep;"))
         assertFalse(File(testDirectory, "BChecker.java").readText().contains("tasks.b_diverse_strings"))
         // the test class gets a name no source of the task has

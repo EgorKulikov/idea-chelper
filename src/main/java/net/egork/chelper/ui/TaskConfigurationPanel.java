@@ -3,6 +3,7 @@ package net.egork.chelper.ui;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.ui.ComboBox;
 import com.intellij.openapi.ui.VerticalFlowLayout;
+import com.intellij.ui.components.JBTextField;
 import net.egork.chelper.task.StreamConfiguration;
 import net.egork.chelper.task.Task;
 import net.egork.chelper.task.TestType;
@@ -53,9 +54,10 @@ public class TaskConfigurationPanel extends JPanel {
     private int panelWidth = new JTextField(27).getPreferredSize().width;
     private JCheckBox includeLocale;
     private JPanel testInputOutputParameters;
-    private JPanel interactorSettings;
-    private JCheckBox isInteractive;
-    private SelectOrCreateClass interactor;
+    private ComboBox<InteractorChoice> interactorChoice;
+    private JBTextField externalInteractor;
+    private SelectOrCreateClass customInteractor;
+    private SelectOrCreateClass runTwiceInteractor;
 
     public TaskConfigurationPanel(final Task task, boolean isNewTask, final Project project, final SizeChangeListener listener, JPanel buttonPanel) {
         super(new BorderLayout(5, 5));
@@ -88,18 +90,73 @@ public class TaskConfigurationPanel extends JPanel {
             }
 
             private void update() {
+                String text = TaskUtilities.createClassName(name.getText());
                 if (name.isEnabled() && taskClass.getText().equals(lastText)) {
-                    taskClass.setText(TaskUtilities.createClassName(name.getText()));
+                    taskClass.setText(text);
                 }
-                lastText = TaskUtilities.createClassName(name.getText());
+                // the names offered for the interactor of a new task follow the name of the task too
+                if (name.isEnabled()) {
+                    follow(customInteractor, InteractorChoice.CUSTOM, text);
+                    follow(runTwiceInteractor, InteractorChoice.RUN_TWICE, text);
+                }
+                lastText = text;
+            }
+
+            private void follow(SelectOrCreateClass selector, InteractorChoice choice, String text) {
+                if (selector.getText().equals(choice.defaultClassName(lastText))) {
+                    selector.setText(choice.defaultClassName(text));
+                }
             }
         });
         basic.add(name);
         basic.add(new JLabel("Contest name:"));
         contestName = new JTextField(task.contestName);
         basic.add(contestName);
-        isInteractive = new JCheckBox("Interactive task", task.interactive);
-        basic.add(isInteractive);
+        // The interactor is a choice, the same one a Rust, C++ or Python task has. The command is for a
+        // program of the problem setters, the class for an interactor of one's own or the one that runs the
+        // solution twice: each has its template, so each has its chooser, shown when it is the choice.
+        final InteractorChoice chosen = InteractorChoice.of(task);
+        final InteractorChoice kind = InteractorChoice.ofInteractor(task);
+        basic.add(new JLabel("Interactor:"));
+        interactorChoice = new ComboBox<>(InteractorChoice.values());
+        interactorChoice.setSelectedItem(chosen);
+        basic.add(interactorChoice);
+        externalInteractor = new JBTextField(task.externalInteractor == null ? "" : task.externalInteractor);
+        externalInteractor.getEmptyText().setText("python3 interactor.py {input}, or a testing tool: python3 tool.py {solution}");
+        externalInteractor.setToolTipText("The command line of the program of the problem setters, run in the directory "
+                + "of the task. With {solution} in it, it is a testing tool that starts the solution itself");
+        basic.add(externalInteractor);
+        Provider<String> locationProvider = new Provider<String>() {
+            public String provide() {
+                return location.getText();
+            }
+        };
+        customInteractor = new SelectOrCreateClass(kind == InteractorChoice.CUSTOM ? task.interactor
+                : InteractorChoice.CUSTOM.defaultClassName(task.taskClass), project, locationProvider, new FileCreator() {
+            @Override
+            public String createFile(Project project, String path, String name) {
+                return FileUtilities.createInteractorClass(project, path, name, task);
+            }
+
+            @Override
+            public boolean isValid(String name) {
+                return FileUtilities.isValidClassName(name);
+            }
+        });
+        basic.add(customInteractor);
+        runTwiceInteractor = new SelectOrCreateClass(kind == InteractorChoice.RUN_TWICE ? task.interactor
+                : InteractorChoice.RUN_TWICE.defaultClassName(task.taskClass), project, locationProvider, new FileCreator() {
+            @Override
+            public String createFile(Project project, String path, String name) {
+                return FileUtilities.createRunTwiceClass(project, path, name);
+            }
+
+            @Override
+            public boolean isValid(String name) {
+                return FileUtilities.isValidClassName(name);
+            }
+        });
+        basic.add(runTwiceInteractor);
         testInputOutputParameters = new JPanel(new VerticalFlowLayout(0, 5));
         testInputOutputParameters.add(new JLabel("Test type:"));
         testType = new ComboBox<>(TestType.values());
@@ -142,34 +199,12 @@ public class TaskConfigurationPanel extends JPanel {
                 task.output.fileName : "output.txt");
         outputFileName.setVisible(task.output.type.hasStringParameter);
         testInputOutputParameters.add(outputFileName);
-        testInputOutputParameters.setVisible(!task.interactive);
         basic.add(testInputOutputParameters);
-        interactorSettings = new JPanel(new VerticalFlowLayout(0, 5));
-        interactorSettings.add(new JLabel("Interactor"));
-        Provider<String> locationProvider = new Provider<String>() {
-            public String provide() {
-                return location.getText();
-            }
-        };
-        interactor = new SelectOrCreateClass(task.interactor != null && !"net.egork.chelper.tester.Interactor".equals(task.interactor) ? task.interactor : "net.egork.chelper.tester.StdinInteractor", project, locationProvider, new FileCreator() {
-            @Override
-            public String createFile(Project project, String path, String name) {
-                return FileUtilities.createInteractorClass(project, path, name, task);
-            }
-
-            @Override
-            public boolean isValid(String name) {
-                return FileUtilities.isValidClassName(name);
-            }
-        });
-        interactorSettings.add(interactor);
-        interactorSettings.setVisible(task.interactive);
-        basic.add(interactorSettings);
-        isInteractive.addActionListener(new ActionListener() {
+        showInteractorChoice();
+        interactorChoice.addActionListener(new ActionListener() {
             @Override
             public void actionPerformed(ActionEvent e) {
-                interactorSettings.setVisible(isInteractive.isSelected());
-                testInputOutputParameters.setVisible(!isInteractive.isSelected());
+                showInteractorChoice();
                 if (listener != null) {
                     listener.onSizeChanged();
                 }
@@ -324,14 +359,45 @@ public class TaskConfigurationPanel extends JPanel {
         return advanced.isVisible();
     }
 
+    private InteractorChoice interactorChoice() {
+        return (InteractorChoice) interactorChoice.getSelectedItem();
+    }
+
+    /** What goes with the choice of the interactor is there to be filled, the rest is not. */
+    private void showInteractorChoice() {
+        InteractorChoice choice = interactorChoice();
+        externalInteractor.setEnabled(choice == InteractorChoice.EXTERNAL);
+        customInteractor.setVisible(choice == InteractorChoice.CUSTOM);
+        runTwiceInteractor.setVisible(choice == InteractorChoice.RUN_TWICE);
+        // how the input and the output are named matters to a task that is not interactive only
+        testInputOutputParameters.setVisible(choice == InteractorChoice.NONE);
+    }
+
+    private String interactorClass() {
+        InteractorChoice choice = interactorChoice();
+        return choice == InteractorChoice.CUSTOM ? customInteractor.getText()
+                : choice == InteractorChoice.RUN_TWICE ? runTwiceInteractor.getText() : null;
+    }
+
+    /** What is not filled in as it has to be, for the one who shows the panel to say; null if all is. */
+    public String problem() {
+        return interactorChoice().problem(interactorClass(), externalInteractor.getText());
+    }
+
     public Task getTask() {
-        return task = new Task(name.getText(), (TestType) testType.getSelectedItem(),
+        return task = interactorChoice().apply(taskWithoutInteractor(), interactorClass(), externalInteractor.getText());
+    }
+
+    private Task taskWithoutInteractor() {
+        return new Task(name.getText(), (TestType) testType.getSelectedItem(),
                 new StreamConfiguration((StreamConfiguration.StreamType) inputType.getSelectedItem(), inputFileName.getText()),
                 new StreamConfiguration((StreamConfiguration.StreamType) outputType.getSelectedItem(), outputFileName.getText()),
                 task.tests, location.getText(), vmArgs.getText(), mainClass.getText(),
                 taskClass.getText(), checkerClass.getText(), checkerParameters.getText(), getTestClass(),
                 date.getText(), contestName.getText(), truncate.isSelected(), task.inputClass, task.outputClass,
-                includeLocale.isSelected(), failOnOverflow.isSelected(), template.getText(), isInteractive.isSelected(), interactor.getText()).setUrl(task.url).setGenerator(hasGenerator.isSelected() ? generator.getText() : null).setRelease(release.isSelected());
+                includeLocale.isSelected(), failOnOverflow.isSelected(), template.getText(), task.interactive, task.interactor)
+                .setUrl(task.url).setGenerator(hasGenerator.isSelected() ? generator.getText() : null)
+                .setRelease(release.isSelected()).setRunTwice(task.runTwice);
     }
 
     private String[] getTestClass() {

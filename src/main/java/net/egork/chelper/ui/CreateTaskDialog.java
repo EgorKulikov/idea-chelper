@@ -38,6 +38,12 @@ public class CreateTaskDialog extends JDialog {
         OkCancelPanel main = new OkCancelPanel(new BorderLayout()) {
             @Override
             public void onOk() {
+                String problem = panel.problem();
+                if (problem != null) {
+                    JOptionPane.showMessageDialog(CreateTaskDialog.this, problem + " is not given", "Task",
+                            JOptionPane.ERROR_MESSAGE);
+                    return;
+                }
                 isOk = true;
                 CreateTaskDialog.this.task = panel.getTask();
                 CreateTaskDialog.this.setVisible(false);
@@ -99,6 +105,13 @@ public class CreateTaskDialog extends JDialog {
                 defaultTask.date, defaultTask.contestName, defaultTask.truncate, defaultTask.inputClass,
                 defaultTask.outputClass, defaultTask.includeLocale, defaultTask.failOnOverflow, defaultTask.template,
                 defaultTask.interactive, defaultTask.interactor, defaultTask.url, defaultTask.generator);
+        if (!isNewTask) {
+            // What the dialog does not ask about stays as the task has it. Only a task that is there has a
+            // command of an external interactor: a new one may be described by the browser, and nothing
+            // that comes from outside is to be run.
+            task = task.setRelease(defaultTask.release).setExternalInteractor(defaultTask.externalInteractor)
+                    .setRunTwice(defaultTask.runTwice);
+        }
         Task result;
         if (silent) {
             result = task;
@@ -142,6 +155,9 @@ public class CreateTaskDialog extends JDialog {
                 taskClass = TaskUtilities.createClassName(taskClass);
             }
             result = result.setTaskClass(FileUtilities.createIfNeeded(result, taskClass, project, result.location));
+            if (!silent) {
+                result = FileUtilities.createInteractorIfNeeded(result, project);
+            }
         }
         return result;
     }

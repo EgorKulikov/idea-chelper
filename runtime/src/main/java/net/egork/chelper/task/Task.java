@@ -2,6 +2,7 @@ package net.egork.chelper.task;
 
 import com.fasterxml.jackson.annotation.JsonCreator;
 import com.fasterxml.jackson.annotation.JsonIgnore;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import net.egork.chelper.util.InputReader;
 import net.egork.chelper.util.OutputWriter;
@@ -47,6 +48,13 @@ public class Task {
     public final String generator;
     //Whether the task is run as the judge runs it, without the checks of the debug build
     public final boolean release;
+    //The command line of the problem setters' program, for a task whose interactor is ExternalInteractor.
+    //It is run on this machine, so it is only ever what the user typed: nothing that comes from outside sets it
+    public final String externalInteractor;
+    //Whether the interactor was made by the "Run twice" choice of the dialog, which is how the dialog knows
+    //to show that choice again
+    @JsonInclude(JsonInclude.Include.NON_DEFAULT)
+    public final boolean runTwice;
 
     @JsonCreator
     public Task(@JsonProperty("name") String name,
@@ -72,7 +80,19 @@ public class Task {
                 @JsonProperty("interactor") String interactor,
                 @JsonProperty("url") String url,
                 @JsonProperty("generator") String generator,
-                @JsonProperty("release") boolean release) {
+                @JsonProperty("release") boolean release,
+                @JsonProperty("externalInteractor") String externalInteractor,
+                @JsonProperty("runTwice") boolean runTwice) {
+        this(name, testType, input, output, tests, location, vmArgs, mainClass, taskClass, checkerClass,
+                checkerParameters, testClasses, date, contestName, truncate, inputClass, outputClass, includeLocale,
+                failOnOverflow, null, interactive, interactor, url, generator, release, externalInteractor, runTwice);
+    }
+
+    public Task(String name, TestType testType, StreamConfiguration input, StreamConfiguration output, Test[] tests,
+                String location, String vmArgs, String mainClass, String taskClass, String checkerClass,
+                String checkerParameters, String[] testClasses, String date, String contestName, boolean truncate,
+                String inputClass, String outputClass, boolean includeLocale, boolean failOnOverflow,
+                boolean interactive, String interactor, String url, String generator, boolean release) {
         this(name, testType, input, output, tests, location, vmArgs, mainClass, taskClass, checkerClass,
                 checkerParameters, testClasses, date, contestName, truncate, inputClass, outputClass, includeLocale,
                 failOnOverflow, null, interactive, interactor, url, generator, release);
@@ -121,7 +141,21 @@ public class Task {
                 String checkerParameters, String[] testClasses, String date, String contestName, boolean truncate,
                 String inputClass, String outputClass, boolean includeLocale, boolean failOnOverflow, String template,
                 boolean interactive, String interactor, String url, String generator, boolean release) {
+        this(name, testType, input, output, tests, location, vmArgs, mainClass, taskClass, checkerClass,
+                checkerParameters, testClasses, date, contestName, truncate, inputClass, outputClass, includeLocale,
+                failOnOverflow, template, interactive, interactor, url, generator, release, null, false);
+    }
+
+    public Task(String name, TestType testType, StreamConfiguration input, StreamConfiguration output, Test[] tests,
+                String location, String vmArgs, String mainClass, String taskClass, String checkerClass,
+                String checkerParameters, String[] testClasses, String date, String contestName, boolean truncate,
+                String inputClass, String outputClass, boolean includeLocale, boolean failOnOverflow, String template,
+                boolean interactive, String interactor, String url, String generator, boolean release,
+                String externalInteractor, boolean runTwice) {
         this.release = release;
+        String command = trim(externalInteractor);
+        this.externalInteractor = command == null || command.isEmpty() ? null : command;
+        this.runTwice = runTwice;
         this.url = trim(url);
         this.generator = trim(generator);
         this.name = trim(name);
@@ -252,96 +286,115 @@ public class Task {
     public Task setRelease(boolean release) {
         return new Task(name, testType, input, output, tests, location, vmArgs, mainClass, taskClass, checkerClass,
                 checkerParameters, testClasses, date, contestName, truncate, inputClass, outputClass, includeLocale,
-                failOnOverflow, template, interactive, interactor, url, generator, release);
+                failOnOverflow, template, interactive, interactor, url, generator, release, externalInteractor, runTwice);
     }
 
     public Task setTests(Test[] tests) {
         return new Task(name, testType, input, output, tests, location, vmArgs, mainClass, taskClass, checkerClass,
                 checkerParameters, testClasses, date, contestName, truncate, inputClass, outputClass, includeLocale,
-                failOnOverflow, template, interactive, interactor, url, generator, release);
+                failOnOverflow, template, interactive, interactor, url, generator, release, externalInteractor, runTwice);
     }
 
     public Task setTestClasses(String[] testClasses) {
         return new Task(name, testType, input, output, tests, location, vmArgs, mainClass, taskClass, checkerClass,
                 checkerParameters, testClasses, date, contestName, truncate, inputClass, outputClass, includeLocale,
-                failOnOverflow, template, interactive, interactor, url, generator, release);
+                failOnOverflow, template, interactive, interactor, url, generator, release, externalInteractor, runTwice);
     }
 
     public Task setTaskClass(String taskClass) {
         return new Task(name, testType, input, output, tests, location, vmArgs, mainClass, taskClass, checkerClass,
                 checkerParameters, testClasses, date, contestName, truncate, inputClass, outputClass, includeLocale,
-                failOnOverflow, template, interactive, interactor, url, generator, release);
+                failOnOverflow, template, interactive, interactor, url, generator, release, externalInteractor, runTwice);
     }
 
     public Task setCheckerClass(String checkerClass) {
         return new Task(name, testType, input, output, tests, location, vmArgs, mainClass, taskClass, checkerClass,
                 checkerParameters, testClasses, date, contestName, truncate, inputClass, outputClass, includeLocale,
-                failOnOverflow, template, interactive, interactor, url, generator, release);
+                failOnOverflow, template, interactive, interactor, url, generator, release, externalInteractor, runTwice);
     }
 
     public Task setInteractor(String interactor) {
         return new Task(name, testType, input, output, tests, location, vmArgs, mainClass, taskClass, checkerClass,
                 checkerParameters, testClasses, date, contestName, truncate, inputClass, outputClass, includeLocale,
-                failOnOverflow, template, interactive, interactor, url, generator, release);
+                failOnOverflow, template, interactive, interactor, url, generator, release, externalInteractor, runTwice);
     }
 
     public Task setLocation(String location) {
         return new Task(name, testType, input, output, tests, location, vmArgs, mainClass, taskClass, checkerClass,
                 checkerParameters, testClasses, date, contestName, truncate, inputClass, outputClass, includeLocale,
-                failOnOverflow, template, interactive, interactor, url, generator, release);
+                failOnOverflow, template, interactive, interactor, url, generator, release, externalInteractor, runTwice);
     }
 
     public Task setTestType(TestType testType) {
         return new Task(name, testType, input, output, tests, location, vmArgs, mainClass, taskClass, checkerClass,
                 checkerParameters, testClasses, date, contestName, truncate, inputClass, outputClass, includeLocale,
-                failOnOverflow, template, interactive, interactor, url, generator, release);
+                failOnOverflow, template, interactive, interactor, url, generator, release, externalInteractor, runTwice);
     }
 
     public Task setContestName(String contestName) {
         return new Task(name, testType, input, output, tests, location, vmArgs, mainClass, taskClass, checkerClass,
                 checkerParameters, testClasses, date, contestName, truncate, inputClass, outputClass, includeLocale,
-                failOnOverflow, template, interactive, interactor, url, generator, release);
+                failOnOverflow, template, interactive, interactor, url, generator, release, externalInteractor, runTwice);
     }
 
     public Task setName(String name) {
         return new Task(name, testType, input, output, tests, location, vmArgs, mainClass, taskClass, checkerClass,
                 checkerParameters, testClasses, date, contestName, truncate, inputClass, outputClass, includeLocale,
-                failOnOverflow, template, interactive, interactor, url, generator, release);
+                failOnOverflow, template, interactive, interactor, url, generator, release, externalInteractor, runTwice);
     }
 
     public Task setFailOnIntegerOverflow(boolean failOnOverflow) {
         return new Task(name, testType, input, output, tests, location, vmArgs, mainClass, taskClass, checkerClass,
                 checkerParameters, testClasses, date, contestName, truncate, inputClass, outputClass, includeLocale,
-                failOnOverflow, template, interactive, interactor, url, generator, release);
+                failOnOverflow, template, interactive, interactor, url, generator, release, externalInteractor, runTwice);
     }
 
     public Task setDate(String date) {
         return new Task(name, testType, input, output, tests, location, vmArgs, mainClass, taskClass, checkerClass,
                 checkerParameters, testClasses, date, contestName, truncate, inputClass, outputClass, includeLocale,
-                failOnOverflow, template, interactive, interactor, url, generator, release);
+                failOnOverflow, template, interactive, interactor, url, generator, release, externalInteractor, runTwice);
     }
 
     public Task setInputOutputClasses(String inputClass, String outputClass) {
         return new Task(name, testType, input, output, tests, location, vmArgs, mainClass, taskClass, checkerClass,
                 checkerParameters, testClasses, date, contestName, truncate, inputClass, outputClass, includeLocale,
-                failOnOverflow, template, interactive, interactor, url, generator, release);
+                failOnOverflow, template, interactive, interactor, url, generator, release, externalInteractor, runTwice);
     }
 
     public Task setGenerator(String generator) {
         return new Task(name, testType, input, output, tests, location, vmArgs, mainClass, taskClass, checkerClass,
                 checkerParameters, testClasses, date, contestName, truncate, inputClass, outputClass, includeLocale,
-                failOnOverflow, template, interactive, interactor, url, generator, release);
+                failOnOverflow, template, interactive, interactor, url, generator, release, externalInteractor, runTwice);
     }
 
     public Task setUrl(String url) {
         return new Task(name, testType, input, output, tests, location, vmArgs, mainClass, taskClass, checkerClass,
                 checkerParameters, testClasses, date, contestName, truncate, inputClass, outputClass, includeLocale,
-                failOnOverflow, template, interactive, interactor, url, generator, release);
+                failOnOverflow, template, interactive, interactor, url, generator, release, externalInteractor, runTwice);
+    }
+
+    /** How the task is interacted with, all of it at once: the dialog of the task sets it so. */
+    public Task setInteraction(boolean interactive, String interactor, String externalInteractor, boolean runTwice) {
+        return new Task(name, testType, input, output, tests, location, vmArgs, mainClass, taskClass, checkerClass,
+                checkerParameters, testClasses, date, contestName, truncate, inputClass, outputClass, includeLocale,
+                failOnOverflow, template, interactive, interactor, url, generator, release, externalInteractor, runTwice);
+    }
+
+    public Task setExternalInteractor(String externalInteractor) {
+        return new Task(name, testType, input, output, tests, location, vmArgs, mainClass, taskClass, checkerClass,
+                checkerParameters, testClasses, date, contestName, truncate, inputClass, outputClass, includeLocale,
+                failOnOverflow, template, interactive, interactor, url, generator, release, externalInteractor, runTwice);
+    }
+
+    public Task setRunTwice(boolean runTwice) {
+        return new Task(name, testType, input, output, tests, location, vmArgs, mainClass, taskClass, checkerClass,
+                checkerParameters, testClasses, date, contestName, truncate, inputClass, outputClass, includeLocale,
+                failOnOverflow, template, interactive, interactor, url, generator, release, externalInteractor, runTwice);
     }
 
     public Task setTemplate(String template) {
         return new Task(name, testType, input, output, tests, location, vmArgs, mainClass, taskClass, checkerClass,
                 checkerParameters, testClasses, date, contestName, truncate, inputClass, outputClass, includeLocale,
-                failOnOverflow, template, interactive, interactor, url, generator, release);
+                failOnOverflow, template, interactive, interactor, url, generator, release, externalInteractor, runTwice);
     }
 }

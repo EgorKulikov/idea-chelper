@@ -25,8 +25,9 @@ import java.util.StringTokenizer;
  * going to the solution marked with "&lt; " and lines coming from it with "&gt; ".
  *
  * <p>Besides the plain {@link #run()} there are complete interactions: {@link #stdin()},
- * {@link #runTwice}, {@link #external} for a setters' interactor program and {@link #externalTool} for a
- * setters' testing tool that starts the solution itself.
+ * {@link #runTwice} and {@link #externalInteractor} for a program of the problem setters, which is what
+ * {@link ExternalInteractor} runs. {@link #external} and {@link #externalTool} are the older calls for such
+ * programs, kept for the interactors written with them.
  */
 public final class SolutionRunner {
     /** How the tester starts the solution on a pair of streams. */
@@ -53,9 +54,10 @@ public final class SolutionRunner {
     }
 
     /** How long the copying threads get to finish once the external program has exited, ms. */
-    private static final long PUMP_TIMEOUT = 2000;
+    static final long PUMP_TIMEOUT = 2000;
     private static final String BRIDGE_FILE = ".tester_bridge.py";
-    private static final String BRIDGE = "import os, socket, sys, threading\n" +
+    /** What a testing tool is given as the solution: a script that passes everything on to this process. */
+    static final String BRIDGE = "import os, socket, sys, threading\n" +
             "s = socket.create_connection((\"127.0.0.1\", int(sys.argv[1])))\n" +
             "def up():\n" +
             "    try:\n" +
@@ -80,14 +82,18 @@ public final class SolutionRunner {
     private final Solution solution;
     private final OutputChecker checker;
     private final File taskDirectory;
-    private final PrintStream log;
+    final PrintStream log;
     private final int[] echoLeft;
 
     private Thread thread;
     private Pipe toSolution;
     private volatile Throwable failure;
+    private volatile int failedRun;
+    private volatile int runs;
     private volatile boolean interactorDone;
+    private volatile boolean settled;
     private volatile String output;
+    private volatile String externalCommand;
 
     /**
      * @param echoLimit how many characters of the dialogue to show; 0 shows nothing
@@ -108,10 +114,19 @@ public final class SolutionRunner {
 
     /**
      * Starts the solution. If it is running already, that run is given the end of input and waited for
-     * first.
+     * first; the dialogue then shows a line "--- run 2 ---" where the next run starts.
      */
     public synchronized Interaction run() {
         join();
+        final int number = ++runs;
+        if (number > 1) {
+            synchronized (echoLeft) {
+                if (echoLeft[0] > 0) {
+                    log.println("--- run " + number + " ---");
+                    log.flush();
+                }
+            }
+        }
         final Pipe to = new Pipe("< ");
         final Pipe from = new Pipe("> ");
         toSolution = to;
@@ -123,6 +138,7 @@ public final class SolutionRunner {
                 } catch (Throwable e) {
                     // an exception after the interactor gave its verdict is the solution being cut off
                     if (!interactorDone && failure == null) {
+                        failedRun = number;
                         failure = e;
                     }
                 } finally {
@@ -235,6 +251,37 @@ public final class SolutionRunner {
         interaction.toSolution.write(input.getBytes(StandardCharsets.UTF_8));
         interaction.toSolution.close();
         return new String(readAll(interaction.fromSolution), StandardCharsets.UTF_8);
+    }
+
+    /**
+     * The command line the task has for a program of the problem setters ("External" in the dialog of the
+     * task), or null.
+     */
+    public String externalCommand() {
+        return externalCommand;
+    }
+
+    /**
+     * Runs the solution against a program of the problem setters, the way the testers of the other
+     * languages do. The command line is split as a shell splits it and run in the directory of the task (a
+     * program named with a path is looked for there, a bare name on the PATH) with PYTHONUNBUFFERED=1.
+     * "{input}", "{output}" and "{answer}" in it become the test, a file the program may write to and the
+     * answer of the test.
+     *
+     * <p>Without "{solution}" it is an interactor: its standard input is what the solution prints, its
+     * standard output what the solution reads, and when the command names none of the three files they are
+     * appended, as testlib has it. Exit code 0 accepts; anything else is a wrong answer with what it wrote
+     * to the standard error as the reason. It has the solution ended and started anew by printing the line
+     * "##chelper next": it is then sent the rest of what that run printed and the line "##chelper end".
+     *
+     * <p>With "{solution}" it is a testing tool that starts the solution itself (Kattis, Code Jam): that
+     * becomes the command of a small python script which passes everything on to the solution, so python
+     * has to be installed. The test is the standard input of the tool, what it prints is shown, and exit
+     * code 0 accepts.
+     */
+    public Verdict externalInteractor(String commandLine, String input, String expected) throws IOException,
+            InterruptedException {
+        return ExternalProgram.run(this, commandLine, input, expected);
     }
 
     /**
@@ -378,6 +425,29 @@ public final class SolutionRunner {
 
     // ---- for the tester ----
 
+    void setExternalCommand(String externalCommand) {
+        this.externalCommand = externalCommand;
+    }
+
+    /** How many times the solution was started. */
+    int runs() {
+        return runs;
+    }
+
+    /** The run of the solution that threw, counted from 1. */
+    int failedRun() {
+        return failedRun;
+    }
+
+    /**
+     * The verdict of the interactor stands, whatever the solution has done or does from now on: a program
+     * of the setters that rejects knows best, and a solution it stopped talking to may well fail after.
+     */
+    void settle() {
+        interactorDone = true;
+        settled = true;
+    }
+
     /** Ends the test: the solution gets the end of input and a little time to finish. */
     void shutdown() {
         interactorDone = true;
@@ -402,6 +472,11 @@ public final class SolutionRunner {
 
     /** What the solution threw while the interactor was still at work, if anything. */
     Throwable failure() {
+        return settled ? null : failure;
+    }
+
+    /** What the solution threw, whoever has the last word. */
+    Throwable thrown() {
         return failure;
     }
 
@@ -482,7 +557,7 @@ public final class SolutionRunner {
     }
 
     /** Copies in the background and closes the target at the end. */
-    private static Thread pump(final InputStream from, final OutputStream to) {
+    static Thread pump(final InputStream from, final OutputStream to) {
         Thread thread = new Thread(new Runnable() {
             @Override
             public void run() {
@@ -502,7 +577,7 @@ public final class SolutionRunner {
     }
 
     /** The sending half of a socket: closing it ends the output but leaves the socket open for reading. */
-    private static final class SocketOutput extends OutputStream {
+    static final class SocketOutput extends OutputStream {
         private final Socket socket;
         private final OutputStream stream;
 
@@ -533,7 +608,7 @@ public final class SolutionRunner {
         }
     }
 
-    private static final class Collector {
+    static final class Collector {
         private final ByteArrayOutputStream data = new ByteArrayOutputStream();
         private final Thread thread;
 

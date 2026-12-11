@@ -360,6 +360,42 @@ public class FileUtilities {
         return fqn;
     }
 
+    /** The same for the interactor of a "run twice" task, which has a template of its own. */
+    public static String createRunTwiceClass(Project project, String path, String name) {
+        String source = CodeGenerationUtilities.createRunTwiceStub(path, name, project);
+        VirtualFile directory = FileUtilities.createDirectoryIfMissing(project, path);
+        writeTextFile(directory, name + Utilities.getData(project).sourceExtension(), source);
+        String fqn = getFQN(getPsiDirectory(project, path), name);
+        Utilities.openElement(project, Utilities.getPsiElement(project, fqn));
+        return fqn;
+    }
+
+    /**
+     * The interactor of a task whose dialog was left with the name of a class that is not there yet: the
+     * class is made from its template in the directory of the task, as the task class is. A class that
+     * exists, there or anywhere under that name, is left as it is.
+     *
+     * @return the task with the class it now has for an interactor
+     */
+    public static Task createInteractorIfNeeded(Task task, Project project) {
+        InteractorChoice choice = InteractorChoice.of(task);
+        String name = task.interactor;
+        if (choice != InteractorChoice.CUSTOM && choice != InteractorChoice.RUN_TWICE || name == null
+                || !isValidClassName(name) || task.location == null || getFileByFQN(name, project) != null) {
+            return task;
+        }
+        VirtualFile directory = createDirectoryIfMissing(project, task.location);
+        if (directory == null) {
+            return task;
+        }
+        if (directory.findChild(name + ".java") != null || directory.findChild(name + ".kt") != null) {
+            return task.setInteractor(getFQN(getPsiDirectory(project, task.location), name));
+        }
+        return task.setInteractor(choice == InteractorChoice.RUN_TWICE
+                ? createRunTwiceClass(project, task.location, name)
+                : createInteractorClass(project, task.location, name, task));
+    }
+
     public static String createGeneratorClass(Project project, String path, String name) {
         String source = CodeGenerationUtilities.createGeneratorStub(path, name, project);
         VirtualFile directory = FileUtilities.createDirectoryIfMissing(project, path);

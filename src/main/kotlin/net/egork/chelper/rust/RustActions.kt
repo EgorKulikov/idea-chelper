@@ -36,11 +36,6 @@ import javax.swing.SpinnerNumberModel
 
 /** The CHelper toolbar actions for a rust-competitive-helper workspace. */
 object RustActions {
-    /** Sites the submitter tool knows; for the rest the submission is copied to the clipboard. */
-    private val SUBMITTER_SITES = setOf("codeforces", "codechef", "ucup", "eolymp", "toph", "yandex", "uoj", "kattis",
-        "atcoder", "luogu", "kep", "repovive", "yosupo", "doj", "samcoding")
-    private val TOP_LEVEL = setOf("com", "org", "net", "co", "ac", "me", "ca", "cn", "ru", "jp", "uz", "kr")
-
     /** The task of the selected run configuration, else of the file being edited. */
     fun currentTask(workspace: RustWorkspace): String? {
         val project = workspace.project
@@ -183,10 +178,7 @@ object RustActions {
     }
 
     /** "https://contest.yandex.com/..." gives "yandex". */
-    fun site(url: String): String {
-        val host = Web.host(url) ?: return ""
-        return host.removePrefix("www.").split('.').lastOrNull { it !in TOP_LEVEL } ?: ""
-    }
+    fun site(url: String): String = Web.site(url)
 
     fun submit(workspace: RustWorkspace) {
         val project = workspace.project
@@ -210,7 +202,7 @@ object RustActions {
             }
         }
         build(workspace, task) { source ->
-            if (site(url) !in SUBMITTER_SITES) {
+            if (!Web.submitterKnows(url)) {
                 ApplicationManager.getApplication().invokeLater {
                     val selection = StringSelection(source)
                     Toolkit.getDefaultToolkit().systemClipboard.setContents(selection, selection)
@@ -226,7 +218,7 @@ object RustActions {
                 return@build
             }
             Submissions.of(project).submit(name.ifEmpty { task }, url, workspace.localCommandLine(
-                listOf(workspace.settings.submitterCommand, url, workspace.settings.submitLanguage, file), mapOf("SUBMITTER_EVENTS" to "1")))
+                listOf(workspace.settings.submitterCommand, url, workspace.settings.submitLanguage, file), mapOf("SUBMITTER_EVENTS" to "ask")))
         }
     }
 

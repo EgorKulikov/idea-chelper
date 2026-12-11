@@ -35,6 +35,57 @@ class SubmitterOutput {
     var outcome: Outcome = Outcome.PENDING
         private set
 
+    /**
+     * Something the tool asks of the user, see the `ask` event: a line of text, one that is not shown, one
+     * of the options, or JSON to paste. [detail] is what the user has to know to answer, [site] the judge
+     * as the tool calls it.
+     */
+    class Question(val kind: String, val text: String, val options: List<String>, val detail: String, val site: String) {
+        /**
+         * The line that answers the question: one JSON value, a string, the number of an option, the pasted
+         * array; null for no answer. @return null if what was given cannot be the answer
+         */
+        fun line(answer: String?): String? {
+            if (answer == null) {
+                return "null"
+            }
+            return when (kind) {
+                "choice" -> answer.trim().toIntOrNull()?.takeIf { it in options.indices }?.toString()
+                "paste" -> try {
+                    JsonParser.parseString(answer).takeIf { it.isJsonArray }?.toString()
+                } catch (e: Exception) {
+                    null
+                }
+                else -> if (answer.isBlank()) null else com.google.gson.JsonPrimitive(answer).toString()
+            }
+        }
+    }
+
+    private var question: Question? = null
+
+    /** Whether the tool has asked for cookies the way one that cannot ask a tool does: it then waits for ever. */
+    var waitsForPaste = false
+        private set
+
+    fun hasQuestion(): Boolean = question != null
+
+    /** The answer was given: the tool goes on. @return true, the status changed */
+    fun answered(): Boolean {
+        if (!outcome.isFinal && status == "Waiting for your answer") {
+            status = "Submitting"
+        }
+        return true
+    }
+
+    /** The question that is waiting for its answer, once. */
+    fun takeQuestion(): Question? {
+        val asked = question ?: return null
+        question = null
+        return asked
+    }
+
+    private var asks = false
+    private var problem: String? = null
     private var sawEvents = false
     private val errorPending = StringBuilder()
     private val line = StringBuilder()
@@ -89,6 +140,21 @@ class SubmitterOutput {
             }
             "progress" -> if (!outcome.isFinal) {
                 status = string("text") ?: status
+            }
+            "ask" -> {
+                val options = event.get("options")?.takeIf { it.isJsonArray }?.asJsonArray
+                    ?.mapNotNull { it.takeIf { option -> option.isJsonPrimitive }?.asString } ?: emptyList()
+                question = Question(string("kind") ?: "text", string("text") ?: "", options, string("detail") ?: "",
+                    string("site") ?: "")
+                waitsForPaste = false
+                asks = true
+                if (!outcome.isFinal) {
+                    status = "Waiting for your answer"
+                }
+            }
+            "error" -> {
+                // why the tool is about to give up: an answer that was not given, or could not be used
+                problem = string("text") ?: problem
             }
             "verdict" -> {
                 status = string("text") ?: status
@@ -160,6 +226,10 @@ class SubmitterOutput {
             return
         }
         addToLog(text)
+        // one that asks through the IDE prints the same line, before or after its question arrives here
+        if (!asks && text.trim() == "Paste the JSON cookies array:") {
+            waitsForPaste = true
+        }
         val url = URL.find(text)
         if (url != null) {
             if (!sawEvents && Web.isWebAddress(url.groupValues[1])) {
@@ -208,7 +278,9 @@ class SubmitterOutput {
         when {
             exitCode != 0 -> {
                 outcome = Outcome.FAILED
-                status = lastErrorLine ?: lastLine ?: "submitter exited with status $exitCode"
+                val said = problem ?: lastErrorLine ?: lastLine ?: "submitter exited with status $exitCode"
+                // a submitter that cannot ask through the IDE, wanting a login
+                status = if (said.contains("not a terminal")) NOT_LOGGED_IN else said
             }
             guess != null && !sawEvents -> {
                 status = guess.first
@@ -231,6 +303,8 @@ class SubmitterOutput {
 
     companion object {
         const val PREFIX = "##submitter "
+        const val NOT_LOGGED_IN = "Not logged in, and this submitter cannot ask for a login here: update it, or " +
+            "run `submitter login <address of the problem>` in a terminal"
         private const val LOG_LIMIT = 8000
         private const val LINE_LIMIT = 4000
         private const val GREEN = 1

@@ -134,6 +134,116 @@ class SubmissionsTest : BasePlatformTestCase() {
         assertEquals("Login failed: bad password", output.status)
     }
 
+    /** Waits, with the events of the UI thread going on, for what other threads are to bring about. */
+    private fun until(what: String, condition: () -> Boolean) {
+        val end = System.currentTimeMillis() + 15000
+        while (!condition()) {
+            assertTrue("it did not happen: $what", System.currentTimeMillis() < end)
+            PlatformTestUtil.dispatchAllEventsInIdeEventQueue()
+            Thread.sleep(20)
+        }
+    }
+
+    fun testQuestionsOfTheSubmitter() {
+        val output = SubmitterOutput()
+        output.standardError("##submitter {\"detail\":\"Generate an API key at https://example.com/developer\",\"event\":\"ask\",\"field\":\"auth\"," +
+            "\"kind\":\"choice\",\"site\":\"yosupo\",\"text\":\"How\",\"options\":[\"Log in\",\"Anonymously\"]}\n")
+        assertEquals("Waiting for your answer", output.status)
+        assertTrue(output.hasQuestion())
+        val question = output.takeQuestion()!!
+        assertEquals("choice", question.kind)
+        assertEquals("How", question.text)
+        assertEquals(listOf("Log in", "Anonymously"), question.options)
+        assertEquals("Generate an API key at https://example.com/developer", question.detail)
+        assertEquals("yosupo", question.site)
+        assertNull(output.takeQuestion())
+        output.answered()
+        assertEquals("Submitting", output.status)
+
+        // an answer is a line with one JSON value; no answer, and one that cannot be one, is null
+        assertEquals("1", question.line("1"))
+        assertNull(question.line("2"))
+        assertEquals("null", question.line(null))
+        val text = SubmitterOutput.Question("secret", "Password", emptyList(), "", "toph")
+        assertEquals("\"pass \\\"word\\\"\\\\\"", text.line("pass \"word\"\\"))
+        assertNull(text.line("  "))
+        val paste = SubmitterOutput.Question("paste", "Paste the JSON cookies array", emptyList(), "", "atcoder")
+        assertEquals("[{\"name\":\"a\",\"value\":\"b\"}]", paste.line("[\n  {\"name\": \"a\",\n   \"value\": \"b\"}\n]\n"))
+        assertNull(paste.line("[{\"name\":"))
+        assertNull(paste.line("{\"name\": 1}"))
+
+        // what the tool says of an answer it could not use is the status when it gives up
+        val refused = SubmitterOutput()
+        refused.standardError("##submitter {\"event\":\"error\",\"reason\":\"no_answer\",\"text\":\"No answer was given\"}\n")
+        refused.standardError("some other line\n")
+        refused.finished(1)
+        assertEquals(Outcome.FAILED, refused.outcome)
+        assertEquals("No answer was given", refused.status)
+
+        // a submitter that cannot ask through the IDE: the one that needs a terminal says what to do
+        val old = SubmitterOutput()
+        old.standardError("called `Result::unwrap()` on an `Err` value: IO(Custom { kind: NotConnected, error: \"not a terminal\" })\n")
+        old.finished(101)
+        assertEquals(Outcome.FAILED, old.outcome)
+        assertEquals(SubmitterOutput.NOT_LOGGED_IN, old.status)
+        // and the one that waits for cookies is noticed
+        val waiting = SubmitterOutput()
+        waiting.standardOutput("Paste the JSON cookies array:\n")
+        assertTrue(waiting.waitsForPaste)
+        waiting.standardError("##submitter {\"event\":\"ask\",\"kind\":\"paste\",\"text\":\"Paste the JSON cookies array\"}\n")
+        assertFalse(waiting.waitsForPaste)
+    }
+
+    fun testAnsweringTheSubmitter() {
+        if (!File("/bin/sh").exists()) {
+            return
+        }
+        val submissions = Submissions(project)
+        submissions.sound = false
+        try {
+            val asked = ArrayList<String>()
+            submissions.answerer = { _, task, question ->
+                asked.add("$task/${question.kind}/${question.text}/${question.detail}/${question.site}")
+                if (question.kind == "secret") "pass word" else "egor"
+            }
+            // asks twice, as a login does, and says what it was told: each answer a line of JSON
+            val script = "echo '##submitter {\"event\":\"ask\",\"kind\":\"text\",\"text\":\"Login\",\"site\":\"toph\",\"detail\":\"Log in at example.com\"}' >&2; read login; " +
+                "echo '##submitter {\"event\":\"ask\",\"kind\":\"secret\",\"text\":\"Password\"}' >&2; read password; " +
+                "printf '##submitter {\"event\":\"verdict\",\"outcome\":\"accepted\",\"text\":\"%s and %s\"}\\n' \"\$(echo \$login | tr -d '\\042')\" \"\$(echo \$password | tr -d '\\042')\" >&2"
+            submissions.submit("A. Asked", "", GeneralCommandLine("sh", "-c", script))
+            until("the verdict comes") { submissions.submissions.single().outcome().isFinal }
+            assertEquals(Outcome.ACCEPTED, submissions.submissions.single().outcome())
+            assertEquals("egor and pass word", submissions.submissions.single().status)
+            assertEquals(listOf("A. Asked/text/Login/Log in at example.com/toph", "A. Asked/secret/Password//"), asked)
+            assertFalse("what was answered is not kept", submissions.submissions.single().log.contains("pass word"))
+
+            // no answer: the tool is told null, and what it says of that is the status
+            submissions.answerer = { _, _, _ -> null }
+            submissions.submit("B. Cancelled", "", GeneralCommandLine("sh", "-c",
+                "echo '##submitter {\"event\":\"ask\",\"kind\":\"text\",\"text\":\"Login\"}' >&2; read login; " +
+                    "if [ \"\$login\" = null ]; then echo '##submitter {\"event\":\"error\",\"reason\":\"no_answer\",\"text\":\"No answer was given\"}' >&2; exit 1; fi; echo got"))
+            until("it fails") { submissions.submissions.first().outcome().isFinal }
+            assertEquals(Outcome.FAILED, submissions.submissions.first().outcome())
+            assertEquals("No answer was given", submissions.submissions.first().status)
+
+            // a submitter that waits for cookies without asking the IDE is not waited for
+            submissions.submit("C. Old", "", GeneralCommandLine("sh", "-c", "echo 'Paste the JSON cookies array:'; read cookies; echo never"))
+            until("it is given up") { submissions.submissions.first().outcome().isFinal }
+            assertEquals(SubmitterOutput.NOT_LOGGED_IN, submissions.submissions.first().status)
+
+            // one that is not there
+            submissions.submit("D. Missing", "", GeneralCommandLine("chelper-no-such-submitter", "x"))
+            assertEquals(Outcome.FAILED, submissions.submissions.first().outcome())
+            assertTrue(submissions.submissions.first().status, submissions.submissions.first().status.startsWith("Could not start chelper-no-such-submitter:") &&
+                submissions.submissions.first().status.contains("submitterCommand in chelper.properties"))
+        } finally {
+            submissions.dispose()
+        }
+        assertTrue(net.egork.chelper.submit.Web.submitterKnows("https://codeforces.com/contest/1/problem/A"))
+        assertTrue(net.egork.chelper.submit.Web.submitterKnows("https://contest.yandex.com/contest/1/problems/A"))
+        assertFalse(net.egork.chelper.submit.Web.submitterKnows("https://example.org/problem/1"))
+    }
+
     fun testSubmittersEndWithTheProject() {
         if (!File("/bin/sh").exists()) {
             return
@@ -181,7 +291,7 @@ class SubmissionsTest : BasePlatformTestCase() {
         submissions.submit("C. Third", "", GeneralCommandLine("/no/such/submitter-binary"))
         val failed = submissions.submissions[0]
         assertEquals(Outcome.FAILED, failed.outcome())
-        assertTrue(failed.status, failed.status.startsWith("Could not start submitter"))
+        assertTrue(failed.status, failed.status.startsWith("Could not start /no/such/submitter-binary:"))
 
         // the history survives being saved and loaded
         val element = XmlSerializer.serialize(submissions.state)

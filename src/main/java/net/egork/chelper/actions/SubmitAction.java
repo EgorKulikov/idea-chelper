@@ -78,12 +78,21 @@ public class SubmitAction extends CHelperAction {
             Messenger.publishMessage("The submission file was not generated", NotificationType.ERROR);
             return;
         }
+        if (!net.egork.chelper.submit.Web.submitterKnows(task.url)) {
+            // as for the other languages: what the submitter does not submit to is left to the user
+            String text = FileUtilities.readTextFile(source);
+            java.awt.datatransfer.StringSelection selection = new java.awt.datatransfer.StringSelection(text == null ? "" : text);
+            java.awt.Toolkit.getDefaultToolkit().getSystemClipboard().setContents(selection, selection);
+            Messenger.publishMessage("The submitter tool does not support this site; the submission of " + task.name +
+                    " was copied to the clipboard", NotificationType.WARNING);
+            return;
+        }
         String language = "kt".equals(source.getExtension()) ? data.kotlinSubmitLanguage : data.javaSubmitLanguage;
         GeneralCommandLine commandLine = new GeneralCommandLine(data.submitterCommand, task.url, language,
                 VfsUtilCore.virtualToIoFile(source).getPath())
                 .withWorkDirectory(project.getBasePath())
                 .withCharset(StandardCharsets.UTF_8)
-                .withEnvironment("SUBMITTER_EVENTS", "1");
+                .withEnvironment("SUBMITTER_EVENTS", "ask");
         Submissions.Companion.of(project).submit(task.name, task.url, commandLine);
     }
 }

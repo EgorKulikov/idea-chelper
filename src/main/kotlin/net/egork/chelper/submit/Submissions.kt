@@ -58,6 +58,9 @@ class Submissions(private val project: Project) : PersistentStateComponent<Submi
     private class Running(val handler: OSProcessHandler) {
         val output = SubmitterOutput()
 
+        /** Set when the wait for a paste was noticed, so that it is looked at once. */
+        val pasteNoticed = AtomicBoolean()
+
         /** Claimed by whoever announces the verdict, so that it is announced once. */
         val announced = AtomicBoolean()
     }
@@ -216,8 +219,10 @@ class Submissions(private val project: Project) : PersistentStateComponent<Submi
         } catch (e: Exception) {
             synchronized(lock) {
                 submission.outcome = Outcome.FAILED.name
-                submission.status = "Could not start submitter: ${e.message}. Install it from " +
-                    "https://github.com/EgorKulikov/submitter"
+                submission.status = "Could not start ${commandLine.exePath}: ${e.message}. Install submitter from " +
+                    "https://github.com/EgorKulikov/submitter where the IDE finds it on its PATH (on Windows that " +
+                    "is the Windows one, also for a project inside WSL), or give its command as submitterCommand " +
+                    "in chelper.properties"
             }
             judged(Outcome.FAILED)
         }
@@ -234,6 +239,7 @@ class Submissions(private val project: Project) : PersistentStateComponent<Submi
      */
     private fun follow(submission: Submission, entry: Running, news: (SubmitterOutput) -> Boolean) {
         var announce: Outcome? = null
+        var stale = false
         synchronized(lock) {
             // stopped by the user, or the project is gone: nothing to show and nothing to announce
             if (disposed || running[submission] !== entry) {
@@ -243,6 +249,7 @@ class Submissions(private val project: Project) : PersistentStateComponent<Submi
             if (!news(output)) {
                 return
             }
+            stale = output.waitsForPaste && entry.pasteNoticed.compareAndSet(false, true)
             submission.status = output.status
             submission.submissionUrl = output.submissionUrl
             submission.log = output.log.toString()
@@ -253,7 +260,50 @@ class Submissions(private val project: Project) : PersistentStateComponent<Submi
         }
         changed()
         announce?.let { judged(it) }
+        if (stale) {
+            // a submitter that asks through the IDE says so right away; one that does not would wait for ever
+            com.intellij.util.concurrency.AppExecutorUtil.getAppScheduledExecutorService().schedule({
+                val waits = synchronized(lock) { running[submission] === entry && entry.output.waitsForPaste }
+                if (waits) {
+                    follow(submission, entry) { output ->
+                        output.failed(SubmitterOutput.NOT_LOGGED_IN)
+                        true
+                    }
+                    entry.handler.destroyProcess()
+                }
+            }, 2, java.util.concurrent.TimeUnit.SECONDS)
+        }
+        answer(submission, entry)
     }
+
+    /** Asks the user what the submitter has asked, if it has, and gives it the answer. */
+    private fun answer(submission: Submission, entry: Running) {
+        if (synchronized(lock) { running[submission] !== entry || !entry.output.hasQuestion() }) {
+            return
+        }
+        ApplicationManager.getApplication().invokeLater({
+            // taken here, a moment later: what the tool printed before asking has arrived by now
+            val question = synchronized(lock) {
+                if (running[submission] === entry) entry.output.takeQuestion() else null
+            } ?: return@invokeLater
+            val reply = (answerer ?: ::ask)(project, submission.task, question)
+            // an answer that cannot be one is no answer: the tool says what it makes of that
+            val line = question.line(reply) ?: "null"
+            ApplicationManager.getApplication().executeOnPooledThread {
+                try {
+                    val input = entry.handler.processInput
+                    input.write((line + "\n").toByteArray(Charsets.UTF_8))
+                    input.flush()
+                } catch (ignored: java.io.IOException) {
+                    // the tool has gone
+                }
+                follow(submission, entry) { output -> output.answered() }
+            }
+        }, project.disposed)
+    }
+
+    /** For tests: answers in the place of the dialogs. */
+    internal var answerer: ((Project, String, SubmitterOutput.Question) -> String?)? = null
 
     private fun judged(outcome: Outcome) {
         if (sound) {
@@ -263,6 +313,37 @@ class Submissions(private val project: Project) : PersistentStateComponent<Submi
 
     companion object {
         const val TOOL_WINDOW = "Submissions"
+
+        /** The dialog for a question of the submitter; null if the user gave no answer. */
+        private fun ask(project: Project, task: String, question: SubmitterOutput.Question): String? {
+            val title = if (question.site.isEmpty()) "Submitting $task" else "Submitting $task: ${question.site}"
+            val message = listOf(question.detail, question.text).filter { it.isNotBlank() }.joinToString("\n\n")
+            return when (question.kind) {
+                "secret" -> com.intellij.openapi.ui.Messages.showPasswordDialog(project, message, title, null)
+                "choice" -> {
+                    val options = question.options.toTypedArray()
+                    if (options.isEmpty()) {
+                        return null
+                    }
+                    val chosen = com.intellij.openapi.ui.Messages.showChooseDialog(project, message, title, null, options, options[0])
+                    if (chosen < 0) null else chosen.toString()
+                }
+                "paste" -> {
+                    var text = message
+                    while (true) {
+                        val pasted = com.intellij.openapi.ui.Messages.showMultilineInputDialog(project, text, title, null, null, null)
+                            ?: return null
+                        if (question.line(pasted) != null) {
+                            return pasted
+                        }
+                        text = "$message\n\nThat was not a JSON array: copy all of what the extension exports."
+                    }
+                    @Suppress("UNREACHABLE_CODE")
+                    null
+                }
+                else -> com.intellij.openapi.ui.Messages.showInputDialog(project, message, title, null)
+            }
+        }
         private const val LIMIT = 200
 
         fun of(project: Project): Submissions = project.getService(Submissions::class.java)

@@ -5,6 +5,7 @@ templates/parts/brute.py
 templates/parts/checker.py
 templates/parts/extra_tests.py
 templates/parts/interactor.py
+templates/parts/run_twice.py
 templates/parts/stress.py
 templates/sites/default.py
 templates/snippets.py

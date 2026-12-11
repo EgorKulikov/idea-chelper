@@ -6,7 +6,7 @@ use crate::process::{Process, Stream};
 use crate::settings::Settings;
 use std::cmp::Ordering;
 use std::collections::HashMap;
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -53,15 +53,36 @@ impl std::fmt::Display for Verdict {
     }
 }
 
+/// How the solution of a task is given a test, see the header of main.rs: the first that applies.
+pub enum Interaction {
+    /// `externalInteractor` of task.json with `{solution}` in it: a program that starts the
+    /// solution itself. The command, split into its arguments.
+    Tool(Vec<String>),
+    /// `externalInteractor` of task.json without: a program used in the place of the interactor.
+    External(Vec<String>),
+    /// The part run_twice: an interactor, after which what the last run of the solution printed
+    /// is checked as the output of the test.
+    RunTwice(PathBuf),
+    /// The part interactor: its verdict is the verdict.
+    Interactor(PathBuf),
+    /// `interactive` of task.json and none of the above: you type what the solution reads.
+    Console,
+    /// The solution reads the test and prints its output.
+    Classic,
+}
+
 pub struct Task {
     pub name: String,
+    /// Where its task.json is; the programs of the problem setters are started there.
+    pub directory: PathBuf,
     pub tests: PathBuf,
     /// Milliseconds.
     pub time_limit: u64,
-    pub interactive: bool,
+    pub interaction: Interaction,
+    /// The task has an interactor part that is not used: its run_twice part is.
+    pub interactor_unused: bool,
     pub solution: PathBuf,
     pub checker: Option<PathBuf>,
-    pub interactor: Option<PathBuf>,
     pub stress: Option<PathBuf>,
     pub extra_tests: Option<PathBuf>,
     pub brute: Option<PathBuf>,
@@ -84,12 +105,13 @@ impl Task {
         let part = |part: &str| programs.get(&format!("{name}_{part}")).cloned();
         let mut task = Task {
             name: name.to_string(),
+            directory: directory.to_path_buf(),
             tests: directory.join("tests"),
             time_limit: 2000,
-            interactive: false,
+            interaction: Interaction::Classic,
+            interactor_unused: false,
             solution: programs.get(name)?.clone(),
             checker: part("checker"),
-            interactor: part("interactor"),
             stress: part("stress"),
             extra_tests: part("extra_tests"),
             brute: part("brute"),
@@ -105,12 +127,30 @@ impl Task {
             answer_extension: settings.answer_extension.clone(),
         };
         let described = std::fs::read_to_string(directory.join("task.json")).ok().and_then(|text| Json::parse(&text));
+        let mut interactive = false;
+        let mut external = Vec::new();
         if let Some(described) = described {
             if let Some(limit) = described.get("timeLimit").and_then(Json::as_number) {
                 task.time_limit = (limit as u64).max(1);
             }
-            task.interactive = described.get("interactive").and_then(Json::as_bool) == Some(true);
+            interactive = described.get("interactive").and_then(Json::as_bool) == Some(true);
+            external = split_command(described.get("externalInteractor").and_then(Json::as_str).unwrap_or_default());
         }
+        let (run_twice, interactor) = (part("run_twice"), part("interactor"));
+        task.interaction = if external.iter().any(|argument| argument.contains(SOLUTION)) {
+            Interaction::Tool(external)
+        } else if !external.is_empty() {
+            Interaction::External(external)
+        } else if let Some(run_twice) = run_twice {
+            task.interactor_unused = interactor.is_some();
+            Interaction::RunTwice(run_twice)
+        } else if let Some(interactor) = interactor {
+            Interaction::Interactor(interactor)
+        } else if interactive {
+            Interaction::Console
+        } else {
+            Interaction::Classic
+        };
         let _ = std::fs::create_dir_all(&task.scratch);
         Some(task)
     }
@@ -186,6 +226,86 @@ impl Drop for Task {
     }
 }
 
+/// What stands for the command that runs the solution in the command of a testing tool.
+const SOLUTION: &str = "{solution}";
+/// What stands for the test, a file that may be written to and the answer of the test in the
+/// command of a program of the problem setters.
+const FILES: [&str; 3] = ["{input}", "{output}", "{answer}"];
+
+/// Splits a command line the way a shell does: at spaces, with quotes keeping an argument
+/// together. A backslash makes the quote, backslash or space after it an ordinary character, and
+/// is one itself before anything else, so that the paths of Windows can be written as they are.
+pub fn split_command(line: &str) -> Vec<String> {
+    let mut arguments = Vec::new();
+    let mut argument = String::new();
+    // an argument can be empty: ""
+    let mut begun = false;
+    let mut quote = None;
+    let mut characters = line.chars().peekable();
+    while let Some(c) = characters.next() {
+        let next = characters.peek().copied();
+        match (quote, c) {
+            (Some('\''), '\'') | (Some('"'), '"') => quote = None,
+            (Some('\''), _) => argument.push(c),
+            (Some(_), '\\') if matches!(next, Some('"' | '\\')) => argument.extend(characters.next()),
+            (Some(_), _) => argument.push(c),
+            (None, '\'' | '"') => {
+                quote = Some(c);
+                begun = true;
+            }
+            (None, '\\') if next.is_some_and(|next| matches!(next, '"' | '\'' | '\\') || next.is_whitespace()) => {
+                argument.extend(characters.next());
+                begun = true;
+            }
+            (None, _) if c.is_whitespace() => {
+                if begun {
+                    arguments.push(std::mem::take(&mut argument));
+                    begun = false;
+                }
+            }
+            (None, _) => {
+                argument.push(c);
+                begun = true;
+            }
+        }
+    }
+    if begun {
+        arguments.push(argument);
+    }
+    arguments
+}
+
+impl Task {
+    /// The command of a program of the problem setters for a test: its program and its arguments
+    /// with the placeholders replaced. A command that names none of the three files is given
+    /// them at its end, the way an interactor is started, unless it is a testing tool.
+    pub fn command(&self, command: &[String], input: &Path, kept: &Path, answer: &Path) -> (PathBuf, Vec<OsString>) {
+        let files = [input, kept, answer];
+        let solution = self.solution.to_string_lossy();
+        let tool = matches!(self.interaction, Interaction::Tool(_));
+        let named = command.iter().any(|argument| FILES.iter().any(|file| argument.contains(file)));
+        let mut arguments: Vec<OsString> = Vec::new();
+        for argument in command {
+            // the solution is one program here; a command of several arguments would be several
+            let mut argument = argument.replace(SOLUTION, &solution);
+            for (placeholder, file) in FILES.iter().zip(files) {
+                argument = argument.replace(placeholder, &file.to_string_lossy());
+            }
+            arguments.push(argument.into());
+        }
+        if !named && !tool {
+            arguments.extend(files.iter().map(|file| file.as_os_str().to_os_string()));
+        }
+        let mut program = PathBuf::from(arguments.remove(0));
+        // a program named by a path is in the directory of the task; a bare name is looked for
+        // where programs are
+        if program.is_relative() && program.components().count() > 1 {
+            program = self.directory.join(program);
+        }
+        (program, arguments)
+    }
+}
+
 /// The text of a file, or nothing if there is no such file.
 pub fn read_file(path: &Path) -> Option<String> {
     std::fs::read(path).ok().map(|content| String::from_utf8_lossy(&content).into_owned())
@@ -242,7 +362,7 @@ fn compare_tokens(answer: &str, output: &str) -> Option<String> {
 }
 
 /// Has the output checked: by the checker of the task if it has one, otherwise against the answer.
-fn check(task: &Task, input: &Path, answer: &Path, output: &Path) -> Verdict {
+pub fn check(task: &Task, input: &Path, answer: &Path, output: &Path) -> Verdict {
     if let Some(checker) = &task.checker {
         // as testlib has it: the test, the output, the answer; the exit code is the verdict
         let said = task.scratch.join("checker.txt");

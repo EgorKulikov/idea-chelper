@@ -178,11 +178,18 @@ class RustTaskForm(private val settings: RustTaskSettings.Settings, private val 
     // a part that is there stays, one that is ticked is created
     private val parts = LinkedHashMap<String, JBCheckBox>().also { boxes ->
         for (part in settings.available) {
-            val box = JBCheckBox("${RustTaskSettings.title(part)} (${if (cpp) "$part.${settings.language.extension}" else "src/$part.rs"})", part in settings.parts)
+            if (RustTaskSettings.Interaction.values().any { it.part == part && it in settings.interactions }) {
+                // an interactor is chosen as the interaction of the task
+                continue
+            }
+            val file = settings.partFiles[part] ?: (if (cpp) "$part.${settings.language.extension}" else "src/$part.rs")
+            val box = JBCheckBox("${RustTaskSettings.title(part)} ($file)", part in settings.parts)
             box.isEnabled = createParts && part !in settings.parts
             boxes[part] = box
         }
     }
+
+    private val interaction = InteractionChoice(settings.interactions, settings.interaction, settings.externalInteractor)
 
     val panel: JComponent = run {
         val form = FormBuilder.createFormBuilder()
@@ -190,6 +197,8 @@ class RustTaskForm(private val settings: RustTaskSettings.Settings, private val 
             .addLabeledComponent("Contest:", group)
             .addLabeledComponent("Problem page:", url)
             .addLabeledComponent("Time limit, ms:", timeLimit)
+            .addLabeledComponent("Interactor:", interaction.choice)
+            .addLabeledComponent("Its command:", interaction.command)
         if (!python) {
             // Python has one way of being run
             form.addComponent(release)
@@ -209,7 +218,7 @@ class RustTaskForm(private val settings: RustTaskSettings.Settings, private val 
     fun validate(): ValidationInfo? = when {
         name.text.isBlank() -> ValidationInfo("Enter the name of the task", name)
         timeLimit.text.trim().toLongOrNull()?.let { it > 0 } != true -> ValidationInfo("Time limit in milliseconds", timeLimit)
-        else -> null
+        else -> interaction.validate()
     }
 
     fun isValid(): Boolean = validate() == null
@@ -219,9 +228,10 @@ class RustTaskForm(private val settings: RustTaskSettings.Settings, private val 
         val documents = object : com.intellij.ui.DocumentAdapter() {
             override fun textChanged(e: javax.swing.event.DocumentEvent) = listener()
         }
-        for (field in listOf(name, group, url, timeLimit, cargo)) {
+        for (field in listOf(name, group, url, timeLimit, cargo, interaction.command)) {
             field.document.addDocumentListener(documents)
         }
+        interaction.choice.addActionListener { listener() }
         for (box in parts.values + release) {
             box.addActionListener { listener() }
         }
@@ -231,6 +241,12 @@ class RustTaskForm(private val settings: RustTaskSettings.Settings, private val 
     fun describe(name: String, timeLimit: String) {
         this.name.text = name
         this.timeLimit.text = timeLimit
+    }
+
+    /** Chooses how the task is interacted with, as the user would. */
+    fun interact(interaction: RustTaskSettings.Interaction, command: String = "") {
+        this.interaction.choice.selectedItem = interaction
+        this.interaction.command.text = command
     }
 
     /** Ticks a part to be created, as the user would. */
@@ -256,9 +272,35 @@ class RustTaskForm(private val settings: RustTaskSettings.Settings, private val 
         edited.language = settings.language
         edited.available = settings.available
         edited.parts = settings.parts
+        edited.partFiles = settings.partFiles
+        edited.interactions = settings.interactions
+        edited.interaction = interaction.chosen()
+        edited.externalInteractor = if (edited.interaction == RustTaskSettings.Interaction.EXTERNAL) interaction.command.text.trim() else ""
         edited.create = parts.filter { (part, box) -> box.isSelected && part !in settings.parts }.keys
         return edited
     }
+}
+
+/**
+ * The interactor of a task as a choice: none, the console, a program of the problem setters with its
+ * command, an interactor of one's own, or the one that runs the solution twice.
+ */
+class InteractionChoice(offered: List<RustTaskSettings.Interaction>, chosen: RustTaskSettings.Interaction, command: String) {
+    val choice = com.intellij.openapi.ui.ComboBox((offered + chosen).distinct().sortedBy { it.ordinal }.toTypedArray())
+    val command = JBTextField(command, 30)
+
+    init {
+        choice.selectedItem = chosen
+        this.command.emptyText.text = "python3 interactor.py {input}, or a testing tool: python3 tool.py {solution}"
+        this.command.isEnabled = chosen == RustTaskSettings.Interaction.EXTERNAL
+        choice.addActionListener { this.command.isEnabled = chosen() == RustTaskSettings.Interaction.EXTERNAL }
+    }
+
+    fun chosen(): RustTaskSettings.Interaction = choice.selectedItem as RustTaskSettings.Interaction
+
+    fun validate(): ValidationInfo? =
+        if (chosen() == RustTaskSettings.Interaction.EXTERNAL && command.text.isBlank())
+            ValidationInfo("The command that runs the program of the problem setters", command) else null
 }
 
 /** Edit Task for a Rust task: the [RustTaskForm] in a dialog. */

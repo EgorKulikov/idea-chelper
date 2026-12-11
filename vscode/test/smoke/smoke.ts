@@ -107,7 +107,7 @@ async function main(): Promise<void> {
             await command(page, 'CHelper: New Task');
             await answer(page, 'The name of the task', 'Sum');
             await answer(page, 'How the tests are read', 'Single test');
-            await answer(page, 'The kind of the task', 'Classic');
+            await answer(page, 'The interactor of the task', 'None');
             await tab('main.py').waitFor();
             assert.ok(fs.existsSync(main));
         });

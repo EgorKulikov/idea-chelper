@@ -62,13 +62,16 @@ object RustActions {
     }
 
     fun newTask(workspace: RustWorkspace) {
-        val dialog = NewTaskDialog(workspace.project)
+        val dialog = NewTaskDialog(workspace)
         if (!dialog.showAndGet()) {
             return
         }
-        val task = RustTasks.manualTask(dialog.name.text.trim(), dialog.testTypeId(), dialog.interactive.isSelected,
+        val interaction = dialog.interaction.chosen()
+        val task = RustTasks.manualTask(dialog.name.text.trim(), dialog.testTypeId(),
+            interaction != RustTaskSettings.Interaction.NONE && interaction != RustTaskSettings.Interaction.RUN_TWICE,
             dialog.tests.value as Int)
-        ApplicationManager.getApplication().executeOnPooledThread { RustSupport.createAndOpen(workspace, task) }
+        val command = dialog.interaction.command.text.trim()
+        ApplicationManager.getApplication().executeOnPooledThread { RustSupport.createAndOpen(workspace, task, interaction, command) }
     }
 
     /**
@@ -510,10 +513,10 @@ object RustActions {
         }
     }
 
-    private class NewTaskDialog(project: Project) : DialogWrapper(project) {
+    private class NewTaskDialog(workspace: RustWorkspace) : DialogWrapper(workspace.project) {
         val name = JBTextField(30)
         val testType = ComboBox(arrayOf("Single test", "Number of tests given", "Read until EOF"))
-        val interactive = JBCheckBox("Interactive")
+        val interaction = InteractionChoice(RustTaskSettings.interactions(workspace), RustTaskSettings.Interaction.NONE, "")
         val tests = JSpinner(SpinnerNumberModel(1, 0, 10, 1))
 
         init {
@@ -530,13 +533,14 @@ object RustActions {
         override fun getPreferredFocusedComponent(): JComponent = name
 
         override fun doValidate(): ValidationInfo? =
-            if (name.text.isBlank()) ValidationInfo("Enter the name of the task", name) else null
+            if (name.text.isBlank()) ValidationInfo("Enter the name of the task", name) else interaction.validate()
 
         override fun createCenterPanel(): JComponent = FormBuilder.createFormBuilder()
             .addLabeledComponent("Name:", name)
             .addLabeledComponent("Test type:", testType)
             .addLabeledComponent("Sample tests:", tests)
-            .addComponent(interactive)
+            .addLabeledComponent("Interactor:", interaction.choice)
+            .addLabeledComponent("Its command:", interaction.command)
             .panel
     }
 }

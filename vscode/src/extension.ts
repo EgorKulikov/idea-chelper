@@ -223,11 +223,111 @@ async function newTask(): Promise<void> {
     if (type === undefined) {
         return;
     }
-    const kind = await vscode.window.showQuickPick(['Classic', 'Interactive'], { placeHolder: 'The kind of the task' });
-    if (kind === undefined) {
+    const chosen = await askInteraction(workspace, 'NONE', '');
+    if (chosen === null) {
         return;
     }
-    await createAndOpen(workspace, tasks.manualTask(name.trim(), type.id, kind === 'Interactive', 1));
+    const task = tasks.manualTask(name.trim(), type.id, chosen.interaction !== 'NONE' && chosen.interaction !== 'RUN_TWICE', 1);
+    // what the task is given once it is there, see tasks.create
+    task.interaction = chosen.interaction;
+    task.externalInteractor = chosen.command;
+    await createAndOpen(workspace, task);
+}
+
+/**
+ * Asks how a task is interacted with: one of what the project offers, and the command of the program of
+ * the problem setters for an external interactor. Null if no answer was given.
+ */
+async function askInteraction(workspace: Workspace, current: tasks.Interaction, command: string):
+    Promise<{ interaction: tasks.Interaction; command: string } | null> {
+    const offered = tasks.interactions(workspace);
+    // what the task has is a choice even where the project would not offer it
+    const items = tasks.INTERACTIONS.filter(known => offered.includes(known.id) || known.id === current)
+        .map(known => ({ label: known.title, description: known.id === current ? 'as it is' : undefined, id: known.id }));
+    items.sort((a, b) => Number(b.id === current) - Number(a.id === current));
+    const picked = await vscode.window.showQuickPick(items, { placeHolder: 'The interactor of the task' });
+    if (picked === undefined) {
+        return null;
+    }
+    if (picked.id !== 'EXTERNAL') {
+        return { interaction: picked.id, command: '' };
+    }
+    const entered = await vscode.window.showInputBox({
+        prompt: 'The command that runs the program of the problem setters',
+        placeHolder: 'python3 interactor.py {input}, or a testing tool: python3 tool.py {solution}',
+        value: command,
+        validateInput: value => value.trim() === '' ? 'The command that runs the program of the problem setters' : undefined,
+    });
+    return entered === undefined ? null : { interaction: picked.id, command: entered.trim() };
+}
+
+/**
+ * Says how a task is interacted with, as Edit Task of the IntelliJ plugin does. The interaction, the
+ * command of an external interactor and the task are asked for, unless they are given: the name of the
+ * interaction ("NONE", "CONSOLE", "EXTERNAL", "CUSTOM", "RUN_TWICE"), the command, and the name of the
+ * task, the current one if it is left out. Resolves to what could not be done, or to nothing if nothing
+ * was done at all.
+ */
+async function setInteractor(given?: unknown, command?: unknown, named?: unknown): Promise<string[] | undefined> {
+    const workspace = requireProject();
+    if (workspace === null) {
+        return undefined;
+    }
+    const asked = typeof given !== 'string';
+    let task: string | null;
+    if (typeof named === 'string') {
+        task = workspace.hasTask(named) ? named : null;
+        if (task === null) {
+            vscode.window.showWarningMessage(`The project has no task ${named}`);
+        }
+    } else {
+        task = await requireTask(workspace);
+    }
+    if (task === null) {
+        return undefined;
+    }
+    let chosen: { interaction: tasks.Interaction; command: string } | null;
+    if (asked) {
+        const current = tasks.interaction(workspace, task);
+        chosen = await askInteraction(workspace, current.interaction, current.externalInteractor);
+        if (chosen === null) {
+            return undefined;
+        }
+    } else {
+        const id = (given as string).trim().toUpperCase();
+        const known = tasks.INTERACTIONS.find(one => one.id === id);
+        if (known === undefined || !tasks.interactions(workspace).includes(known.id)) {
+            vscode.window.showWarningMessage(known === undefined ? `CHelper has no interactor ${given}: it is ${tasks.INTERACTIONS.map(one => one.id).join(', ')}.`
+                : `A task of this project cannot have the interactor "${known.title}".`);
+            return undefined;
+        }
+        chosen = { interaction: known.id, command: typeof command === 'string' ? command.trim() : '' };
+        if (chosen.interaction === 'EXTERNAL' && chosen.command === '') {
+            vscode.window.showWarningMessage('An external interactor needs the command that runs the program of the problem setters.');
+            return undefined;
+        }
+    }
+    await vscode.workspace.saveAll(false);
+    let problems: string[];
+    try {
+        problems = tasks.setInteraction(workspace, task, chosen.interaction, chosen.command);
+    } catch (error) {
+        report(error, `Could not set the interactor of ${task}`);
+        return undefined;
+    }
+    testing?.refresh();
+    updateStatus();
+    if (problems.length > 0) {
+        vscode.window.showWarningMessage(problems.join('\n'));
+    }
+    const part = tasks.INTERACTIONS.find(one => one.id === chosen.interaction)?.part ?? null;
+    if (asked && part !== null && isFile(tasks.partFile(workspace, task, part))) {
+        // the interactor is there to be read, and written
+        await open(tasks.partFile(workspace, task, part));
+    } else if (problems.length === 0) {
+        vscode.window.setStatusBarMessage(`CHelper: the interactor of ${task} is "${tasks.INTERACTIONS.find(one => one.id === chosen.interaction)!.title}"`, 5000);
+    }
+    return problems;
 }
 
 async function addPart(): Promise<void> {
@@ -236,7 +336,8 @@ async function addPart(): Promise<void> {
     if (!workspace || !task) {
         return;
     }
-    const available = tasks.parts(workspace);
+    // an interactor is chosen with CHelper: Set Interactor
+    const available = tasks.partsToAdd(workspace);
     if (available.length === 0) {
         vscode.window.showWarningMessage(`The project has no templates of parts: ${workspace.settings.templatesDirectory}/parts`);
         return;
@@ -662,7 +763,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<Api> {
     listener = new Listener(task => {
         const workspace = project();
         if (workspace !== null) {
-            createAndOpen(workspace, task);
+            createAndOpen(workspace, tasks.fromOutside(task));
         }
     });
     testing = new Testing(project, (task, test) => debug(task, test));
@@ -676,6 +777,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<Api> {
         'chelper.copySubmission': copySubmission,
         'chelper.submit': submit,
         'chelper.addPart': addPart,
+        'chelper.setInteractor': setInteractor,
         'chelper.addTest': addTest,
         'chelper.toggleRelease': toggleRelease,
         'chelper.archive': archive,

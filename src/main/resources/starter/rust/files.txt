@@ -17,6 +17,7 @@ templates/parts/brute.rs
 templates/parts/checker.rs
 templates/parts/extra_tests.rs
 templates/parts/interactor.rs
+templates/parts/run_twice.rs
 templates/parts/stress.rs
 templates/sites/default.rs
 templates/snippets.rs

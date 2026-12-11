@@ -4,7 +4,12 @@
 //
 // What it prints the solution reads, and what the solution prints it reads: flush after every
 // message (endl does). It accepts by ending with 0; anything else is a wrong answer. What it wants
-// to say to you goes to cerr. An interactor written with testlib.h works as it is.
+// to say to you goes to cerr, and is the reason of a wrong answer. An interactor written with
+// testlib.h works as it is.
+//
+// To have the solution ended and started again, print the line "##chelper next": the solution gets
+// the end of its input, the rest of what it printed comes followed by the line "##chelper end", and
+// what is printed from then on a new run of the solution reads.
 #include <fstream>
 #include <iostream>
 #include <string>

@@ -3,7 +3,7 @@
 use std::ffi::OsStr;
 use std::fs::File;
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
+use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 /// Where a standard stream of a started program goes.
@@ -30,7 +30,19 @@ pub struct Process {
 
 impl Process {
     pub fn start(program: &Path, arguments: &[&OsStr], input: Stream, output: Stream, errors: Stream) -> Process {
-        match Self::spawn(program, arguments, input, output, errors) {
+        Self::start_in(None, program, arguments, input, output, errors)
+    }
+
+    /// Starts a program that is not of the project in that directory; with none it is `start`.
+    pub fn start_in(
+        directory: Option<&Path>,
+        program: &Path,
+        arguments: &[&OsStr],
+        input: Stream,
+        output: Stream,
+        errors: Stream,
+    ) -> Process {
+        match Self::spawn(directory, program, arguments, input, output, errors) {
             Ok(child) => Process { child: Some(child), finished: false, exit_code: -1, description: String::new() },
             Err(error) => Process {
                 child: None,
@@ -41,10 +53,21 @@ impl Process {
         }
     }
 
-    fn spawn(program: &Path, arguments: &[&OsStr], input: Stream, output: Stream, errors: Stream)
-        -> std::io::Result<Child> {
+    fn spawn(
+        directory: Option<&Path>,
+        program: &Path,
+        arguments: &[&OsStr],
+        input: Stream,
+        output: Stream,
+        errors: Stream,
+    ) -> std::io::Result<Child> {
         let mut command = Command::new(program);
         command.args(arguments);
+        if let Some(directory) = directory {
+            // a program of the problem setters; if it is a Python one, what it prints is to come
+            // when it is printed and in that order, not when its buffer is full
+            command.current_dir(directory).env("PYTHONUNBUFFERED", "1");
+        }
         command.stdin(match input {
             Stream::File(path) => Stdio::from(File::open(path)?),
             Stream::Pipe => Stdio::piped(),
@@ -65,6 +88,7 @@ impl Process {
         command.stderr(match (errors, written) {
             (Stream::File(path), _) => Stdio::from(File::create(path)?),
             (Stream::ToOutput, Some(file)) => Stdio::from(file),
+            (Stream::Pipe, _) => Stdio::piped(),
             (Stream::Null, _) => Stdio::null(),
             _ => Stdio::inherit(),
         });
@@ -79,6 +103,11 @@ impl Process {
     /// The end of the pipe the program prints to.
     pub fn take_output(&mut self) -> Option<ChildStdout> {
         self.child.as_mut().and_then(|child| child.stdout.take())
+    }
+
+    /// The end of the pipe the program says its errors to.
+    pub fn take_errors(&mut self) -> Option<ChildStderr> {
+        self.child.as_mut().and_then(|child| child.stderr.take())
     }
 
     /// Waits for the program to finish, at most that many milliseconds; forever with no limit.

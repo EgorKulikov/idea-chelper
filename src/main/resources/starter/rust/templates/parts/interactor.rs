@@ -3,8 +3,12 @@
 //     $TASK_interactor <the test> <a file it may write to> <the answer of the test>
 //
 // What it prints the solution reads, and what the solution prints it reads: flush after every
-// message. It accepts by ending with 0; anything else, exit(1) say, is a wrong answer. What it
-// wants to say to you goes to eprintln!.
+// message. It accepts by ending with 0; anything else, exit(1) say, is a wrong answer, and what
+// it said to eprintln! is the reason.
+//
+// It can have the solution ended and started anew: it prints the line "##chelper next", and the
+// tester ends the input of the solution, waits for it to end, sends the rest of what that run
+// printed and then the line "##chelper end". What is printed from then on the new run reads.
 #![allow(unused_variables, unused_mut)]
 
 use algo_lib::io::input::Input;

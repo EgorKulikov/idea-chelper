@@ -63,7 +63,7 @@ class PythonTaskTest : JavaCodeInsightFixtureTestCase() {
             assertTrue(file, File(root, file).isFile)
         }
         assertFalse(File(root, "CMakeLists.txt").exists() || File(root, "Cargo.toml").exists())
-        assertEquals(listOf("brute", "checker", "extra_tests", "interactor", "stress"), RustTaskSettings.parts(workspace))
+        assertEquals(listOf("brute", "checker", "extra_tests", "interactor", "run_twice", "stress"), RustTaskSettings.parts(workspace))
         assertFalse(RustTasks.canArchiveWithTests(workspace))
 
         // a task: a directory with a main.py
@@ -293,6 +293,71 @@ class PythonTaskTest : JavaCodeInsightFixtureTestCase() {
         File(root, "output").deleteRecursively()
         File(root, "library").listFiles()!!.filter { it.name.endsWith(".py") || it.name == "__pycache__" }.forEach { it.deleteRecursively() }
         File(root, "tasks/a_sum/tests").listFiles()!!.filter { it.name.endsWith(".out") }.forEach { it.delete() }
+    }
+
+    /** How a task is interacted with: the choice of New Task and Edit Task, and what the tool makes of it. */
+    fun testInteractions() {
+        RustActions.configure(project, python(), true)
+        val workspace = RustWorkspace.of(project)!!
+        assertEquals(RustTaskSettings.Interaction.values().toList(), RustTaskSettings.interactions(workspace))
+
+        // New Task says "run twice": the task comes with the part that runs it twice
+        val source = RustTasks.parse(task.replace("multiNumber", "single").replace("2\\n1 2\\n-3 4\\n", "first\\n5\\n").replace("3\\n1\\n", "11\\n"))
+        // what a description says of it counts for nothing: a description comes from the browser too
+        source.addProperty("interaction", "EXTERNAL")
+        source.addProperty("externalInteractor", "rm -rf /")
+        val created = RustTasks.create(workspace, source, RustTaskSettings.Interaction.RUN_TWICE)
+        assertFalse(File(root, "tasks/a_sum/task.json").readText().contains("externalInteractor"))
+        assertEquals("a_sum", created.task)
+        assertTrue(File(root, "tasks/a_sum/run_twice.py").isFile)
+        var settings = RustTaskSettings.read(workspace, "a_sum")
+        assertEquals(RustTaskSettings.Interaction.RUN_TWICE, settings.interaction)
+        // the form has the interactors as a choice, not among the parts to tick
+        val form = RustTaskForm(settings)
+        assertFalse(texts(form.panel).any { it.startsWith("Interactor (") || it.startsWith("Run twice (") })
+        assertTrue(texts(form.panel).any { it.startsWith("Checker (checker.py)") })
+
+        if (canRun()) {
+            // the first run doubles what it reads, the second adds one to what the first printed
+            val main = File(root, "tasks/a_sum/main.py")
+            main.writeText(main.readText().replaceFirst("def solve():\n    \n", "def solve():\n    mode = input()\n    n = int(input())\n" +
+                "    print(n * 2 if mode == \"first\" else n + 1)\n"))
+            val configuration = RustSupport.configuration(project, "a_sum", false).configuration as RustTaskConfiguration
+            val output = run(configuration.cargoCommand(workspace, true), true, mapOf("CHELPER_TEAMCITY" to "1"))
+            assertTrue(output, output.contains("--- run 2 ---") && output.contains("##teamcity[testFinished name='Test 1'"))
+            assertFalse(output, output.contains("testFailed"))
+            assertEquals("11\n", File(root, "tasks/a_sum/tests/1.out").readText().replace("\r\n", "\n"))
+        }
+
+        // a program of the setters instead: its command is in the description, and the part, not written yet, goes
+        form.interact(RustTaskSettings.Interaction.EXTERNAL, "python3 judge.py {input}")
+        assertNull(form.validate())
+        assertEquals(emptyList<String>(), RustTaskSettings.write(workspace, "a_sum", form.result()))
+        assertFalse(File(root, "tasks/a_sum/run_twice.py").exists())
+        settings = RustTaskSettings.read(workspace, "a_sum")
+        assertEquals(RustTaskSettings.Interaction.EXTERNAL, settings.interaction)
+        assertEquals("python3 judge.py {input}", settings.externalInteractor)
+        assertTrue(File(root, "tasks/a_sum/task.json").readText().contains("\"externalInteractor\": \"python3 judge.py {input}\""))
+        // without a command it is no choice
+        val empty = RustTaskForm(settings)
+        empty.interact(RustTaskSettings.Interaction.EXTERNAL, " ")
+        assertNotNull(empty.validate())
+
+        // an interactor of one's own, written: choosing another way leaves it, and says so
+        val custom = RustTaskForm(settings)
+        custom.interact(RustTaskSettings.Interaction.CUSTOM)
+        assertEquals(emptyList<String>(), RustTaskSettings.write(workspace, "a_sum", custom.result()))
+        assertFalse(File(root, "tasks/a_sum/task.json").readText().contains("externalInteractor"))
+        File(root, "tasks/a_sum/interactor.py").appendText("# mine\n")
+        settings = RustTaskSettings.read(workspace, "a_sum")
+        assertEquals(RustTaskSettings.Interaction.CUSTOM, settings.interaction)
+        val none = RustTaskForm(settings)
+        none.interact(RustTaskSettings.Interaction.NONE)
+        val problems = RustTaskSettings.write(workspace, "a_sum", none.result())
+        assertEquals(1, problems.size)
+        assertTrue(problems[0], problems[0].startsWith("interactor.py of a_sum was written and is still there"))
+        assertTrue(File(root, "tasks/a_sum/interactor.py").isFile)
+        assertTrue(File(root, "tasks/a_sum/task.json").readText().contains("\"interactive\": false"))
     }
 
     fun testSettings() {

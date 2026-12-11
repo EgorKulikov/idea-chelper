@@ -5,10 +5,41 @@
 //
 // The programs of a task are <program> itself, the solution, called as the directory of the task
 // unless it is said otherwise, and its optional parts: <program>_checker, <program>_interactor,
-// <program>_stress (prints a test to look for a failing one), <program>_extra_tests (prints tests
-// that are run every time) and <program>_brute (a slow solution that is right). The tests are
-// tests/<name>.in with the answer in tests/<name>.ans if it is known; what the solution printed is
-// left in tests/<name>.out. The tester ends with 0 if every test passed.
+// <program>_run_twice, <program>_stress (prints a test to look for a failing one),
+// <program>_extra_tests (prints tests that are run every time) and <program>_brute (a slow solution
+// that is right). The tests are tests/<name>.in with the answer in tests/<name>.ans if it is known;
+// what the solution printed is left in tests/<name>.out. The tester ends with 0 if every test passed.
+//
+// How the solution is talked to, the first of these that the task has:
+//
+//   1. "externalInteractor" of task.json, the command line of a program of the problem setters, run
+//      in the directory of the task. With {solution} in it, it is a testing tool that starts the
+//      solution itself ({solution} is the command that runs it; the test is its standard input, and
+//      what it prints is shown, and the last of it is the reason of a wrong answer; it may run for
+//      ten times the time limit and ten seconds more).
+//      Without, it is an interactor as the part below is. {input}, {output} and {answer} are the test,
+//      a file it may write to and the answer of the test; an interactor whose command has none of
+//      them gets the three at its end. A program named with a path is looked for in the directory
+//      of the task, and PYTHONUNBUFFERED=1 is set for it.
+//   2. run_twice.cpp, an interactor (below) for a task whose solution is run several times. When it
+//      accepts, what the last run of the solution printed is the output of the test: it is checked by
+//      the checker, or against the answer, and left in tests/<name>.out.
+//   3. interactor.cpp: started as <interactor> <the test> <a file it may write to> <the answer>, it
+//      reads what the solution prints and the solution reads what it prints. Ending with 0 accepts,
+//      anything else is a wrong answer, and what it said on the standard error is the reason.
+//   4. "interactive": true of task.json: what is typed in the console, @@@ ends it.
+//   5. Otherwise the test is the standard input of the solution, and what it prints is checked.
+//
+// Every interactor can have the solution ended and started again. It prints the line
+//
+//     ##chelper next
+//
+// (and flushes). The solution is then given the end of its input and waited for, the interactor is
+// sent the rest of what that run printed and the line "##chelper end", and a new solution is
+// started that reads what the interactor prints from then on. The time limit is for every run by
+// itself, the time shown is the sum of the runs. A solution may end by itself before the interactor
+// asks: the input of the interactor then stays open for one time limit more, and ends after it (at
+// once, if the solution ended with an error); asking for the next run after that is a wrong answer.
 //
 // What the IDE asks for comes through the environment:
 //     CHELPER_TEAMCITY    tests are also reported as TeamCity service messages (a test tree)
@@ -29,6 +60,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <set>
@@ -40,6 +72,7 @@
 #ifdef _WIN32
 #define NOMINMAX
 #include <windows.h>
+#include <tlhelp32.h>
 #else
 #include <fcntl.h>
 #include <signal.h>
@@ -126,9 +159,12 @@ public:
     /// The ends of the pipes on this side; NO_HANDLE for a stream that is not a pipe.
     Handle to_input = NO_HANDLE;
     Handle from_output = NO_HANDLE;
+    Handle from_error = NO_HANDLE;
 
+    /// With a directory the program is started there. A group is a program that is stopped together
+    /// with the programs it has started itself.
     Process(const std::vector<std::string>& command, const Stream& in, const Stream& out,
-            const Stream& err = Stream::inherit()) {
+            const Stream& err = Stream::inherit(), const std::string& directory = "", bool group = false) {
         SECURITY_ATTRIBUTES inherited{sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE};
         Handle child_in = GetStdHandle(STD_INPUT_HANDLE);
         Handle child_out = GetStdHandle(STD_OUTPUT_HANDLE);
@@ -156,6 +192,10 @@ public:
             child_err = CreateFileA(err.path.c_str(), GENERIC_WRITE, FILE_SHARE_READ, &inherited, CREATE_ALWAYS,
                                     FILE_ATTRIBUTE_NORMAL, nullptr);
             opened.push_back(child_err);
+        } else if (err.kind == Stream::PIPE) {
+            CreatePipe(&from_error, &child_err, &inherited, 0);
+            SetHandleInformation(from_error, HANDLE_FLAG_INHERIT, 0);
+            opened.push_back(child_err);
         } else if (err.kind == Stream::TO_OUTPUT) {
             child_err = child_out;
         }
@@ -170,8 +210,22 @@ public:
             line += (line.empty() ? "" : " ") + quoted(argument);
         }
         PROCESS_INFORMATION information{};
-        started = CreateProcessA(nullptr, line.data(), nullptr, nullptr, TRUE, 0, nullptr, nullptr, &startup,
+        if (group) {
+            // what is in a job ends with it, and the job ends with the tester
+            job = CreateJobObjectA(nullptr, nullptr);
+            if (job != NO_HANDLE) {
+                JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+                limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+                SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof(limits));
+            }
+        }
+        started = CreateProcessA(nullptr, line.data(), nullptr, nullptr, TRUE, job != NO_HANDLE ? CREATE_SUSPENDED : 0,
+                                 nullptr, directory.empty() ? nullptr : directory.c_str(), &startup,
                                  &information) != 0;
+        if (started && job != NO_HANDLE) {
+            AssignProcessToJobObject(job, information.hProcess);
+            ResumeThread(information.hThread);
+        }
         for (Handle handle : opened) {
             if (handle != INVALID_HANDLE_VALUE && handle != NO_HANDLE) {
                 CloseHandle(handle);
@@ -195,7 +249,9 @@ public:
         }
         close_handle(to_input);
         close_handle(from_output);
+        close_handle(from_error);
         close_handle(process);
+        close_handle(job);
     }
 
     /// Waits for the program to finish, at most that many milliseconds; forever if negative.
@@ -224,6 +280,10 @@ public:
 
     void kill() {
         if (!finished && process != NO_HANDLE) {
+            if (job != NO_HANDLE) {
+                stop_started();
+                TerminateJobObject(job, 1);
+            }
             TerminateProcess(process, 1);
         }
     }
@@ -236,6 +296,37 @@ public:
 
 private:
     Handle process = NO_HANDLE;
+    Handle job = NO_HANDLE;
+
+    /// Stops the programs the program has started, and the ones those have: not every program
+    /// leaves what it starts in its job (the Python of the Microsoft Store does not).
+    void stop_started() {
+        std::vector<DWORD> family{GetProcessId(process)};
+        HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if (snapshot == INVALID_HANDLE_VALUE) {
+            return;
+        }
+        for (bool grown = true; grown;) {
+            grown = false;
+            PROCESSENTRY32 entry{};
+            entry.dwSize = sizeof(entry);
+            for (BOOL more = Process32First(snapshot, &entry); more; more = Process32Next(snapshot, &entry)) {
+                if (std::find(family.begin(), family.end(), entry.th32ParentProcessID) != family.end() &&
+                    std::find(family.begin(), family.end(), entry.th32ProcessID) == family.end()) {
+                    family.push_back(entry.th32ProcessID);
+                    grown = true;
+                }
+            }
+        }
+        CloseHandle(snapshot);
+        for (size_t i = 1; i < family.size(); i++) {
+            HANDLE started_one = OpenProcess(PROCESS_TERMINATE, FALSE, family[i]);
+            if (started_one != nullptr) {
+                TerminateProcess(started_one, 1);
+                CloseHandle(started_one);
+            }
+        }
+    }
 };
 
 #else
@@ -275,14 +366,29 @@ static bool write_handle(Handle handle, const char* data, size_t size) {
     return true;
 }
 
+/// The group of programs that is stopped if the tester itself is, see Process.
+static volatile sig_atomic_t running_group = 0;
+
+static void stop_group(int number) {
+    if (running_group > 0) {
+        ::kill(-(pid_t) running_group, SIGKILL);
+    }
+    signal(number, SIG_DFL);
+    raise(number);
+}
+
 class Process {
 public:
     /// The ends of the pipes on this side; NO_HANDLE for a stream that is not a pipe.
     Handle to_input = NO_HANDLE;
     Handle from_output = NO_HANDLE;
+    Handle from_error = NO_HANDLE;
 
+    /// With a directory the program is started there. A group is a program that is stopped together
+    /// with the programs it has started itself.
     Process(const std::vector<std::string>& command, const Stream& in, const Stream& out,
-            const Stream& err = Stream::inherit()) {
+            const Stream& err = Stream::inherit(), const std::string& directory = "", bool group = false)
+        : group(group) {
         int child_in = -1, child_out = -1, child_err = -1;
         // every descriptor is closed in the programs started: an end of a pipe left open in another
         // program would keep its reader from ever seeing the end
@@ -310,6 +416,14 @@ public:
         }
         if (err.kind == Stream::FILE) {
             child_err = open(err.path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+        } else if (err.kind == Stream::PIPE) {
+            int ends[2];
+            if (pipe(ends) == 0) {
+                fcntl(ends[0], F_SETFD, FD_CLOEXEC);
+                fcntl(ends[1], F_SETFD, FD_CLOEXEC);
+                from_error = ends[0];
+                child_err = ends[1];
+            }
         }
         std::vector<char*> arguments;
         for (const std::string& argument : command) {
@@ -332,8 +446,22 @@ public:
                 dup2(1, 2);
             }
             signal(SIGPIPE, SIG_DFL);
-            execv(arguments[0], arguments.data());
+            signal(SIGINT, SIG_DFL);
+            signal(SIGTERM, SIG_DFL);
+            signal(SIGHUP, SIG_DFL);
+            if (group) {
+                setpgid(0, 0);
+            }
+            if (!directory.empty() && chdir(directory.c_str()) != 0) {
+                _exit(127);
+            }
+            // a program that is not a path is looked for where the shell would
+            execvp(arguments[0], arguments.data());
             _exit(127);
+        }
+        if (process > 0 && group) {
+            setpgid(process, process);
+            running_group = process;
         }
         for (int descriptor : {child_in, child_out, child_err}) {
             if (descriptor != -1) {
@@ -357,6 +485,14 @@ public:
         }
         close_handle(to_input);
         close_handle(from_output);
+        close_handle(from_error);
+        if (group) {
+            // what it has started and left behind goes too
+            if (process > 0) {
+                ::kill(-process, SIGKILL);
+            }
+            running_group = 0;
+        }
     }
 
     /// Waits for the program to finish, at most that many milliseconds; forever if negative.
@@ -407,7 +543,7 @@ public:
 
     void kill() {
         if (!finished && process > 0) {
-            ::kill(process, SIGKILL);
+            ::kill(group ? -process : process, SIGKILL);
         }
     }
 
@@ -419,6 +555,7 @@ public:
 
 private:
     pid_t process = -1;
+    bool group = false;
 };
 
 #endif
@@ -540,6 +677,106 @@ static std::string json_value(const std::string& json, const std::string& key) {
     return at == std::string::npos ? "" : json.substr(at, end == std::string::npos ? end : end - at);
 }
 
+/// The value of a key of task.json that is a string; empty if it is not there or is not one.
+static std::string json_string(const std::string& json, const std::string& key) {
+    size_t at = json.find("\"" + key + "\"");
+    if (at == std::string::npos) {
+        return "";
+    }
+    at = json.find_first_not_of(" \t\r\n", at + key.size() + 2);
+    if (at == std::string::npos || json[at] != ':') {
+        return "";
+    }
+    at = json.find_first_not_of(" \t\r\n", at + 1);
+    if (at == std::string::npos || json[at] != '"') {
+        return "";
+    }
+    std::string result;
+    for (at++; at < json.size() && json[at] != '"'; at++) {
+        if (json[at] != '\\' || at + 1 == json.size()) {
+            result += json[at];
+            continue;
+        }
+        char escaped = json[++at];
+        switch (escaped) {
+            case 'n': result += '\n'; break;
+            case 't': result += '\t'; break;
+            case 'r': result += '\r'; break;
+            case 'b': result += '\b'; break;
+            case 'f': result += '\f'; break;
+            case 'u': {
+                unsigned code = 0;
+                try {
+                    code = (unsigned) std::stoul(json.substr(at + 1, 4), nullptr, 16);
+                } catch (...) {
+                }
+                at = std::min(json.size() - 1, at + 4);
+                // as UTF-8; the halves of a pair are not put together, no command has them
+                if (code < 0x80) {
+                    result += (char) code;
+                } else if (code < 0x800) {
+                    result += (char) (0xC0 | (code >> 6));
+                    result += (char) (0x80 | (code & 0x3F));
+                } else {
+                    result += (char) (0xE0 | (code >> 12));
+                    result += (char) (0x80 | ((code >> 6) & 0x3F));
+                    result += (char) (0x80 | (code & 0x3F));
+                }
+                break;
+            }
+            default: result += escaped;
+        }
+    }
+    return result;
+}
+
+/// The arguments of a command line, split the way a shell splits it: at the spaces that are not
+/// between quotes. A backslash takes what follows as it is; on Windows, where it is a part of every
+/// path, it does so before a double quote only.
+static std::vector<std::string> split_command(const std::string& line) {
+    std::vector<std::string> arguments;
+    std::string argument;
+    bool any = false;
+    char quote = 0;
+    for (size_t i = 0; i < line.size(); i++) {
+        char c = line[i];
+        char next = i + 1 < line.size() ? line[i + 1] : 0;
+#ifdef _WIN32
+        bool escapes = c == '\\' && next == '"' && quote != '\'';
+#else
+        bool escapes = c == '\\' && next != 0 &&
+                       (quote == 0 || (quote == '"' && (next == '"' || next == '\\' || next == '$' || next == '`')));
+#endif
+        if (escapes) {
+            argument += next;
+            any = true;
+            i++;
+        } else if (quote != 0) {
+            if (c == quote) {
+                quote = 0;
+            } else {
+                argument += c;
+            }
+        } else if (c == '"' || c == '\'') {
+            quote = c;
+            any = true;
+        } else if (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
+            if (any) {
+                arguments.push_back(argument);
+            }
+            argument.clear();
+            any = false;
+        } else {
+            argument += c;
+            any = true;
+        }
+    }
+    if (any) {
+        arguments.push_back(argument);
+    }
+    return arguments;
+}
+
 /// The extensions of the files of a test, from the chelper.properties of the project.
 struct Layout {
     std::string input = ".in";
@@ -624,6 +861,8 @@ struct Verdict {
     enum Kind { OK, WRONG_ANSWER, TIME_LIMIT, RUNTIME_ERROR } kind = OK;
     std::string message;
     long long milliseconds = 0;
+    /// What the solution printed, if that is the output of the test: what is checked.
+    std::optional<std::string> output;
 };
 
 struct Task {
@@ -632,8 +871,11 @@ struct Task {
     fs::path tests;
     Layout layout;
     long long time_limit = 2000;
-    bool interactive = false;
-    std::string solution, checker, interactor, stress, extra_tests, brute;
+    /// How the solution is talked to, see the top of the file.
+    enum Interaction { CLASSIC, CONSOLE, INTERACTOR, RUN_TWICE, EXTERNAL, TOOL } interaction = CLASSIC;
+    std::string solution, checker, interactor, run_twice, stress, extra_tests, brute;
+    /// The arguments of the externalInteractor of task.json, the placeholders still in them.
+    std::vector<std::string> external;
     fs::path scratch;
 
     Task(const fs::path& programs, const fs::path& directory, const std::string& program_name)
@@ -657,6 +899,7 @@ struct Task {
         solution = program("", true);
         checker = program("checker", false);
         interactor = program("interactor", false);
+        run_twice = program("run_twice", false);
         stress = program("stress", false);
         extra_tests = program("extra_tests", false);
         brute = program("brute", false);
@@ -668,7 +911,21 @@ struct Task {
             } catch (...) {
             }
         }
-        interactive = json_value(json, "interactive") == "true";
+        external = split_command(json_string(json, "externalInteractor"));
+        if (!external.empty()) {
+            interaction = EXTERNAL;
+            for (const std::string& argument : external) {
+                if (argument.find("{solution}") != std::string::npos) {
+                    interaction = TOOL;
+                }
+            }
+        } else if (!run_twice.empty()) {
+            interaction = RUN_TWICE;
+        } else if (!interactor.empty()) {
+            interaction = INTERACTOR;
+        } else if (json_value(json, "interactive") == "true") {
+            interaction = CONSOLE;
+        }
         scratch = fs::temp_directory_path() / ("chelper_" + name + "_" + std::to_string(
             std::chrono::steady_clock::now().time_since_epoch().count() % 1000000007));
         fs::create_directories(scratch);
@@ -682,6 +939,62 @@ struct Task {
     /// A solution that runs longer than this is stopped.
     long long kill_limit() const {
         return std::max(2 * time_limit, time_limit + 2000);
+    }
+
+    /// The command of the externalInteractor, the placeholders filled. It is run in the directory of
+    /// the task, so the files are full paths.
+    std::vector<std::string> external_command(const fs::path& input, const fs::path& kept,
+                                              const fs::path& answer) const {
+        const std::vector<std::pair<std::string, std::string>> values = {
+            {"{solution}", solution},
+            {"{input}", fs::absolute(input).string()},
+            {"{output}", fs::absolute(kept).string()},
+            {"{answer}", fs::absolute(answer).string()},
+        };
+        std::vector<std::string> command;
+        bool files = false;
+        for (const std::string& argument : external) {
+            // in one pass: a path that looks like a placeholder is not filled itself
+            std::string filled;
+            for (size_t at = 0; at < argument.size();) {
+                bool found = false;
+                for (const auto& [placeholder, value] : values) {
+                    if (argument.compare(at, placeholder.size(), placeholder) == 0) {
+                        filled += value;
+                        at += placeholder.size();
+                        files = files || placeholder != "{solution}";
+                        found = true;
+                        break;
+                    }
+                }
+                if (!found) {
+                    filled += argument[at++];
+                }
+            }
+            command.push_back(filled);
+        }
+        if (interaction == EXTERNAL && !files) {
+            for (size_t i = 1; i < values.size(); i++) {
+                command.push_back(values[i].second);
+            }
+        }
+        // a program given by a path from the directory of the task is found whatever the system does
+        std::error_code ignored;
+        fs::path program = fs::absolute(directory) / command[0];
+        if (fs::path(command[0]).has_parent_path() && fs::path(command[0]).is_relative() &&
+            fs::exists(program, ignored)) {
+            command[0] = program.lexically_normal().string();
+        }
+        return command;
+    }
+
+    /// The answer of a test as a program is given it: an empty file if there is none.
+    fs::path answer_given(const fs::path& answer) const {
+        if (fs::exists(answer)) {
+            return answer;
+        }
+        write_file(scratch / "no.ans", "");
+        return scratch / "no.ans";
     }
 
     fs::path input_file(const std::string& test) const { return tests / (test + layout.input); }
@@ -742,11 +1055,7 @@ static Verdict check(const Task& task, const fs::path& input, const fs::path& an
     Verdict verdict;
     if (!task.checker.empty()) {
         // as testlib has it: the test, the output, the answer; the exit code is the verdict
-        fs::path answer_given = answer;
-        if (!fs::exists(answer_given)) {
-            answer_given = task.scratch / "no.ans";
-            write_file(answer_given, "");
-        }
+        fs::path answer_given = task.answer_given(answer);
         fs::path said = task.scratch / "checker.txt";
         Process checker({task.checker, input.string(), output.string(), answer_given.string()}, Stream::inherit(),
                         Stream::file(said), Stream::to_output());
@@ -851,26 +1160,6 @@ private:
     size_t printed = 0;
 };
 
-/// Copies what comes from one program to another, showing it; closes the other's input at the end.
-static void pump(Handle from, Handle* to, const char* mark) {
-    Echo echo(mark);
-    char buffer[4096];
-    while (true) {
-        long size = read_handle(from, buffer, sizeof(buffer));
-        if (size <= 0) {
-            break;
-        }
-        echo.add(buffer, (size_t) size);
-        if (to != nullptr && *to != NO_HANDLE && !write_handle(*to, buffer, (size_t) size)) {
-            break;
-        }
-    }
-    echo.finish();
-    if (to != nullptr) {
-        close_handle(*to);
-    }
-}
-
 /// The lines typed in the console, read by a thread of their own so that waiting for one can end.
 class Console {
 public:
@@ -917,92 +1206,477 @@ private:
     bool ended = false;
 };
 
-/// Runs the solution against the interactor of the task; with none, against what is typed in the console.
-static Verdict run_interactive(const Task& task, const fs::path& input, const fs::path& answer) {
+/// Shows what the solution prints for as long as it prints.
+static void show(Handle from, const char* mark) {
+    Echo echo(mark);
+    char buffer[4096];
+    while (true) {
+        long size = read_handle(from, buffer, sizeof(buffer));
+        if (size <= 0) {
+            break;
+        }
+        echo.add(buffer, (size_t) size);
+    }
+    echo.finish();
+}
+
+/// Runs the solution against what is typed in the console.
+static Verdict run_console(const Task& task) {
     Verdict verdict;
     auto started = std::chrono::steady_clock::now();
-    auto elapsed = [&] {
-        return (long long) std::chrono::duration_cast<std::chrono::milliseconds>(
-            std::chrono::steady_clock::now() - started).count();
-    };
-    Stream errors = quiet ? Stream::file(task.scratch / "solution.err") : Stream::inherit();
-    Process solution({task.solution}, Stream::pipe(), Stream::pipe(), errors);
-    if (task.interactor.empty()) {
-        {
-            std::lock_guard<std::mutex> lock(print_mutex);
-            std::cout << BLUE << "The task has no interactor: type what the solution is to read; @@@ ends it" << DEF
-                      << std::endl;
+    Process solution({task.solution}, Stream::pipe(), Stream::pipe(),
+                     quiet ? Stream::file(task.scratch / "solution.err") : Stream::inherit());
+    {
+        std::lock_guard<std::mutex> lock(print_mutex);
+        std::cout << BLUE << "The task has no interactor: type what the solution is to read; @@@ ends it" << DEF
+                  << std::endl;
+    }
+    std::thread shown(show, solution.from_output, "> ");
+    Console& console = Console::instance();
+    while (!solution.wait_for(0)) {
+        std::optional<std::string> line = console.line(20);
+        if (!line) {
+            if (console.at_end()) {
+                break;
+            }
+            continue;
         }
-        std::thread shown(pump, solution.from_output, nullptr, "> ");
-        Console& console = Console::instance();
-        while (!solution.wait_for(0)) {
-            std::optional<std::string> line = console.line(20);
-            if (!line) {
-                if (console.at_end()) {
-                    break;
+        while (!line->empty() && (line->back() == '\r' || line->back() == ' ')) {
+            line->pop_back();
+        }
+        if (*line == "@@@") {
+            break;
+        }
+        *line += "\n";
+        if (!write_handle(solution.to_input, line->data(), line->size())) {
+            break;
+        }
+    }
+    close_handle(solution.to_input);
+    if (!solution.wait_for(2000)) {
+        solution.kill();
+        solution.wait_for(-1);
+    }
+    shown.join();
+    verdict.milliseconds = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - started).count();
+    return verdict;
+}
+
+/// The line an interactor prints to have the solution ended and started again, and the line it is
+/// sent after what the run that ended printed.
+static const std::string NEXT_RUN = "##chelper next";
+static const std::string END_OF_RUN = "##chelper end";
+
+/// What a program says is kept for the verdict: the start of the errors of an interactor, the end
+/// of what a testing tool prints.
+static const size_t KEPT = 1 << 16;
+
+/// An interactor that has been shown the end of its input has this many milliseconds to end.
+static const long long AFTER_END = 2000;
+
+/// Reads what a program says to its end, keeping it. The errors of an interactor go on to the
+/// errors of the tester as they come, what a testing tool prints is shown line by line.
+static void collect(Handle from, std::string* kept, bool errors) {
+    Echo echo("");
+    char buffer[4096];
+    while (true) {
+        long size = read_handle(from, buffer, sizeof(buffer));
+        if (size <= 0) {
+            break;
+        }
+        if (!errors) {
+            echo.add(buffer, (size_t) size);
+        } else if (!quiet) {
+            std::lock_guard<std::mutex> lock(print_mutex);
+            std::cerr.write(buffer, size);
+            std::cerr.flush();
+        }
+        if (!errors || kept->size() < KEPT) {
+            kept->append(buffer, (size_t) size);
+        }
+        if (kept->size() > 2 * KEPT) {
+            kept->erase(0, kept->size() - KEPT);
+        }
+    }
+    echo.finish();
+}
+
+/// What the threads of an interaction share with the one that looks after the programs.
+struct Dialogue {
+    std::mutex mutex;
+    std::condition_variable changed;
+    /// The solution that is running: replaced only while the interactor waits for the next one.
+    Process* solution = nullptr;
+    /// The interactor has asked for the next run and waits for it.
+    bool next_asked = false;
+    /// The interactor has nothing more to say.
+    bool interactor_silent = false;
+    /// The test is over, whatever the interactor waits for.
+    bool stopped = false;
+};
+
+/// One run of the solution: what it printed, all of it once done is set.
+struct Run {
+    std::string printed;
+    std::atomic<bool> done{false};
+    std::thread reader;
+};
+
+/// Copies what a run of the solution prints to the interactor, showing and keeping it. The input of
+/// the interactor stays open: there may be another run.
+static void from_solution(Handle from, Handle to, Run* run) {
+    Echo echo("> ");
+    char buffer[4096];
+    bool read = true;
+    while (true) {
+        long size = read_handle(from, buffer, sizeof(buffer));
+        if (size <= 0) {
+            break;
+        }
+        echo.add(buffer, (size_t) size);
+        run->printed.append(buffer, (size_t) size);
+        // an interactor that has ended reads nothing, and the solution is still not to be kept waiting
+        read = read && to != NO_HANDLE && write_handle(to, buffer, (size_t) size);
+    }
+    echo.finish();
+    run->done = true;
+}
+
+/// Copies what the interactor prints to the solution that is running, showing it, and asks for the
+/// next run of the solution when the interactor does. Closes the input of the solution at the end.
+static void from_interactor(Handle from, Dialogue* dialogue) {
+    Echo echo("< ");
+    // the start of a line that may yet be the line asking for the next run, and what is to be sent
+    std::string held, sent;
+    bool line_start = true;
+    auto send = [&] {
+        if (sent.empty()) {
+            return;
+        }
+        echo.add(sent.data(), sent.size());
+        Handle to;
+        {
+            std::lock_guard<std::mutex> lock(dialogue->mutex);
+            to = dialogue->solution->to_input;
+        }
+        // a solution that has ended reads nothing: the interactor is listened to all the same
+        if (to != NO_HANDLE) {
+            write_handle(to, sent.data(), sent.size());
+        }
+        sent.clear();
+    };
+    char buffer[4096];
+    while (true) {
+        long size = read_handle(from, buffer, sizeof(buffer));
+        if (size <= 0) {
+            break;
+        }
+        for (long i = 0; i < size; i++) {
+            char c = buffer[i];
+            if (!line_start && held.empty()) {
+                sent += c;
+                line_start = c == '\n';
+                continue;
+            }
+            line_start = false;
+            if (c != '\n') {
+                held += c;
+                bool possible = held.size() <= NEXT_RUN.size() ? NEXT_RUN.compare(0, held.size(), held) == 0
+                                                               : held == NEXT_RUN + "\r";
+                if (!possible) {
+                    sent += held;
+                    held.clear();
                 }
                 continue;
             }
-            while (!line->empty() && (line->back() == '\r' || line->back() == ' ')) {
-                line->pop_back();
+            line_start = true;
+            if (!held.empty() && held.back() == '\r') {
+                held.pop_back();
+                if (held != NEXT_RUN) {
+                    held += '\r';
+                }
             }
-            if (*line == "@@@") {
-                break;
+            if (held != NEXT_RUN) {
+                sent += held + c;
+                held.clear();
+                continue;
             }
-            *line += "\n";
-            if (!write_handle(solution.to_input, line->data(), line->size())) {
-                break;
+            held.clear();
+            send();
+            echo.finish();
+            std::unique_lock<std::mutex> lock(dialogue->mutex);
+            close_handle(dialogue->solution->to_input);
+            dialogue->next_asked = true;
+            dialogue->changed.notify_all();
+            dialogue->changed.wait(lock, [&] { return !dialogue->next_asked || dialogue->stopped; });
+            if (dialogue->stopped) {
+                dialogue->interactor_silent = true;
+                return;
             }
         }
-        close_handle(solution.to_input);
-        if (!solution.wait_for(2000)) {
-            solution.kill();
-            solution.wait_for(-1);
-        }
-        shown.join();
-        verdict.milliseconds = elapsed();
-        return verdict;
+        send();
     }
-    fs::path answer_given = answer;
-    if (!fs::exists(answer_given)) {
-        answer_given = task.scratch / "no.ans";
-        write_file(answer_given, "");
-    }
+    sent += held;
+    send();
+    echo.finish();
+    std::lock_guard<std::mutex> lock(dialogue->mutex);
+    close_handle(dialogue->solution->to_input);
+    dialogue->interactor_silent = true;
+    dialogue->changed.notify_all();
+}
+
+/// Runs the solution against an interactor: the interactor or the run_twice part of the task, or
+/// the external one. The interactor can have the solution started again, see the top of the file.
+static Verdict run_interactor(const Task& task, const fs::path& input, const fs::path& answer,
+                              const fs::path& output) {
+    using Clock = std::chrono::steady_clock;
+    Verdict verdict;
+    fs::path answer_given = task.answer_given(answer), kept = task.scratch / "interactor.out";
     // as testlib has it: the test, a file for what the interactor wants to keep, the answer
-    Process interactor({task.interactor, input.string(), (task.scratch / "interactor.out").string(),
-                        answer_given.string()}, Stream::pipe(), Stream::pipe(),
-                       quiet ? Stream::file(task.scratch / "interactor.err") : Stream::inherit());
-    std::thread to_interactor(pump, solution.from_output, &interactor.to_input, "> ");
-    std::thread to_solution(pump, interactor.from_output, &solution.to_input, "< ");
-    bool in_time = true;
-    while (!(solution.wait_for(0) && interactor.wait_for(0))) {
-        if (elapsed() > task.kill_limit()) {
-            in_time = false;
-            solution.kill();
-            interactor.kill();
-            break;
-        }
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    std::vector<std::string> command;
+    std::string directory;
+    if (task.interaction == Task::EXTERNAL) {
+        command = task.external_command(input, kept, answer_given);
+        directory = fs::absolute(task.directory).string();
+    } else {
+        command = {task.interaction == Task::RUN_TWICE ? task.run_twice : task.interactor, input.string(),
+                   kept.string(), answer_given.string()};
     }
-    solution.wait_for(-1);
+    Process interactor(command, Stream::pipe(), Stream::pipe(), Stream::pipe(), directory);
+    std::string said;
+    std::thread errors(collect, interactor.from_error, &said, true);
+
+    Dialogue dialogue;
+    std::unique_ptr<Process> solution;
+    std::unique_ptr<Run> run;
+    Clock::time_point run_started, run_ended, input_closed;
+    auto since = [](Clock::time_point from) {
+        return (long long) std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - from).count();
+    };
+    auto start = [&] {
+        solution = std::make_unique<Process>(
+            std::vector<std::string>{task.solution}, Stream::pipe(), Stream::pipe(),
+            quiet ? Stream::file(task.scratch / "solution.err") : Stream::inherit());
+        run = std::make_unique<Run>();
+        run->reader = std::thread(from_solution, solution->from_output, interactor.to_input, run.get());
+        run_started = Clock::now();
+    };
+    start();
+    dialogue.solution = solution.get();
+    std::thread to_solution(from_interactor, interactor.from_output, &dialogue);
+
+    // The number of the run, the time of the run and of the runs before it. A run is over when
+    // the solution has ended and all it printed is read.
+    int number = 1;
+    long long run_time = 0, earlier = 0;
+    bool solution_ended = false, interactor_ended = false, interactor_at_end = false;
+    enum { NOTHING, NOT_ENDED, SLOW, FAILED, LATE, INTERACTOR_NOT_ENDED } problem = NOTHING;
+    {
+        std::unique_lock<std::mutex> lock(dialogue.mutex);
+        while (true) {
+            dialogue.changed.wait_for(lock, std::chrono::milliseconds(1));
+            if (!interactor_ended && interactor.wait_for(0)) {
+                interactor_ended = true;
+            }
+            if (!solution_ended && solution->wait_for(0)) {
+                solution_ended = true;
+                run_time = since(run_started);
+                run_ended = Clock::now();
+            }
+            bool failed = solution_ended && !solution->description.empty();
+            bool over = solution_ended && run->done;
+            if (failed && dialogue.next_asked) {
+                // the interactor was done with the run: how it ended is for the tester to say
+                problem = FAILED;
+                break;
+            }
+            if (dialogue.next_asked && interactor_at_end) {
+                problem = LATE;
+                break;
+            }
+            // After a run that ended by itself the interactor may yet ask for the next one, having
+            // read the last of this one: its input stays open for one time limit more. Then, and at
+            // once after a run that ended with an error, it is shown that nothing more comes.
+            if (over && !dialogue.next_asked && !interactor_at_end &&
+                (failed || since(run_ended) > task.time_limit)) {
+                close_handle(interactor.to_input);
+                interactor_at_end = true;
+                input_closed = Clock::now();
+            }
+            if (over && dialogue.next_asked) {
+                if (run_time > task.time_limit) {
+                    problem = SLOW;
+                    break;
+                }
+                run->reader.join();
+                std::string end = END_OF_RUN + "\n";
+                if (!run->printed.empty() && run->printed.back() != '\n') {
+                    end = "\n" + end;
+                }
+                write_handle(interactor.to_input, end.data(), end.size());
+                earlier += run_time;
+                number++;
+                if (!quiet) {
+                    std::lock_guard<std::mutex> print_lock(print_mutex);
+                    std::cout << "--- run " << number << " ---" << std::endl;
+                }
+                solution_ended = false;
+                start();
+                dialogue.solution = solution.get();
+                dialogue.next_asked = false;
+                dialogue.changed.notify_all();
+                continue;
+            }
+            if (over && interactor_ended && dialogue.interactor_silent) {
+                break;
+            }
+            if (!solution_ended && since(run_started) > task.kill_limit()) {
+                run_time = since(run_started);
+                problem = NOT_ENDED;
+                break;
+            }
+            // an interactor that was shown the end of its input has a little time to say what it thinks
+            if (solution_ended && (interactor_at_end ? since(input_closed) > AFTER_END
+                                                     : since(run_ended) > task.time_limit + AFTER_END)) {
+                problem = INTERACTOR_NOT_ENDED;
+                break;
+            }
+        }
+        dialogue.stopped = true;
+        dialogue.changed.notify_all();
+    }
+    solution->kill();
+    interactor.kill();
+    solution->wait_for(-1);
     interactor.wait_for(-1);
-    to_interactor.join();
     to_solution.join();
-    verdict.milliseconds = elapsed();
-    if (!in_time) {
+    run->reader.join();
+    errors.join();
+
+    verdict.milliseconds = earlier + run_time;
+    auto of_run = [&](const std::string& message) {
+        // a test of one run is not said to have runs, unless the task is one of several
+        if (task.interaction != Task::RUN_TWICE && number == 1) {
+            return message;
+        }
+        return "run " + std::to_string(number) + (message.empty() ? "" : ": " + message);
+    };
+    bool failed = solution_ended && !solution->description.empty();
+    if (problem == NOT_ENDED) {
         verdict.kind = Verdict::TIME_LIMIT;
-        verdict.message = "stopped after " + seconds(verdict.milliseconds) + "s";
+        verdict.message = of_run("stopped after " + seconds(run_time) + "s");
+    } else if (problem == SLOW) {
+        verdict.kind = Verdict::TIME_LIMIT;
+        verdict.message = of_run("");
+    } else if (problem == FAILED) {
+        verdict.kind = Verdict::RUNTIME_ERROR;
+        verdict.message = of_run(solution->description);
+    } else if (problem == LATE) {
+        verdict.kind = Verdict::WRONG_ANSWER;
+        verdict.message = "interactor: " + NEXT_RUN + " came too late, the solution had ended more than a time "
+                          "limit before";
+    } else if (problem == INTERACTOR_NOT_ENDED) {
+        verdict.kind = Verdict::WRONG_ANSWER;
+        verdict.message = "the interactor did not end after the solution had";
     } else if (interactor.exit_code != 0) {
         // the interactor knows best: a solution it has stopped talking to may well have crashed after
         verdict.kind = Verdict::WRONG_ANSWER;
-        verdict.message = "interactor: " + interactor.description;
-    } else if (!solution.description.empty()) {
+        verdict.message = first_lines(said);
+        if (!interactor.started || (verdict.message.empty() && interactor.exit_code == 127)) {
+            verdict.message = "the interactor could not be started: " + command[0];
+        } else if (verdict.message.empty()) {
+            verdict.message = "interactor: " + interactor.description;
+        }
+    } else if (failed) {
         verdict.kind = Verdict::RUNTIME_ERROR;
-        verdict.message = solution.description;
-    } else if (verdict.milliseconds > task.time_limit) {
+        verdict.message = of_run(solution->description);
+    } else if (run_time > task.time_limit) {
         verdict.kind = Verdict::TIME_LIMIT;
+        verdict.message = of_run("");
+    } else if (task.interaction == Task::RUN_TWICE) {
+        // what the last run printed is the output of the test
+        write_file(output, run->printed);
+        Verdict checked = check(task, input, answer, output);
+        checked.milliseconds = verdict.milliseconds;
+        checked.output = run->printed;
+        return checked;
     }
     return verdict;
+}
+
+/// Has the testing tool of the task run the solution on a test: the tool starts the solution and
+/// talks to it, the tester only sees what the tool prints and how it ends.
+static Verdict run_tool(const Task& task, const fs::path& input, const fs::path& answer) {
+    Verdict verdict;
+    auto started = std::chrono::steady_clock::now();
+    std::vector<std::string> command = task.external_command(input, task.scratch / "tool.out",
+                                                             task.answer_given(answer));
+    Process tool(command, Stream::file(input), Stream::pipe(), Stream::to_output(),
+                 fs::absolute(task.directory).string(), true);
+    std::string printed;
+    std::atomic<bool> read{false};
+    std::thread shown([&] {
+        collect(tool.from_output, &printed, false);
+        read = true;
+    });
+    long long limit = 10 * task.time_limit + 10000;
+    bool finished = tool.wait_for(limit);
+    if (!finished) {
+        tool.kill();
+        tool.wait_for(-1);
+#ifdef _WIN32
+        // a program that outlived the tool may still hold the other end: it is not waited for
+        while (!read) {
+            CancelIoEx(tool.from_output, nullptr);
+            Sleep(10);
+        }
+#endif
+    }
+    shown.join();
+    verdict.milliseconds = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - started).count();
+    if (!finished) {
+        verdict.kind = Verdict::TIME_LIMIT;
+        verdict.message = "the testing tool was stopped after " + seconds(verdict.milliseconds) + "s";
+    } else if (tool.exit_code != 0) {
+        // the end of what it printed is the reason: its last three lines that say something
+        verdict.kind = Verdict::WRONG_ANSWER;
+        std::vector<std::string> last;
+        std::stringstream lines(printed);
+        std::string line;
+        while (std::getline(lines, line)) {
+            while (!line.empty() && (line.back() == '\r' || line.back() == ' ' || line.back() == '\t')) {
+                line.pop_back();
+            }
+            if (!line.empty()) {
+                last.push_back(line);
+            }
+        }
+        for (size_t i = last.size() > 3 ? last.size() - 3 : 0; i < last.size(); i++) {
+            verdict.message += (verdict.message.empty() ? "" : "\n") + trimmed(last[i]);
+        }
+        if (!tool.started || (last.empty() && tool.exit_code == 127)) {
+            verdict.message = "the testing tool could not be started: " + command[0];
+        } else if (last.empty()) {
+            verdict.message = "testing tool: " + tool.description;
+        }
+    }
+    return verdict;
+}
+
+/// Runs the solution on a test, the way the task is interacted with.
+static Verdict run_test(const Task& task, const fs::path& input, const fs::path& answer, const fs::path& output) {
+    switch (task.interaction) {
+        case Task::CLASSIC: {
+            Verdict verdict = run_classic(task, input, answer, output);
+            verdict.output = read_file(output);
+            return verdict;
+        }
+        case Task::CONSOLE: return run_console(task);
+        case Task::TOOL: return run_tool(task, input, answer);
+        default: return run_interactor(task, input, answer, output);
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1068,18 +1742,13 @@ static bool run_stored(const Task& task) {
         std::optional<std::string> expected = read_file(answer);
         ide_message("testStarted", {{"name", ide_name}, {"locationHint", "chelper-rust://" + task.name + "/" + test}});
         print_test(test, read_file(input), expected);
-        Verdict verdict;
-        std::optional<std::string> printed;
-        if (task.interactive) {
-            {
-                std::lock_guard<std::mutex> lock(print_mutex);
-                std::cout << BLUE << "Interacting" << DEF << std::endl;
-            }
-            verdict = run_interactive(task, input, answer);
-        } else {
-            verdict = run_classic(task, input, answer, output);
-            printed = read_file(output);
+        if (task.interaction != Task::CLASSIC) {
+            std::lock_guard<std::mutex> lock(print_mutex);
+            std::cout << BLUE << (task.interaction == Task::TOOL ? "The testing tool" : "Interacting") << DEF
+                      << std::endl;
         }
+        Verdict verdict = run_test(task, input, answer, output);
+        std::optional<std::string> printed = verdict.output;
         print_verdict(verdict, printed);
         max_time = std::max(max_time, verdict.milliseconds);
         if (verdict.kind != Verdict::OK) {
@@ -1139,7 +1808,7 @@ static bool run_stress(const Task& task) {
     if (task.stress.empty()) {
         return fail("The task has no stress.cpp, the program that prints a test");
     }
-    if (task.interactive && task.interactor.empty()) {
+    if (task.interaction == Task::CONSOLE) {
         return fail("An interactive task needs an interactor to be stress tested");
     }
     fs::path input = task.scratch / "stress.in", answer = task.scratch / "stress.ans",
@@ -1160,8 +1829,7 @@ static bool run_stress(const Task& task) {
                 return fail("brute.cpp failed on test " + std::to_string(number) + ": " + problem);
             }
         }
-        Verdict verdict = task.interactive ? run_interactive(task, input, answer)
-                                           : run_classic(task, input, answer, output);
+        Verdict verdict = run_test(task, input, answer, output);
         if (verdict.kind != Verdict::OK) {
             // kept as a test of the task: _1, _2, ...
             std::vector<std::string> taken = task.test_names();
@@ -1175,9 +1843,8 @@ static bool run_stress(const Task& task) {
             if (fs::exists(answer)) {
                 fs::copy_file(answer, task.answer_file(kept), fs::copy_options::overwrite_existing, ignored);
             }
-            std::optional<std::string> printed = task.interactive ? std::nullopt : read_file(output);
             print_test(std::to_string(number), read_file(input), read_file(answer));
-            print_verdict(verdict, printed);
+            print_verdict(verdict, verdict.output);
             return fail("Generated test " + std::to_string(number) + " failed and is now test " + kept + ": " +
                         verdict_name(verdict) + (verdict.message.empty() ? "" : " (" + verdict.message + ")"));
         }
@@ -1221,7 +1888,7 @@ static bool run_extra(const Task& task) {
         ide_message("testSuiteFinished", {{"name", set}});
         return false;
     };
-    if (task.interactive && task.interactor.empty()) {
+    if (task.interaction == Task::CONSOLE) {
         return broken("Extra tests", "An interactive task needs an interactor for its generated tests");
     }
     fs::path input = task.scratch / "extra.in", answer = task.scratch / "extra.ans",
@@ -1261,14 +1928,12 @@ static bool run_extra(const Task& task) {
         if (!problem.empty()) {
             verdict.kind = Verdict::RUNTIME_ERROR;
             verdict.message = problem;
-        } else if (task.interactive) {
-            // what a generated test says on the way is not shown: there may be a lot of it
-            quiet = true;
-            verdict = run_interactive(task, input, answer);
-            quiet = was_quiet;
         } else {
-            verdict = run_classic(task, input, answer, output);
-            printed = read_file(output);
+            // what a generated test says on the way is not shown: there may be a lot of it
+            quiet = quiet || task.interaction != Task::CLASSIC;
+            verdict = run_test(task, input, answer, output);
+            quiet = was_quiet;
+            printed = verdict.output;
         }
         print_verdict(verdict, printed);
         max_time = std::max(max_time, verdict.milliseconds);
@@ -1298,11 +1963,28 @@ int main(int argc, char** argv) {
 #ifndef _WIN32
     // a program that has ended does not read what is written to it
     signal(SIGPIPE, SIG_IGN);
+    // a testing tool and what it has started are not left behind
+    signal(SIGINT, stop_group);
+    signal(SIGTERM, stop_group);
+    signal(SIGHUP, stop_group);
 #endif
     Task task(argv[1], argv[2], argc > 3 ? argv[3] : "");
     if (task.solution.empty()) {
         std::cerr << "the solution of " << task.name << " is not built in " << argv[1] << std::endl;
         return 2;
+    }
+    if (!task.external.empty()) {
+        // what a program of the problem setters written in Python prints comes in the order it was printed
+#ifdef _WIN32
+        _putenv_s("PYTHONUNBUFFERED", "1");
+#else
+        setenv("PYTHONUNBUFFERED", "1", 1);
+#endif
+    }
+    if (task.interaction == Task::RUN_TWICE && !task.interactor.empty()) {
+        std::lock_guard<std::mutex> lock(print_mutex);
+        std::cout << BLUE << "The task has both run_twice.cpp and interactor.cpp: run_twice.cpp is used, "
+                  << "interactor.cpp is not" << DEF << std::endl;
     }
     if (has_environment("CHELPER_STRESS")) {
         return run_stress(task) ? 0 : 1;

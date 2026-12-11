@@ -1,7 +1,8 @@
 # A project of competitive programming tasks. Every directory of the tasks directory with a main.cpp
 # is a task: its solution, built as the program <task>, with the optional parts next to it, each a
-# program of its own: checker.cpp, interactor.cpp, stress.cpp and extra_tests.cpp (they print
-# tests) and brute.cpp (a slow solution that is right).
+# program of its own: checker.cpp, interactor.cpp, run_twice.cpp (the interactor of a task whose
+# solution is run several times), stress.cpp and extra_tests.cpp (they print tests) and brute.cpp
+# (a slow solution that is right).
 #
 #     <task>             the solution
 #     <task>_submission  writes the single file to submit and compiles it, to see that it can be
@@ -38,7 +39,7 @@ set(CHELPER_ROOT ${CMAKE_SOURCE_DIR})
 include(tools/settings.cmake)
 # where the library is
 set(CHELPER_LIBRARY ${CMAKE_SOURCE_DIR}/library)
-set(CHELPER_PARTS "^(checker|interactor|stress|extra_tests|brute)$")
+set(CHELPER_PARTS "^(checker|interactor|run_twice|stress|extra_tests|brute)$")
 
 add_executable(chelper_tester tools/tester.cpp)
 add_executable(chelper_inliner tools/inliner.cpp)

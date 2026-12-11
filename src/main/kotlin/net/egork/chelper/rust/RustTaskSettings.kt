@@ -42,6 +42,85 @@ object RustTaskSettings {
 
         /** The parts to create when the settings are written. */
         var create: Set<String> = emptySet()
+
+        /** Where the file of a part is, from the directory of the task: what the form says of it. */
+        var partFiles: Map<String, String> = emptyMap()
+
+        /** How the task is interacted with, and what the project lets it be. */
+        var interaction = Interaction.NONE
+        var interactions: List<Interaction> = listOf(Interaction.NONE, Interaction.CONSOLE)
+
+        /** The command of the program of the problem setters, for [Interaction.EXTERNAL]. */
+        var externalInteractor = ""
+    }
+
+    /**
+     * How a task is interacted with; see e2e/INTERACTION.md for what the testers make of it. A custom
+     * interactor and a "run twice" one are parts of the task, [part]: the second is an interactor that
+     * comes written, for the usual way of running a solution twice.
+     */
+    enum class Interaction(val title: String, val part: String?) {
+        NONE("None: the task is not interactive", null),
+        CONSOLE("Default: you type what the solution reads", null),
+        EXTERNAL("External: a program of the problem setters", null),
+        CUSTOM("Custom interactor", "interactor"),
+        RUN_TWICE("Run twice", "run_twice");
+
+        override fun toString(): String = title
+    }
+
+    /** The interactions a task of the workspace can have: the ones its tester knows and it has templates for. */
+    fun interactions(workspace: RustWorkspace): List<Interaction> {
+        val parts = parts(workspace)
+        return Interaction.values().filter {
+            when (it) {
+                // a tester that is a library of the tasks takes no program
+                Interaction.EXTERNAL -> workspace.language != Language.RUST || workspace.processTester
+                else -> it.part == null || it.part in parts
+            }
+        }
+    }
+
+    /**
+     * Makes the task one that is interacted with that way: what its description says, and the part it has.
+     * The part of another way goes if it is still what its template gave; one that was written is left, and
+     * said to be.
+     *
+     * @return what could not be done
+     */
+    @Throws(java.io.IOException::class)
+    fun setInteraction(workspace: RustWorkspace, task: String, interaction: Interaction, command: String): List<String> {
+        val problems = ArrayList<String>()
+        val description = descriptionToChange(workspace, task)
+        if (interaction != Interaction.RUN_TWICE || !description.has("interactive")) {
+            // a "run twice" task is as interactive as it was: its solution reads a test either way
+            description.addProperty("interactive", interaction != Interaction.NONE && interaction != Interaction.RUN_TWICE)
+        }
+        if (interaction == Interaction.EXTERNAL) {
+            description.addProperty("externalInteractor", command.trim())
+        } else {
+            description.remove("externalInteractor")
+        }
+        RustTasks.save(workspace, task, description)
+        for (other in Interaction.values()) {
+            val part = other.part ?: continue
+            if (other == interaction) {
+                try {
+                    createPart(workspace, task, part)
+                } catch (e: Exception) {
+                    problems.add("Could not create $part${workspace.sourceExtension}: ${e.message}")
+                }
+            } else if (hasPart(workspace, task, part)) {
+                val file = partFile(workspace, task, part)
+                if (isUntouched(workspace, task, part)) {
+                    Files.delete(file)
+                } else {
+                    problems.add("${workspace.taskDirectory(task).relativize(file)} of $task was written and is still there: " +
+                        "delete it for the task not to use it")
+                }
+            }
+        }
+        return problems
     }
 
     /**
@@ -158,6 +237,18 @@ object RustTaskSettings {
         settings.language = workspace.language
         settings.available = parts(workspace)
         settings.parts = settings.available.filter { hasPart(workspace, task, it) }.toSet()
+        settings.partFiles = settings.available.associateWith {
+            workspace.taskDirectory(task).relativize(partFile(workspace, task, it)).toString().replace('\\', '/')
+        }
+        settings.interactions = interactions(workspace)
+        settings.externalInteractor = description?.text("externalInteractor") ?: ""
+        settings.interaction = when {
+            settings.externalInteractor.isNotBlank() -> Interaction.EXTERNAL
+            hasPart(workspace, task, "run_twice") -> Interaction.RUN_TWICE
+            hasPart(workspace, task, "interactor") -> Interaction.CUSTOM
+            description?.text("interactive") == "true" -> Interaction.CONSOLE
+            else -> Interaction.NONE
+        }
         return settings
     }
 
@@ -165,7 +256,9 @@ object RustTaskSettings {
     fun same(edited: Settings, stored: Settings): Boolean =
         edited.name == stored.name && edited.group == stored.group && edited.url == stored.url &&
             edited.timeLimit == stored.timeLimit && edited.release == stored.release &&
-            edited.cargoArguments == stored.cargoArguments && stored.parts.containsAll(edited.create)
+            edited.cargoArguments == stored.cargoArguments && stored.parts.containsAll(edited.create) &&
+            edited.interaction == stored.interaction &&
+            (edited.interaction != Interaction.EXTERNAL || edited.externalInteractor == stored.externalInteractor)
 
     /**
      * Writes the description to task.json and creates the parts asked for.
@@ -184,6 +277,11 @@ object RustTaskSettings {
         description.addProperty("release", settings.release)
         description.addProperty("cargoArguments", settings.cargoArguments)
         RustTasks.save(workspace, task, description)
+        val stored = read(workspace, task)
+        if (settings.interaction != stored.interaction || (settings.interaction == Interaction.EXTERNAL &&
+                settings.externalInteractor != stored.externalInteractor)) {
+            problems.addAll(setInteraction(workspace, task, settings.interaction, settings.externalInteractor))
+        }
         for (part in settings.create) {
             try {
                 createPart(workspace, task, part)

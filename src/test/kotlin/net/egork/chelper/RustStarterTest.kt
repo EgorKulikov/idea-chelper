@@ -53,7 +53,7 @@ class RustStarterTest : JavaCodeInsightFixtureTestCase() {
             assertTrue(File(root, "$crate/Cargo.toml").isFile)
         }
         assertEquals("target/\n*.out\n", File(root, ".gitignore").readText())
-        assertEquals(listOf("brute", "checker", "extra_tests", "interactor", "stress"), RustTaskSettings.parts(workspace))
+        assertEquals(listOf("brute", "checker", "extra_tests", "interactor", "run_twice", "stress"), RustTaskSettings.parts(workspace))
         // the tester is a program that runs a solution as a process, and the parts of a task are programs too
         assertTrue(workspace.processTester)
 

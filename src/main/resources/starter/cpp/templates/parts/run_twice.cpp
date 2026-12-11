@@ -1,0 +1,69 @@
+// The run twice part of $TASK, a task whose solution is run two times, the second run reading what
+// the first one printed. It is an interactor (see interactor.cpp), started as
+//
+//     run_twice <the test> <a file it may write to> <the answer of the test>
+//
+// and it has the solution ended and started again by printing the line "##chelper next": what the
+// run that ended printed then comes up to the line "##chelper end", and what is printed after it the
+// new run reads. As it is, it does the usual thing: the first run is sent "first" and the test, the
+// second one "second" and what the first one printed. When it accepts, by ending with 0, what the
+// second run printed is checked as the output of the test: by checker.cpp, or against the answer.
+#include <fstream>
+#include <iostream>
+#include <string>
+
+using namespace std;
+
+// true if the test starts with the number of test cases: the second run is given it too, after "second"
+const bool TEST_CASES = false;
+
+int main(int argc, char** argv) {
+    if (argc < 2) {
+        cerr << "usage: run_twice <input> [<output> [<answer>]]" << endl;
+        return 3;
+    }
+    ifstream input(argv[1]);
+    string line, test, count;
+    bool start = true;
+    while (getline(input, line)) {
+        if (!line.empty() && line.back() == '\r') {
+            line.pop_back();
+        }
+        if (start) {
+            start = false;
+            if (line == "first") {
+                // statements show the test as the first run gets it
+                continue;
+            }
+        }
+        if (count.empty()) {
+            count = line;
+        }
+        test += line + "\n";
+    }
+
+    cout << "first\n" << test << "##chelper next" << endl;
+    string printed;
+    bool ended = false;
+    while (!ended && getline(cin, line)) {
+        if (!line.empty() && line.back() == '\r') {
+            line.pop_back();
+        }
+        if (line == "##chelper end") {
+            ended = true;
+        } else {
+            printed += line + "\n";
+        }
+    }
+    if (!ended) {
+        cerr << "the first run was not followed by the second" << endl;
+        return 1;
+    }
+
+    cout << "second\n";
+    if (TEST_CASES) {
+        cout << count << "\n";
+    }
+    cout << printed << flush;
+    return 0;
+}

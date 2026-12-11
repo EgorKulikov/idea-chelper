@@ -151,7 +151,7 @@ test('Rust: the manifest of a package becomes one of a workspace, and tasks are 
         env: { RUST_BACKTRACE: '1' }, stdio: [path.join(root, 'tasks', 'a_sum', 'tests', '1.in'), null, null],
     });
     // a part is a program of the crate, named after the task; no other task gets such a name
-    assert.deepEqual(tasks.parts(workspace), ['brute', 'checker', 'extra_tests', 'interactor', 'stress']);
+    assert.deepEqual(tasks.parts(workspace), ['brute', 'checker', 'extra_tests', 'interactor', 'run_twice', 'stress']);
     const stress = path.join(workspace.taskDirectory('a_sum'), 'src', 'bin', 'a_sum_stress.rs');
     assert.equal(tasks.partFile(workspace, 'a_sum', 'stress'), stress);
     assert.equal(tasks.createPart(workspace, 'a_sum', 'stress'), stress);
@@ -226,6 +226,8 @@ test('Rust: a project whose tester is a library keeps its ways', () => {
         cargo: { args: ['build', '--package', 'a_sum', '--bin', 'a_sum'], filter: { name: 'a_sum', kind: 'bin' } },
         env: { RUST_BACKTRACE: '1', CHELPER_TESTS: '1' },
     });
+    // a tester that is a library of the tasks takes no program of the setters
+    assert.deepEqual(tasks.interactions(workspace), ['NONE', 'CONSOLE', 'CUSTOM', 'RUN_TWICE']);
     // a part is a module of the crate, and a task may be named as one
     assert.equal(tasks.createPart(workspace, 'a_sum', 'stress'), path.join(workspace.taskDirectory('a_sum'), 'src', 'stress.rs'));
     assert.equal(tasks.create(workspace, { ...TASK, name: 'A Sum Stress', url: '' }).task, 'a_sum_stress');
@@ -269,7 +271,7 @@ test('C++: a task, its names, its commands, archive and restore', () => {
         ['cmake', '-DTASK=a_sum', '-DACTION=submission', '-DCONFIG=Debug', '-DCONFIGURE=-G Ninja', '-P', 'tools/chelper.cmake']);
     workspace.settings.arguments = '';
     assert.deepEqual(testsCommand(workspace), ['cmake', '-DACTION=tests', '-DCONFIG=Release', '-P', 'tools/chelper.cmake']);
-    assert.deepEqual(tasks.parts(workspace), ['brute', 'checker', 'extra_tests', 'interactor', 'stress']);
+    assert.deepEqual(tasks.parts(workspace), ['brute', 'checker', 'extra_tests', 'interactor', 'run_twice', 'stress']);
     const stress = tasks.createPart(workspace, 'a_sum', 'stress');
     assert.ok(fs.readFileSync(stress, 'utf8').startsWith('// The stress set of a_sum: prints a test.'));
     assert.ok(tasks.isUntouched(workspace, 'a_sum', 'stress'));
@@ -431,4 +433,93 @@ test('Python: a task is run for real, by the command the extension starts', { sk
     assert.notEqual(failed.status, 0);
     const failure = failed.stdout.split('\n').map(parseMessage).find(message => message?.kind === 'testFailed')!;
     assert.deepEqual([failure.attributes.type, failure.attributes.expected, failure.attributes.actual], ['comparisonFailure', '3\n2\n', '3\n1\n']);
+});
+
+test('how a task is interacted with: the choice, and what the tool makes of it', () => {
+    const workspace = project('python');
+    const root = workspace.root;
+    const all = tasks.INTERACTIONS.map(known => known.id);
+    assert.deepEqual(all, ['NONE', 'CONSOLE', 'EXTERNAL', 'CUSTOM', 'RUN_TWICE']);
+    assert.deepEqual(tasks.interactions(workspace), all);
+    assert.deepEqual(tasks.interactions(project('cpp')), all);
+    assert.deepEqual(tasks.interactions(project('rust')), all);
+    // the interactors are a choice, not among the parts to add
+    assert.deepEqual(tasks.partsToAdd(workspace), ['brute', 'checker', 'extra_tests', 'stress']);
+    const json = () => fs.readFileSync(path.join(root, 'tasks', 'a_sum', 'task.json'), 'utf8');
+    const part = (name: string) => path.join(root, 'tasks', 'a_sum', name + '.py');
+
+    // New Task says "run twice": the task comes with the part that runs it twice
+    const source = { ...TASK, testType: 'single', tests: [{ input: 'first\n5\n', output: '11\n' }], interaction: 'RUN_TWICE' };
+    const created = tasks.create(workspace, source);
+    assert.equal(created.task, 'a_sum');
+    assert.ok(fs.statSync(part('run_twice')).isFile());
+    assert.ok(tasks.isUntouched(workspace, 'a_sum', 'run_twice'));
+    assert.deepEqual(tasks.interaction(workspace, 'a_sum'), { interaction: 'RUN_TWICE', externalInteractor: '' });
+    assert.ok(json().includes('"interactive": false') && !json().includes('interaction') && !json().includes('externalInteractor'), json());
+    // a task that is there already is left as it is
+    assert.ok(tasks.create(workspace, { ...source, interaction: 'CUSTOM' }).existed);
+    assert.ok(!fs.existsSync(part('interactor')));
+
+    if (available('python3')) {
+        // the first run doubles what it reads, the second adds one to what the first printed
+        const file = workspace.mainFile('a_sum');
+        const main = fs.readFileSync(file, 'utf8');
+        const solved = main.replace('def solve():\n    \n', 'def solve():\n    mode = input()\n    n = int(input())\n' +
+            '    print(n * 2 if mode == "first" else n + 1)\n');
+        assert.notEqual(solved, main);
+        fs.writeFileSync(file, solved);
+        const command = runCommand(workspace, 'a_sum', tasks.load(workspace, 'a_sum'));
+        const ran = cp.spawnSync(command[0], command.slice(1),
+            { cwd: root, env: { ...process.env, ...testerEnvironment(workspace, 'a_sum', {}) }, encoding: 'utf8' });
+        assert.equal(ran.status, 0, ran.stdout + ran.stderr);
+        assert.ok(ran.stdout.includes('--- run 2 ---'), ran.stdout);
+        const kinds = ran.stdout.split('\n').map(parseMessage).filter(message => message !== null).map(message => message!.kind);
+        assert.deepEqual(kinds, ['testSuiteStarted', 'testStarted', 'testFinished', 'testSuiteFinished']);
+        assert.equal(fs.readFileSync(path.join(root, 'tasks', 'a_sum', 'tests', '1.out'), 'utf8').replace(/\r/g, ''), '11\n');
+    }
+
+    // a program of the setters instead: its command is in the description, and the part, not written yet, goes
+    assert.deepEqual(tasks.setInteraction(workspace, 'a_sum', 'EXTERNAL', ' python3 judge.py {input} '), []);
+    assert.ok(!fs.existsSync(part('run_twice')));
+    assert.deepEqual(tasks.interaction(workspace, 'a_sum'), { interaction: 'EXTERNAL', externalInteractor: 'python3 judge.py {input}' });
+    assert.ok(json().includes('"externalInteractor": "python3 judge.py {input}"') && json().includes('"interactive": true'), json());
+
+    // an interactor of one's own, written: choosing another way leaves it, and says so
+    assert.deepEqual(tasks.setInteraction(workspace, 'a_sum', 'CUSTOM', ''), []);
+    assert.ok(!json().includes('externalInteractor'), json());
+    fs.appendFileSync(part('interactor'), '# mine\n');
+    assert.equal(tasks.interaction(workspace, 'a_sum').interaction, 'CUSTOM');
+    const problems = tasks.setInteraction(workspace, 'a_sum', 'NONE', '');
+    assert.equal(problems.length, 1);
+    assert.ok(problems[0].startsWith('interactor.py of a_sum was written and is still there'), problems[0]);
+    assert.ok(fs.statSync(part('interactor')).isFile());
+    assert.ok(json().includes('"interactive": false'), json());
+
+    // a "run twice" task is as interactive as it was; with neither part it is what its description says
+    fs.rmSync(part('interactor'));
+    assert.equal(tasks.interaction(workspace, 'a_sum').interaction, 'NONE');
+    assert.deepEqual(tasks.setInteraction(workspace, 'a_sum', 'CONSOLE', ''), []);
+    assert.equal(tasks.interaction(workspace, 'a_sum').interaction, 'CONSOLE');
+    assert.deepEqual(tasks.setInteraction(workspace, 'a_sum', 'RUN_TWICE', ''), []);
+    assert.ok(json().includes('"interactive": true') && fs.existsSync(part('run_twice')), json());
+    assert.equal(tasks.interaction(workspace, 'a_sum').interaction, 'RUN_TWICE');
+    // a template that is gone is a thing that could not be done
+    fs.rmSync(path.join(root, 'templates', 'parts', 'interactor.py'));
+    assert.deepEqual(tasks.interactions(workspace), ['NONE', 'CONSOLE', 'EXTERNAL', 'RUN_TWICE']);
+    assert.deepEqual(tasks.partsToAdd(workspace), ['brute', 'checker', 'extra_tests', 'stress']);
+    assert.match(tasks.setInteraction(workspace, 'a_sum', 'CUSTOM', '')[0], /^Could not create interactor\.py: templates\/parts\/interactor\.py not found/);
+    // a description that cannot be read is not written over
+    fs.writeFileSync(path.join(root, 'tasks', 'a_sum', 'task.json'), '{ broken');
+    assert.throws(() => tasks.setInteraction(workspace, 'a_sum', 'NONE', ''), /task\.json of a_sum cannot be read/);
+    assert.equal(json(), '{ broken');
+
+    // what the browser sends does not say what is run with the task
+    assert.deepEqual(tasks.fromOutside({ name: 'X', interaction: 'EXTERNAL', externalInteractor: 'rm -rf .' }), { name: 'X' });
+    // and a part of a Rust task is a program of its crate
+    const rust = project('rust');
+    const made = tasks.create(rust, { ...TASK, interaction: 'EXTERNAL', externalInteractor: 'judge {input}' }).task;
+    assert.deepEqual(tasks.interaction(rust, made), { interaction: 'EXTERNAL', externalInteractor: 'judge {input}' });
+    assert.deepEqual(tasks.setInteraction(rust, made, 'RUN_TWICE', ''), []);
+    assert.ok(fs.existsSync(path.join(rust.taskDirectory(made), 'src', 'bin', 'a_sum_run_twice.rs')));
+    assert.equal(tasks.interaction(rust, made).interaction, 'RUN_TWICE');
 });

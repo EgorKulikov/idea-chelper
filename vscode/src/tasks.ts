@@ -223,7 +223,7 @@ function writeLines(file: string, content: string[]): void {
 function isTakenTarget(name: string): boolean {
     return ['all', 'clean', 'help', 'install', 'test', 'package', 'tasks', 'chelper_tester', 'chelper_inliner',
         'chelper_tests'].includes(name) ||
-        ['_all', '_submission', '_inlined', '_checked', '_checker', '_interactor', '_stress', '_extra_tests', '_brute']
+        ['_all', '_submission', '_inlined', '_checked', '_checker', '_interactor', '_run_twice', '_stress', '_extra_tests', '_brute']
             .some(suffix => name.endsWith(suffix));
 }
 
@@ -245,9 +245,31 @@ function isSameTask(existing: Description, created: Description): boolean {
 
 /**
  * Creates a task from the templates of the project; a Rust one is also added to the members of the cargo
- * workspace. If the task is there already, nothing changes.
+ * workspace. If the task is there already, nothing changes. New Task says how the task is interacted with,
+ * as `interaction` (the name of an [Interaction]) and `externalInteractor` of the description: a part to
+ * make, or the command of a program. What the browser sends is not to say that: see [fromOutside].
  */
 export function create(workspace: Workspace, source: Description): Created {
+    const created = createFiles(workspace, source);
+    const interaction = INTERACTIONS.find(known => known.id === text(source, 'interaction'))?.id;
+    if (!created.existed && interaction !== undefined && interaction !== 'NONE' && interaction !== 'CONSOLE') {
+        setInteraction(workspace, created.task, interaction, text(source, 'externalInteractor'));
+    }
+    return created;
+}
+
+/**
+ * A description that came from outside, without what only New Task may say: the command of an external
+ * interactor is run with the task, and is not for whoever posts to the port to choose.
+ */
+export function fromOutside(source: Description): Description {
+    const result = { ...source };
+    delete result.interaction;
+    delete result.externalInteractor;
+    return result;
+}
+
+function createFiles(workspace: Workspace, source: Description): Created {
     const task = normalize(source);
     const rust = workspace.language.id === 'rust';
     const cpp = workspace.language.id === 'cpp';
@@ -453,6 +475,97 @@ export function isUntouched(workspace: Workspace, task: string, part: string): b
     const template = partTemplate(workspace, task, part);
     const plain = (value: string) => value.replace(/\s+/g, ' ').trim();
     return mine !== null && template !== null && plain(mine) === plain(template);
+}
+
+// ---- the interaction ----
+
+/** How a task is interacted with; see e2e/INTERACTION.md of the repository for what the testers make of it. */
+export type Interaction = 'NONE' | 'CONSOLE' | 'EXTERNAL' | 'CUSTOM' | 'RUN_TWICE';
+
+/**
+ * The interactions there are. A custom interactor and a "run twice" one are parts of the task: the second
+ * is an interactor that comes written, for the usual way of running a solution twice.
+ */
+export const INTERACTIONS: readonly { id: Interaction; title: string; part: string | null }[] = [
+    { id: 'NONE', title: 'None: the task is not interactive', part: null },
+    { id: 'CONSOLE', title: 'Default: you type what the solution reads', part: null },
+    { id: 'EXTERNAL', title: 'External: a program of the problem setters', part: null },
+    { id: 'CUSTOM', title: 'Custom interactor', part: 'interactor' },
+    { id: 'RUN_TWICE', title: 'Run twice', part: 'run_twice' },
+];
+
+/** The interactions a task of the project can have: the ones its tester knows and it has templates for. */
+export function interactions(workspace: Workspace): Interaction[] {
+    const available = parts(workspace);
+    return INTERACTIONS.filter(known => known.id === 'EXTERNAL'
+        // a tester that is a library of the tasks takes no program
+        ? workspace.language.id !== 'rust' || workspace.processTester
+        : known.part === null || available.includes(known.part)).map(known => known.id);
+}
+
+/** The parts Add Part offers: an interactor is chosen as the interaction of the task. */
+export function partsToAdd(workspace: Workspace): string[] {
+    const offered = interactions(workspace);
+    return parts(workspace).filter(part => !INTERACTIONS.some(known => known.part === part && offered.includes(known.id)));
+}
+
+/** How the task is interacted with now, and the command of its external interactor, if it has one. */
+export function interaction(workspace: Workspace, task: string): { interaction: Interaction; externalInteractor: string } {
+    const description = load(workspace, task);
+    const externalInteractor = text(description, 'externalInteractor');
+    const has = (part: string) => isFile(partFile(workspace, task, part));
+    return {
+        interaction: externalInteractor.trim() !== '' ? 'EXTERNAL' : has('run_twice') ? 'RUN_TWICE' : has('interactor') ? 'CUSTOM'
+            : text(description, 'interactive') === 'true' ? 'CONSOLE' : 'NONE',
+        externalInteractor,
+    };
+}
+
+/**
+ * Makes the task one that is interacted with that way: what its description says, and the part it has.
+ * The part of another way goes if it is still what its template gave; one that was written is left, and
+ * said to be. Returns what could not be done.
+ */
+export function setInteraction(workspace: Workspace, task: string, interaction: Interaction, command: string): string[] {
+    const problems: string[] = [];
+    // a description that is there and cannot be read is not written over, as that would lose what is in it
+    const description = load(workspace, task);
+    if (description === null && fs.existsSync(path.join(workspace.taskDirectory(task), 'task.json'))) {
+        throw new Error(`task.json of ${task} cannot be read: it is not valid JSON. Fix or delete it first`);
+    }
+    const changed: Description = description ?? {};
+    if (interaction !== 'RUN_TWICE' || !('interactive' in changed)) {
+        // a "run twice" task is as interactive as it was: its solution reads a test either way
+        changed.interactive = interaction !== 'NONE' && interaction !== 'RUN_TWICE';
+    }
+    if (interaction === 'EXTERNAL') {
+        changed.externalInteractor = command.trim();
+    } else {
+        delete changed.externalInteractor;
+    }
+    save(workspace, task, changed);
+    for (const other of INTERACTIONS) {
+        const part = other.part;
+        if (part === null) {
+            continue;
+        }
+        const file = partFile(workspace, task, part);
+        if (other.id === interaction) {
+            try {
+                createPart(workspace, task, part);
+            } catch (error) {
+                problems.push(`Could not create ${part}${workspace.sourceExtension}: ${(error as Error).message}`);
+            }
+        } else if (isFile(file)) {
+            if (isUntouched(workspace, task, part)) {
+                fs.rmSync(file);
+            } else {
+                problems.push(`${path.relative(workspace.taskDirectory(task), file)} of ${task} was written and is still there: ` +
+                    'delete it for the task not to use it');
+            }
+        }
+    }
+    return problems;
 }
 
 // ---- tests ----

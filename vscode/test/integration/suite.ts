@@ -7,7 +7,8 @@ import * as vscode from 'vscode';
 
 /**
  * The walk of ../../../e2e/scenario.json in the window Visual Studio Code has started with the extension
- * on an empty folder, for the language run.ts names, and after it a debugging session on the task. The
+ * on an empty folder, for the language run.ts names, and after it a debugging session on the task and,
+ * for Python, a task that is run twice. The
  * extension is driven by its commands and by what the browser would send; what each step came to is
  * written to the file run.ts reads.
  */
@@ -392,6 +393,42 @@ export async function run(): Promise<void> {
             debugged.dispose();
         }
     });
+
+    if (id === 'python') {
+        await step('run twice', async () => {
+            // a task of its own, from the browser as the first one: the test is what the statement of
+            // such a task shows, and the answer what the second run is to print
+            const name = 'twice';
+            const directory = path.join(path.dirname(path.dirname(main)), name);
+            const solution = path.join(directory, path.basename(main));
+            assert.equal(await post(port, 'json\n' + JSON.stringify({
+                name: 'Twice', group: scenario.task.group, url: '', interactive: false, timeLimit: 2000, testType: 'single',
+                tests: [{ input: 'first\n5\n', output: '11\n' }], input: { type: 'stdin' }, output: { type: 'stdout' },
+            })), 200);
+            await until('the solution of the new task is open', () => vscode.window.activeTextEditor?.document.uri.fsPath === solution);
+            const part = path.join(directory, 'run_twice.py');
+            assert.ok(!fs.existsSync(part), 'a task has no interactor until it is given one');
+            assert.deepEqual(await execute('chelper.setInteractor', 'RUN_TWICE'), [], 'what could not be done');
+            assert.ok(fs.existsSync(part), 'run_twice.py of the task is there');
+            assert.equal(fs.existsSync(path.join(directory, 'interactor.py')), false);
+            // the first run doubles what it reads, the second adds one to what the first printed
+            const document = await vscode.workspace.openTextDocument(vscode.Uri.file(solution));
+            const text = document.getText();
+            const find = text.includes('\r\n') ? 'def solve():\r\n    \r\n' : 'def solve():\n    \n';
+            assert.equal(count(text, find), 1, `the solution has one empty solve():\n${text}`);
+            const change = new vscode.WorkspaceEdit();
+            change.replace(document.uri, new vscode.Range(document.positionAt(text.indexOf(find)), document.positionAt(text.indexOf(find) + find.length)),
+                'def solve():\n    mode = input()\n    n = int(input())\n    print(n * 2 if mode == "first" else n + 1)\n');
+            assert.ok(await vscode.workspace.applyEdit(change), 'the edit is made');
+            await vscode.window.showTextDocument(document);
+            assert.equal(await execute('chelper.run'), true, 'the test passes');
+            assert.deepEqual(api.failedTests(), []);
+            assert.equal(read(path.join(directory, 'tests', '1.out')), '11\n', 'what is left is what the second run printed');
+            // and back: the part was not written, so it goes
+            assert.deepEqual(await execute('chelper.setInteractor', 'NONE', undefined, name), []);
+            assert.ok(!fs.existsSync(part), 'run_twice.py is gone');
+        });
+    }
 
     const failed = steps.filter(result => result.status === 'failed');
     if (failed.length > 0) {

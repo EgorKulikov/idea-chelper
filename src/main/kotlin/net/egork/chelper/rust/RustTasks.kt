@@ -199,8 +199,20 @@ object RustTasks {
      * If the task is there already, nothing changes.
      */
     @Throws(IOException::class)
-    fun create(workspace: RustWorkspace, source: JsonObject): Created = synchronized(workspace.tasksLock) {
-        createLocked(workspace, source)
+    /**
+     * @param interaction how the task is interacted with, as New Task says it: a part to make, or the command
+     * of a program. It is no part of the description: a description comes from the browser too, and what a
+     * page sends must not become a command that is run.
+     */
+    fun create(workspace: RustWorkspace, source: JsonObject, interaction: RustTaskSettings.Interaction? = null,
+               command: String = ""): Created = synchronized(workspace.tasksLock) {
+        val created = createLocked(workspace, source)
+        if (!created.existed && interaction != null && interaction != RustTaskSettings.Interaction.NONE &&
+            interaction != RustTaskSettings.Interaction.CONSOLE &&
+            (interaction != RustTaskSettings.Interaction.EXTERNAL || command.isNotBlank())) {
+            RustTaskSettings.setInteraction(workspace, created.task, interaction, command)
+        }
+        created
     }
 
     private fun createLocked(workspace: RustWorkspace, source: JsonObject): Created {
@@ -346,7 +358,7 @@ object RustTasks {
     private fun isTakenTarget(name: String): Boolean =
         name in setOf("all", "clean", "help", "install", "test", "package", "tasks", "chelper_tester", "chelper_inliner",
             "chelper_tests") ||
-            listOf("_all", "_submission", "_inlined", "_checked", "_checker", "_interactor", "_stress", "_extra_tests",
+            listOf("_all", "_submission", "_inlined", "_checked", "_checker", "_interactor", "_run_twice", "_stress", "_extra_tests",
                 "_brute").any { name.endsWith(it) }
 
     private fun isSameTask(existing: JsonObject, created: JsonObject): Boolean {

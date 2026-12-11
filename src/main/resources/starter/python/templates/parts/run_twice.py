@@ -1,0 +1,48 @@
+# The two runs of $TASK: the solution is run twice, and the second run is given what the first one
+# printed. This is an interactor, started as
+#
+#     run_twice.py <the test> <a file it may write to> <the answer of the test>
+#
+# What it prints the solution reads, and what the solution prints it reads. The line "##chelper next"
+# ends the run of the solution and starts the next one: this program is then sent the rest of what
+# the run printed and the line "##chelper end", and what it prints from there on goes to the new run.
+# It accepts by ending with 0; anything else is a wrong answer, and what it said to sys.stderr is
+# the reason. What the last run printed is then checked as the output of the test.
+#
+# As it is, the first run reads "first" and the test, and the second one "second" and what the first
+# run printed. Change it to what the statement says.
+import sys
+
+# whether the test starts with the number of test cases: the second run is then given it too,
+# after "second"
+TEST_CASES = False
+
+
+def main():
+    if len(sys.argv) < 2:
+        sys.exit("usage: run_twice.py <input> [<output> [<answer>]]")
+    with open(sys.argv[1]) as file:
+        test = file.read().splitlines()
+    if test and test[0].strip() == "first":
+        # statements show the test with it
+        test = test[1:]
+    print("first")
+    for line in test:
+        print(line)
+    print("##chelper next", flush=True)
+    printed = []
+    for line in sys.stdin:
+        line = line.rstrip("\r\n")
+        if line == "##chelper end":
+            break
+        printed.append(line)
+    print("second")
+    if TEST_CASES and test:
+        print(test[0])
+    for line in printed:
+        print(line)
+    sys.stdout.flush()
+
+
+if __name__ == "__main__":
+    main()

@@ -26,12 +26,18 @@ runs Python (`pythonCommand`, for instance `pypy3`).
 - **From the browser.** With [Competitive Companion](https://github.com/jmerle/competitive-companion)
   installed, pressing its button on a problem page creates the task, with its samples as tests, and opens
   the solution. The status bar shows whether CHelper is listening; one window at a time can (port 4243).
-- **By hand.** *CHelper: New Task*.
+- **By hand.** *CHelper: New Task*, which asks for the name, how the tests are read and the interactor.
 - A task is `tasks/<task>/` with its solution (`main.cpp`, `main.py`, `src/main.rs`), `task.json` and
   `tests/<name>.in` with `tests/<name>.ans`. *CHelper: Add Test* makes the next test; tests are files and
   can be edited, added and removed as such.
-- *CHelper: Add Part* gives a task a checker, an interactor, a stress set, generated tests or a slow
-  solution to compare with, from the templates of the project.
+- *CHelper: Add Part* gives a task a checker, a stress set, generated tests or a slow solution to compare
+  with, from the templates of the project.
+- *CHelper: Set Interactor* says how a task is interacted with: not at all; by you, typing what the
+  solution reads; by a program of the problem setters, an interactor or a testing tool that starts the
+  solution itself (`{solution}` in its command), kept as `externalInteractor` in `task.json`; by an
+  interactor of your own, made from the template; or by the "run twice" interactor, which runs the
+  solution twice and gives the second run what the first one printed. The interactor of another choice is
+  removed if it was not written yet, and left and named if it was.
 
 ## Running
 

@@ -59,10 +59,11 @@ object RustSupport {
      * Creates the crate, then opens its source and selects its configuration. Works with files: call it
      * off the UI thread.
      */
-    fun createAndOpen(workspace: RustWorkspace, task: JsonObject) {
+    fun createAndOpen(workspace: RustWorkspace, task: JsonObject, interaction: RustTaskSettings.Interaction? = null,
+                      command: String = "") {
         val project = workspace.project
         val created = try {
-            RustTasks.create(workspace, task)
+            RustTasks.create(workspace, task, interaction, command)
         } catch (e: Exception) {
             Messenger.publishMessage("Could not create the task: ${e.message}", NotificationType.ERROR)
             return

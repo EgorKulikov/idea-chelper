@@ -4,7 +4,7 @@
 use crate::interactive::run_interactive;
 use crate::print::{first_lines, ide_message, names_from, say, seconds, trimmed, BLUE, DEF, GREEN, LINE, RED};
 use crate::process::{Process, Stream};
-use crate::task::{read_file, run_classic, Kind, Task, Verdict};
+use crate::task::{read_file, run_classic, Interaction, Kind, Task, Verdict};
 use std::ffi::OsStr;
 use std::path::Path;
 use std::time::Instant;
@@ -33,6 +33,10 @@ impl Request {
 /// What a run of the task is: a stress run if that is asked for, otherwise its tests.
 /// Returns whether everything passed.
 pub fn run_tests(task: &mut Task, request: &Request) -> bool {
+    if task.interactor_unused {
+        let (used, unused) = (task.part_file("run_twice"), task.part_file("interactor"));
+        say(format!("{BLUE}The task has {used}: that is its interactor, and {unused} is not used{DEF}"));
+    }
     if request.stress {
         return run_stress(task);
     }
@@ -42,6 +46,38 @@ pub fn run_tests(task: &mut Task, request: &Request) -> bool {
         passed = run_extra(task) && passed;
     }
     passed
+}
+
+/// Runs the solution on a test, the way the task has it; `shown` is whether what is said on the
+/// way is for you to see. Returns the verdict and what the solution printed, if that is the output
+/// of the test: it is for a classic task and for a run twice one.
+fn run_test(task: &mut Task, input: &Path, answer: &Path, output: &Path, shown: bool) -> (Verdict, Option<String>) {
+    let verdict = match task.interaction {
+        Interaction::Classic => run_classic(task, input, answer, output),
+        _ => {
+            let was_quiet = task.quiet;
+            task.quiet = was_quiet || !shown;
+            if !task.quiet {
+                say(format!("{BLUE}{}{DEF}", match task.interaction {
+                    Interaction::Tool(_) => "Running the testing tool",
+                    _ => "Interacting",
+                }));
+            }
+            let verdict = run_interactive(task, input, answer, output);
+            task.quiet = was_quiet;
+            verdict
+        }
+    };
+    let printed = match task.interaction {
+        Interaction::Classic | Interaction::RunTwice(_) => read_file(output),
+        _ => None,
+    };
+    (verdict, printed)
+}
+
+/// Why the tests a program makes cannot be run, if they cannot: there is nobody to type.
+fn needs_interactor(task: &Task) -> bool {
+    matches!(task.interaction, Interaction::Console)
 }
 
 fn print_test(name: &str, input: Option<String>, answer: Option<&str>) {
@@ -100,7 +136,7 @@ fn report(name: &str, verdict: &Verdict, expected: Option<&str>, printed: Option
 }
 
 /// The stored tests of the task. Returns whether all of them passed.
-fn run_stored(task: &Task, request: &Request) -> bool {
+fn run_stored(task: &mut Task, request: &Request) -> bool {
     let set = "Sample tests";
     say(format!("{LINE}\n{BLUE}Test set: {set}{DEF}"));
     ide_message("testSuiteStarted", &[("name", set)]);
@@ -124,15 +160,7 @@ fn run_stored(task: &Task, request: &Request) -> bool {
             ide_message("testStarted", &[("name", &ide_name)]);
         }
         print_test(&test, read_file(&input), expected.as_deref());
-        let mut printed = None;
-        let verdict = if task.interactive {
-            say(format!("{BLUE}Interacting{DEF}"));
-            run_interactive(task, &input, &answer)
-        } else {
-            let verdict = run_classic(task, &input, &answer, &output);
-            printed = read_file(&output);
-            verdict
-        };
+        let (verdict, printed) = run_test(task, &input, &answer, &output, true);
         print_verdict(task, &verdict, printed.as_deref());
         max_time = max_time.max(verdict.milliseconds);
         failed += usize::from(!verdict.passed());
@@ -167,7 +195,7 @@ fn run_stress(task: &mut Task) -> bool {
     let Some(stress) = task.stress.clone() else {
         return fail(format!("The task has no {}, the program that prints a test", task.part_file("stress")));
     };
-    if task.interactive && task.interactor.is_none() {
+    if needs_interactor(task) {
         return fail("An interactive task needs an interactor to be stress tested".to_string());
     }
     let input = task.scratch.join("stress.in");
@@ -188,11 +216,7 @@ fn run_stress(task: &mut Task) -> bool {
                 return fail(format!("{} failed on test {number}: {problem}", task.part_file("brute")));
             }
         }
-        let verdict = if task.interactive {
-            run_interactive(task, &input, &answer)
-        } else {
-            run_classic(task, &input, &answer, &output)
-        };
+        let (verdict, printed) = run_test(task, &input, &answer, &output, false);
         if !verdict.passed() {
             // kept as a test of the task: _1, _2, ...
             let taken = task.test_names();
@@ -203,7 +227,6 @@ fn run_stress(task: &mut Task) -> bool {
             if answer.exists() {
                 let _ = std::fs::copy(&answer, task.answer_file(&kept));
             }
-            let printed = if task.interactive { None } else { read_file(&output) };
             print_test(&number.to_string(), read_file(&input), read_file(&answer).as_deref());
             print_verdict(task, &verdict, printed.as_deref());
             return fail(format!("Generated test {number} failed and is now test {kept}: {verdict}"));
@@ -233,7 +256,7 @@ fn run_extra(task: &mut Task) -> bool {
     let Some(extra_tests) = task.extra_tests.clone() else {
         return broken(format!("The task has no {}", task.part_file("extra_tests")));
     };
-    if task.interactive && task.interactor.is_none() {
+    if needs_interactor(task) {
         return broken("An interactive task needs an interactor for its generated tests".to_string());
     }
     let input = task.scratch.join("extra.in");
@@ -268,19 +291,11 @@ fn run_extra(task: &mut Task) -> bool {
         ide_message("testStarted", &[("name", &ide_name)]);
         let expected = read_file(&answer);
         print_test(&format!("extra {number}"), read_file(&input), expected.as_deref());
-        let mut printed = None;
-        let verdict = if !problem.is_empty() {
-            Verdict::new(Kind::RuntimeError, problem)
-        } else if task.interactive {
-            // what a generated test says on the way is not shown: there may be a lot of it
-            let was_quiet = std::mem::replace(&mut task.quiet, true);
-            let verdict = run_interactive(task, &input, &answer);
-            task.quiet = was_quiet;
-            verdict
+        let (verdict, printed) = if !problem.is_empty() {
+            (Verdict::new(Kind::RuntimeError, problem), None)
         } else {
-            let verdict = run_classic(task, &input, &answer, &output);
-            printed = read_file(&output);
-            verdict
+            // what a generated test says on the way is not shown: there may be a lot of it
+            run_test(task, &input, &answer, &output, false)
         };
         print_verdict(task, &verdict, printed.as_deref());
         max_time = max_time.max(verdict.milliseconds);

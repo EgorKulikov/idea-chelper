@@ -7,22 +7,53 @@
 //
 // "run" builds the package of the task, <tasks directory>/<task>, and tests it. The programs of a
 // task are <task> itself, the solution (src/main.rs), and its optional parts, each a file of
-// src/bin: <task>_checker.rs, <task>_interactor.rs, <task>_stress.rs (prints a test to look for a
-// failing one), <task>_extra_tests.rs (prints tests that are run every time) and <task>_brute.rs
-// (a slow solution that is right). The tests are tests/<name>.in with the answer in
-// tests/<name>.ans if it is known; what the solution printed is left in tests/<name>.out. The time
-// limit and whether the task is interactive is what its task.json says.
+// src/bin: <task>_checker.rs, <task>_interactor.rs, <task>_run_twice.rs (an interactor of a task
+// whose solution is run twice), <task>_stress.rs (prints a test to look for a failing one),
+// <task>_extra_tests.rs (prints tests that are run every time) and <task>_brute.rs (a slow
+// solution that is right). The tests are tests/<name>.in with the answer in tests/<name>.ans if it
+// is known; what the solution printed is left in tests/<name>.out. The time limit, whether the
+// task is interactive and the program of the problem setters it is tested with, if there is one,
+// is what its task.json says.
 //
 // How the parts are started:
 //     <task>_checker <the test> <what the solution printed> <the answer>
 //                                    accepts by ending with 0; what it printed is the reason
 //     <task>_interactor <the test> <a file it may write to> <the answer>
 //                                    its input is what the solution prints and the other way
-//                                    round; accepts by ending with 0
+//                                    round; accepts by ending with 0, and what it said on its
+//                                    error stream is the reason if it does not
+//     <task>_run_twice               the same
 //     <task>_stress <number>         prints the test of that number: 1, 2, 3, ...
 //     <task>_extra_tests [<number>]  prints how many tests it has, or the test of that number
 //     <task>_brute                   reads a test, prints its answer
-// An interactive task with no interactor talks to you: what you type is what the solution reads.
+//
+// How the solution is given a test, the first of these that applies:
+//  1. "externalInteractor" of task.json is a command: a program of the problem setters, started in
+//     the directory of the task. The command is split the way a shell splits it; {input}, {output}
+//     and {answer} in it are the test, a file that may be written to and the answer of the test.
+//     With {solution} in it, which is replaced by the program of the solution, it is a testing
+//     tool that starts the solution itself: the test is its input, what it prints is shown, it
+//     accepts by ending with 0 and the end of what it printed is the reason if it does not. It may
+//     run for ten times the time limit and ten seconds more; nothing is left in tests/<name>.out.
+//     Without {solution} it is used in the place of the interactor part, and is given the three
+//     files at the end of its command if the command names none of them.
+//  2. The part run_twice: an interactor. When it accepts, what the last run of the solution
+//     printed is the output of the test: checked by the checker or against the answer, and left
+//     in tests/<name>.out. The part interactor is not used then.
+//  3. The part interactor: its verdict is the verdict.
+//  4. "interactive" of task.json: the solution talks to you, what you type is what it reads.
+//  5. Otherwise the test is its input, and what it prints is checked.
+//
+// An interactor, a part or a program of the problem setters, can have the solution ended and
+// started anew, the tester being between the two. It prints the line "##chelper next"; the tester
+// ends the input of the solution, waits for it to end, sends the interactor the rest of what
+// that run printed and then the line "##chelper end", and starts the solution again: what the
+// interactor prints from then on the new run reads. Neither line is seen by the solution; the
+// dialogue shows "--- run 2 ---" there. The time limit is for every run by itself, a run that
+// fails is named in the verdict ("run 2"), and the time of the test is the sum of the runs. When
+// the interactor ends, the solution is given the end of its input. The other way round it takes a
+// while: the input of the interactor stays open for the time limit after the solution ended, as
+// the interactor may yet ask for the next run.
 //
 // "tests" runs the tasks that are kept as tests of the library. Such a task is a directory of the
 // tests directory with its task.json and tests/, and its programs are examples of the crate the

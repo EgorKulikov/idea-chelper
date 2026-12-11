@@ -61,7 +61,7 @@ class CppTaskTest : JavaCodeInsightFixtureTestCase() {
             "templates/main.cpp", "templates/snippets.cpp", "library/README.md", ".gitignore")) {
             assertTrue(file, File(root, file).isFile)
         }
-        assertEquals(listOf("brute", "checker", "extra_tests", "interactor", "stress"), RustTaskSettings.parts(workspace))
+        assertEquals(listOf("brute", "checker", "extra_tests", "interactor", "run_twice", "stress"), RustTaskSettings.parts(workspace))
         assertFalse(RustTasks.canArchiveWithTests(workspace))
 
         // a task: a directory with a plain main.cpp, and nothing to add to the project

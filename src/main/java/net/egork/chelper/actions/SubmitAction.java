@@ -88,11 +88,20 @@ public class SubmitAction extends CHelperAction {
             return;
         }
         String language = "kt".equals(source.getExtension()) ? data.kotlinSubmitLanguage : data.javaSubmitLanguage;
-        GeneralCommandLine commandLine = new GeneralCommandLine(data.submitterCommand, task.url, language,
-                VfsUtilCore.virtualToIoFile(source).getPath())
-                .withWorkDirectory(project.getBasePath())
-                .withCharset(StandardCharsets.UTF_8)
-                .withEnvironment("SUBMITTER_EVENTS", "ask");
+        GeneralCommandLine commandLine = submitterCommandLine(project.getBasePath(), data.submitterCommand, task.url,
+                language, VfsUtilCore.virtualToIoFile(source).getPath());
         Submissions.Companion.of(project).submit(task.name, task.url, commandLine);
+    }
+
+    /**
+     * How the submitter is run for a submission: {@code <submitter> <address of the problem> <language> <file>}
+     * in the directory of the project, told that what it has to ask it can ask the IDE.
+     */
+    public static GeneralCommandLine submitterCommandLine(String directory, String submitter, String url, String language,
+                                                          String file) {
+        return new GeneralCommandLine(submitter, url, language, file)
+                .withWorkDirectory(directory)
+                .withCharset(StandardCharsets.UTF_8)
+                .withEnvironment(Submissions.EVENTS_VARIABLE, Submissions.EVENTS);
     }
 }

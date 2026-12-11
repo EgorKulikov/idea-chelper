@@ -194,37 +194,213 @@ class SubmissionsTest : BasePlatformTestCase() {
         assertFalse(waiting.waitsForPaste)
     }
 
+    private val ask = "##submitter {\"event\":\"ask\",\"kind\":\"text\",\"text\":\"Login\"}\n"
+
+    /** The wait for a paste is given up in one step, and only if the tool has not asked in the meantime. */
+    fun testGivingUpOnAToolThatWaitsForAPaste() {
+        // one that asked before the time was up is not given up, and its question stands
+        val asking = SubmitterOutput()
+        asking.standardOutput("Paste the JSON cookies array:\n")
+        assertTrue(asking.waitsForPaste)
+        asking.standardError(ask)
+        assertFalse(asking.giveUpWaitingForPaste())
+        assertEquals(Outcome.PENDING, asking.outcome)
+        assertEquals("Waiting for your answer", asking.status)
+        assertTrue(asking.hasQuestion())
+        // one that just waits is: it has failed, and what it asks from then on is asked of nobody
+        val old = SubmitterOutput()
+        old.standardOutput("Paste the JSON cookies array:\n")
+        assertTrue(old.giveUpWaitingForPaste())
+        assertEquals(Outcome.FAILED, old.outcome)
+        assertEquals(SubmitterOutput.NOT_LOGGED_IN, old.status)
+        assertTrue(old.isOver)
+        old.standardError(ask)
+        assertFalse("a question after it was given up", old.hasQuestion())
+        assertEquals(SubmitterOutput.NOT_LOGGED_IN, old.status)
+        assertFalse("given up once", old.giveUpWaitingForPaste())
+        // one that never waited is left alone
+        assertFalse(SubmitterOutput().giveUpWaitingForPaste())
+    }
+
+    /** A question of a tool that is gone is not asked. */
+    fun testQuestionsEndWithTheSubmitter() {
+        val exited = SubmitterOutput()
+        exited.standardError(ask)
+        assertTrue(exited.hasQuestion())
+        exited.finished(1)
+        assertFalse(exited.hasQuestion())
+        assertNull(exited.takeQuestion())
+        assertTrue(exited.isOver)
+        exited.standardError(ask)
+        assertFalse(exited.hasQuestion())
+
+        // also when it had its verdict already, and when it was stopped
+        val judged = SubmitterOutput()
+        judged.standardError("##submitter {\"event\":\"verdict\",\"outcome\":\"accepted\",\"text\":\"Accepted\"}\n" + ask)
+        assertTrue(judged.hasQuestion())
+        judged.finished(0)
+        assertFalse(judged.hasQuestion())
+        assertEquals(Outcome.ACCEPTED, judged.outcome)
+        val stopped = SubmitterOutput()
+        stopped.standardError(ask)
+        stopped.failed("stopped")
+        assertFalse(stopped.hasQuestion())
+        assertEquals("stopped", stopped.status)
+
+        // the answer to one question does not make the next one answered
+        val twice = SubmitterOutput()
+        twice.standardError(ask)
+        assertNotNull(twice.takeQuestion())
+        twice.standardError(ask)
+        twice.answered()
+        assertEquals("Waiting for your answer", twice.status)
+        assertNotNull(twice.takeQuestion())
+        twice.answered()
+        assertEquals("Submitting", twice.status)
+    }
+
+    /** How the plugin runs the submitter: what it is given, where, and that it may ask the IDE. */
+    fun testHowTheSubmitterIsRun() {
+        val url = "https://codeforces.com/contest/1/problem/A"
+        // a Java or Kotlin project
+        val directory = com.intellij.openapi.util.io.FileUtil.createTempDirectory("chelper-submit", null)
+        try {
+            val file = File(directory, "output/Main.kt").path
+            val jvm = net.egork.chelper.actions.SubmitAction.submitterCommandLine(directory.path, "my-submitter", url, "kotlin", file)
+            assertEquals("my-submitter", jvm.exePath)
+            assertEquals(listOf(url, "kotlin", file), jvm.parametersList.list)
+            assertEquals(directory, jvm.workDirectory)
+            assertEquals(mapOf("SUBMITTER_EVENTS" to "ask"), jvm.environment)
+            assertEquals(Charsets.UTF_8, jvm.charset)
+        } finally {
+            directory.deleteRecursively()
+        }
+
+        // a Rust, C++ or Python one
+        val root = File(project.basePath!!)
+        val holder = project.getService(net.egork.chelper.rust.RustWorkspace.Holder::class.java)
+        try {
+            File(root, "tools").mkdirs()
+            File(root, "tools/chelper.py").writeText("")
+            File(root, "chelper.properties").writeText("language=python\nsubmitterCommand=my-submitter\npythonSubmitLanguage=python3\n")
+            holder.forget()
+            val workspace = net.egork.chelper.rust.RustWorkspace.of(project)!!
+            val line = net.egork.chelper.rust.RustActions.submitterCommandLine(workspace, url, "build/chelper/1/main.py")
+            assertEquals("my-submitter", line.exePath)
+            assertEquals(listOf(url, "python3", "build/chelper/1/main.py"), line.parametersList.list)
+            assertEquals(root.canonicalFile, line.workDirectory.canonicalFile)
+            assertEquals(mapOf("SUBMITTER_EVENTS" to "ask"), line.environment)
+            assertEquals(Charsets.UTF_8, line.charset)
+        } finally {
+            File(root, "tools").deleteRecursively()
+            File(root, "chelper.properties").delete()
+            holder.forget()
+        }
+    }
+
+    /**
+     * A stand-in for the submitter, for sh: it asks only if it was told that it may, the way the real one
+     * is told, and takes for an answer only the line an answer is, which it checks to the letter. Its
+     * first argument, the address of the problem, says what it plays.
+     */
+    private val standIn = """
+        fail() { echo "@1" >&2; exit 1; }
+        case ",@SUBMITTER_EVENTS," in *,ask,*) ;; *) fail "it may not ask: SUBMITTER_EVENTS is @{SUBMITTER_EVENTS:-not set}" ;; esac
+        ask() { echo "##submitter @1" >&2; IFS= read -r answer || fail "no answer came"; }
+        case "@1" in
+        */login)
+            ask '{"event":"ask","kind":"text","text":"Login","site":"toph","detail":"Log in at example.com"}'
+            [ "@answer" = '"egor"' ] || fail "the login came as @answer"
+            ask '{"event":"ask","kind":"secret","text":"Password"}'
+            [ "@answer" = '"pass \"word\""' ] || fail "the secret did not come as a JSON string"
+            ask '{"event":"ask","kind":"choice","text":"How","options":["Log in","Anonymously"]}'
+            [ "@answer" = 1 ] || fail "the choice came as @answer"
+            ask '{"event":"ask","kind":"paste","text":"Paste the JSON cookies array"}'
+            [ "@answer" = '[{"name":"a","value":"b"}]' ] || fail "the cookies came as @answer"
+            echo '##submitter {"event":"verdict","outcome":"accepted","text":"all four as they are to be"}' >&2 ;;
+        */cancel)
+            ask '{"event":"ask","kind":"text","text":"Login"}'
+            [ "@answer" = null ] || fail "no answer came as @answer"
+            echo '##submitter {"event":"error","reason":"no_answer","text":"No answer was given"}' >&2
+            exit 1 ;;
+        */cookies)
+            echo 'Paste the JSON cookies array:'
+            sleep 1
+            ask '{"event":"ask","kind":"paste","text":"Paste the JSON cookies array"}'
+            [ "@answer" = '[]' ] || fail "the cookies came as @answer"
+            echo '##submitter {"event":"verdict","outcome":"accepted","text":"asked and answered"}' >&2 ;;
+        *) fail "what is @1" ;;
+        esac
+    """.trimIndent().replace('@', '$') + "\n"
+
+    private val test: String get() = "${javaClass.simpleName}.$name"
+
     fun testAnsweringTheSubmitter() {
-        if (!File("/bin/sh").exists()) {
+        if (missing(test, Tools.noShell())) {
             return
         }
         val submissions = Submissions(project)
         submissions.sound = false
+        val directory = com.intellij.openapi.util.io.FileUtil.createTempDirectory("chelper-submitter", null)
         try {
+            val script = File(directory, "submitter.sh")
+            script.writeText(standIn)
+            // The stand-in run the way the plugin runs the submitter: with what the plugin passes, where it
+            // runs it and in the environment it gives it. Being a script, it is run by the shell.
+            fun run(task: String, play: String) {
+                val line = net.egork.chelper.actions.SubmitAction.submitterCommandLine(directory.path, "sh",
+                    "https://example.com/$play", "kotlin", File(directory, "Main.kt").path)
+                line.parametersList.addAt(0, script.path)
+                submissions.submit(task, "https://example.com/$play", line)
+            }
             val asked = ArrayList<String>()
             submissions.answerer = { _, task, question ->
                 asked.add("$task/${question.kind}/${question.text}/${question.detail}/${question.site}")
-                if (question.kind == "secret") "pass word" else "egor"
+                when (question.kind) {
+                    "secret" -> "pass \"word\""
+                    "choice" -> question.options.indexOf("Anonymously").toString()
+                    "paste" -> "[\n  {\"name\": \"a\",\n   \"value\": \"b\"}\n]\n"
+                    else -> "egor"
+                }
             }
-            // asks twice, as a login does, and says what it was told: each answer a line of JSON
-            val script = "echo '##submitter {\"event\":\"ask\",\"kind\":\"text\",\"text\":\"Login\",\"site\":\"toph\",\"detail\":\"Log in at example.com\"}' >&2; read login; " +
-                "echo '##submitter {\"event\":\"ask\",\"kind\":\"secret\",\"text\":\"Password\"}' >&2; read password; " +
-                "printf '##submitter {\"event\":\"verdict\",\"outcome\":\"accepted\",\"text\":\"%s and %s\"}\\n' \"\$(echo \$login | tr -d '\\042')\" \"\$(echo \$password | tr -d '\\042')\" >&2"
-            submissions.submit("A. Asked", "", GeneralCommandLine("sh", "-c", script))
+            // asks all there is to ask, and takes each answer only as the line of JSON it is
+            run("A. Asked", "login")
             until("the verdict comes") { submissions.submissions.single().outcome().isFinal }
-            assertEquals(Outcome.ACCEPTED, submissions.submissions.single().outcome())
-            assertEquals("egor and pass word", submissions.submissions.single().status)
-            assertEquals(listOf("A. Asked/text/Login/Log in at example.com/toph", "A. Asked/secret/Password//"), asked)
-            assertFalse("what was answered is not kept", submissions.submissions.single().log.contains("pass word"))
+            assertEquals(submissions.submissions.single().status, Outcome.ACCEPTED, submissions.submissions.single().outcome())
+            assertEquals("all four as they are to be", submissions.submissions.single().status)
+            assertEquals(listOf("A. Asked/text/Login/Log in at example.com/toph", "A. Asked/secret/Password//",
+                "A. Asked/choice/How//", "A. Asked/paste/Paste the JSON cookies array//"), asked)
+            assertFalse("what was answered is not kept", submissions.submissions.single().log.contains("word"))
 
             // no answer: the tool is told null, and what it says of that is the status
             submissions.answerer = { _, _, _ -> null }
-            submissions.submit("B. Cancelled", "", GeneralCommandLine("sh", "-c",
-                "echo '##submitter {\"event\":\"ask\",\"kind\":\"text\",\"text\":\"Login\"}' >&2; read login; " +
-                    "if [ \"\$login\" = null ]; then echo '##submitter {\"event\":\"error\",\"reason\":\"no_answer\",\"text\":\"No answer was given\"}' >&2; exit 1; fi; echo got"))
+            run("B. Cancelled", "cancel")
             until("it fails") { submissions.submissions.first().outcome().isFinal }
             assertEquals(Outcome.FAILED, submissions.submissions.first().outcome())
             assertEquals("No answer was given", submissions.submissions.first().status)
+
+            // run without what the plugin puts in its environment, it may not ask, and does not
+            asked.clear()
+            submissions.answerer = { _, _, question -> asked.add(question.kind); "egor" }
+            submissions.submit("B. Not told", "", GeneralCommandLine("sh", script.path, "https://example.com/login"))
+            until("it fails") { submissions.submissions.first().outcome().isFinal }
+            assertEquals(Outcome.FAILED, submissions.submissions.first().outcome())
+            assertEquals("it may not ask: SUBMITTER_EVENTS is not set", submissions.submissions.first().status)
+            assertEquals(emptyList<String>(), asked)
+
+            // One that prints what an old one prints and then asks, as a new one does, is not given up:
+            // not when it has asked, and not while the answer is being thought about for longer than an
+            // old one is waited for.
+            submissions.answerer = { _, _, question ->
+                asked.add(question.kind)
+                Thread.sleep(2500)
+                "[]"
+            }
+            run("B. Cookies", "cookies")
+            until("the verdict comes") { submissions.submissions.first().outcome().isFinal }
+            assertEquals("asked and answered", submissions.submissions.first().status)
+            assertEquals(Outcome.ACCEPTED, submissions.submissions.first().outcome())
+            assertEquals(listOf("paste"), asked)
 
             // a submitter that waits for cookies without asking the IDE is not waited for
             submissions.submit("C. Old", "", GeneralCommandLine("sh", "-c", "echo 'Paste the JSON cookies array:'; read cookies; echo never"))
@@ -238,6 +414,7 @@ class SubmissionsTest : BasePlatformTestCase() {
                 submissions.submissions.first().status.contains("submitterCommand in chelper.properties"))
         } finally {
             submissions.dispose()
+            directory.deleteRecursively()
         }
         assertTrue(net.egork.chelper.submit.Web.submitterKnows("https://codeforces.com/contest/1/problem/A"))
         assertTrue(net.egork.chelper.submit.Web.submitterKnows("https://contest.yandex.com/contest/1/problems/A"))
@@ -245,7 +422,7 @@ class SubmissionsTest : BasePlatformTestCase() {
     }
 
     fun testSubmittersEndWithTheProject() {
-        if (!File("/bin/sh").exists()) {
+        if (missing(test, Tools.noShell())) {
             return
         }
         // not the project's own instance: that one has to live on for the other tests
@@ -270,7 +447,8 @@ class SubmissionsTest : BasePlatformTestCase() {
         submissions.sound = false
         var notified = 0
         submissions.addListener { notified++ }
-        if (File("/bin/sh").exists()) {
+        val shell = !missing("$test: following a submitter that runs", Tools.noShell())
+        if (shell) {
             val script = "echo Submitting; echo '##submitter {\"event\":\"submitted\",\"url\":\"https://judge/s/5\"}' >&2; " +
                 "echo '##submitter {\"event\":\"verdict\",\"outcome\":\"accepted\",\"text\":\"Accepted\"}' >&2; echo Accepted"
             submissions.submit("A. First", "https://judge/p/A", GeneralCommandLine("sh", "-c", script))
@@ -314,7 +492,7 @@ class SubmissionsTest : BasePlatformTestCase() {
         assertNotSame(submissions.submissions.single(), submissions.state.submissions.single())
         submissions.loadState(copy)
 
-        if (File("/bin/sh").exists()) {
+        if (shell) {
             // stopping a submission takes it away without a verdict; the history has a limit
             submissions.submit("E. Slow", "", GeneralCommandLine("sh", "-c", "sleep 30; echo Accepted"))
             val slow = submissions.submissions[0]

@@ -75,10 +75,30 @@ class TaskListenerTest : BasePlatformTestCase() {
         assertEquals("HTTP/1.1 413 Payload Too Large", raw("POST / HTTP/1.1\r\n${host}Content-Length: 999999999\r\n\r\n{}"))
         assertEquals("HTTP/1.1 400 Bad Request", raw("POST / HTTP/1.1\r\n${host}Content-Length: 50\r\n\r\n{}"))
         assertEquals("HTTP/1.1 400 Bad Request", raw("POST / HTTP/1.1\r\n${host}Content-Length: many\r\n\r\n{}"))
-        // the extension's own origin is fine
-        assertEquals("HTTP/1.1 200 OK", raw("POST / HTTP/1.1\r\n${host}Origin: chrome-extension://abcdef\r\nContent-Length: 2\r\n\r\n{}"))
-        assertEquals("{}", received.poll(10, TimeUnit.SECONDS))
+        // Only the origin of an extension is taken, or none. A page in a sandboxed frame, and one that is
+        // a file or a data: address, sends "null" for its origin: that is a page too.
+        for (origin in listOf("null", "http://localhost:${TaskListener.PORT}", "https://chrome-extension://x.example", "file://",
+            "CHROME-EXTENSION://abcdef", "")) {
+            assertEquals("Origin: $origin", "HTTP/1.1 403 Forbidden",
+                raw("POST / HTTP/1.1\r\n${host}Origin: $origin\r\nContent-Length: 2\r\n\r\n{}"))
+        }
+        // one origin that is fine does not make up for one that is not
+        assertEquals("HTTP/1.1 403 Forbidden", raw("POST / HTTP/1.1\r\n${host}Origin: chrome-extension://abcdef\r\n" +
+            "Origin: null\r\nContent-Length: 2\r\n\r\n{}"))
+        // a task is posted: nothing else is a task
+        for (method in listOf("GET", "PUT", "OPTIONS", "post")) {
+            assertEquals(method, "HTTP/1.1 405 Method Not Allowed", raw("$method / HTTP/1.1\r\n${host}Content-Length: 2\r\n\r\n{}"))
+        }
         assertNull("nothing refused was handed on", received.poll(300, TimeUnit.MILLISECONDS))
+        // the extension's own origin is fine, in every browser it runs in
+        for (origin in listOf("chrome-extension://abcdef", "moz-extension://0a1b-2c3d", "safari-web-extension://ABCD-12")) {
+            assertEquals(origin, "HTTP/1.1 200 OK", raw("POST / HTTP/1.1\r\n${host}Origin: $origin\r\nContent-Length: ${origin.length}\r\n\r\n$origin"))
+            assertEquals(origin, received.poll(10, TimeUnit.SECONDS))
+        }
+        // and so is no origin at all: that is how the extension's request arrives from some browsers, and from a program
+        assertEquals("HTTP/1.1 200 OK", raw("POST / HTTP/1.1\r\n${host}Content-Length: 2\r\n\r\n{}"))
+        assertEquals("{}", received.poll(10, TimeUnit.SECONDS))
+        assertNull("nothing more was handed on", received.poll(300, TimeUnit.MILLISECONDS))
 
         // a second project cannot have the port: its listener stays off, and says so
         val other = TaskListener(project)

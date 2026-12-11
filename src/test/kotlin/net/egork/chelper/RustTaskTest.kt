@@ -158,11 +158,15 @@ class RustTaskTest : JavaCodeInsightFixtureTestCase() {
         System.getProperty("chelper.test.rustOutput")?.let {
             File(root, "algo_lib/tests/b_second.rs").copyTo(File(it, "archived_test.rs"), true)
         }
-        cargoDirectory?.let { target ->
+        // No machine is asked for a workspace of the command line tool: this is said, and never a failure.
+        // What the plugin's own projects archive is compiled in RustStarterTest and ScenarioTest.
+        val target = cargoDirectory
+        if (!missing("${javaClass.simpleName}.$name: compiling the archived test", if (target != null) null else
+                "it takes a real workspace, the chelper.test.rustWorkspace system property, and chelper.test.rustCargo", true)) {
             // the real thing: the test compiles in the workspace it was made for
             val cargo = ProcessBuilder("bash", "-lc", "cargo test -p algo_lib --test b_second --no-run 2>&1")
                 .directory(root).redirectErrorStream(true)
-            cargo.environment()["CARGO_TARGET_DIR"] = target
+            cargo.environment()["CARGO_TARGET_DIR"] = target!!
             val process = cargo.start()
             val output = process.inputStream.bufferedReader().readText()
             assertEquals(output, 0, process.waitFor())
@@ -757,6 +761,107 @@ class RustTaskTest : JavaCodeInsightFixtureTestCase() {
         file.delete()
         RustTaskSettings.setRelease(workspace, "b_second", true)
         assertTrue(RustTaskSettings.isRelease(workspace, "b_second"))
+    }
+
+    /** A task is not archived as a test over a test that is there. */
+    fun testArchiveWithTestsDoesNotWriteOverATest() {
+        val workspace = RustWorkspace.of(project)!!
+        RustTasks.create(workspace, RustTasks.parse(json("B. Second")))
+        val manifest = File(root, "Cargo.toml").readText()
+        for (taken in listOf("algo_lib/tests/b_second.rs", "algo_lib/tests/b_second")) {
+            val there = File(root, taken)
+            if (taken.endsWith(".rs")) {
+                there.parentFile.mkdirs()
+                there.writeText("// mine\n")
+            } else {
+                there.mkdirs()
+            }
+            try {
+                RustTasks.archive(workspace, "b_second", RustTasks.Archive.SOLUTION_AND_TESTS)
+                fail("over $taken")
+            } catch (e: java.io.IOException) {
+                assertEquals("it cannot be archived with tests: there is a test called b_second already. Archive it without them", e.message)
+            }
+            assertTrue(File(root, "tasks/b_second/tests/1.in").isFile)
+            assertEquals(manifest, File(root, "Cargo.toml").readText())
+            assertFalse(File(root, "archive").exists())
+            there.deleteRecursively()
+        }
+        RustTasks.archive(workspace, "b_second", RustTasks.Archive.SOLUTION_AND_TESTS)
+        assertTrue(File(root, "algo_lib/tests/b_second.rs").isFile)
+    }
+
+    /** The file a task reads or writes is a file where the solution runs: a name, and no way to another place. */
+    fun testAFileOfATaskIsJustAName() {
+        for (name in listOf("input.txt", "in put.txt", "ab:c", "std::in", ".hidden", "sum.in.txt")) {
+            assertTrue(name, RustTasks.isBareFileName(name))
+        }
+        for (name in listOf("", " ", ".", "..", "../input.txt", "a/b.txt", "/etc/passwd", "a\\b.txt", "C:input.txt", "c:\\input.txt", "a:b", "a..b")) {
+            assertFalse(name, RustTasks.isBareFileName(name))
+        }
+        val workspace = RustWorkspace.of(project)!!
+        val created = RustTasks.create(workspace, RustTasks.parse("""{"name": "E. Elsewhere", "group": "X - Y", "tests": [],
+            "input": {"type": "file", "fileName": "../../secret.txt"}, "output": {"type": "file", "fileName": "C:\\out.txt"}}"""))
+        val main = File(root, "tasks/${created.task}/src/main.rs").readText()
+        assertFalse(main, main.contains("secret") || main.contains("out.txt") || main.contains("file("))
+        assertTrue(main, main.contains("let input = stdin();") && main.contains("let output = stdout();"))
+        val description = RustTasks.load(workspace, created.task)!!
+        assertEquals("stdin", description.getAsJsonObject("input").get("type").asString)
+        assertTrue(description.getAsJsonObject("input").get("fileName").isJsonNull)
+        assertEquals("stdout", description.getAsJsonObject("output").get("type").asString)
+        // a name is a file still
+        val named = RustTasks.create(workspace, RustTasks.parse("""{"name": "F. Named", "group": "X - Y", "tests": [],
+            "input": {"type": "file", "fileName": "input.txt"}, "output": {"type": "stdout"}}"""))
+        assertEquals("file", RustTasks.load(workspace, named.task)!!.getAsJsonObject("input").get("type").asString)
+        assertTrue(File(root, "tasks/${named.task}/src/main.rs").readText().contains("file(\"input.txt\")"))
+    }
+
+    /** The interactor chosen in the editor of a run configuration is saved with the rest. */
+    fun testInteractorChosenInTheRunConfigurationIsSaved() {
+        val workspace = RustWorkspace.of(project)!!
+        RustTasks.create(workspace, RustTasks.parse(json("B. Second")))
+        val file = File(root, "tasks/b_second/task.json")
+        val settings = RustSupport.configuration(project, "b_second", false)
+        val configuration = settings.configuration as RustTaskConfiguration
+        val editor = configuration.configurationEditor as RustTaskConfiguration.Editor
+        try {
+            editor.component
+            editor.resetFrom(configuration)
+            val form = editor.form!!
+            form.interact(RustTaskSettings.Interaction.CUSTOM)
+            val copy = configuration.clone() as RustTaskConfiguration
+            editor.applyTo(copy)
+            assertNotNull("the choice is a change", copy.edited)
+            fun written(c: RustTaskConfiguration) = org.jdom.Element("configuration").also { c.writeExternal(it) }.getAttributeValue("edited")
+            assertTrue(written(copy), written(copy)!!.contains("CUSTOM"))
+            assertFalse(File(root, "tasks/b_second/src/interactor.rs").exists())
+
+            // a task whose description cannot be read is not saved to, and the edit is not taken for saved
+            val description = file.readText()
+            file.writeText("{ not json")
+            editor.applyTo(configuration)
+            configuration.saveEdited()
+            assertNull(configuration.edited)
+            assertEquals("{ not json", file.readText())
+            assertFalse(File(root, "tasks/b_second/src/interactor.rs").exists())
+            editor.applyTo(copy)
+            assertNotNull("still to be saved", copy.edited)
+
+            file.writeText(description)
+            editor.applyTo(configuration)
+            configuration.saveEdited()
+            val saved = RustTaskSettings.read(workspace, "b_second")
+            assertEquals(RustTaskSettings.Interaction.CUSTOM, saved.interaction)
+            assertTrue(File(root, "tasks/b_second/src/interactor.rs").isFile)
+            assertTrue(file.readText(), file.readText().contains("\"interactive\": true"))
+            assertEquals("the rest is as it was", "B. Second", saved.name)
+            // saved, the editor shows nothing to save
+            editor.applyTo(copy)
+            assertNull(copy.edited)
+        } finally {
+            com.intellij.openapi.util.Disposer.dispose(editor)
+            RustSupport.removeConfigurations(project, "b_second")
+        }
     }
 
     fun testSettingsInTheRunConfigurationAreSavedWhenItIsApplied() {

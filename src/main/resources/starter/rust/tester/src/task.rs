@@ -65,6 +65,9 @@ pub enum Interaction {
     RunTwice(PathBuf),
     /// The part interactor: its verdict is the verdict.
     Interactor(PathBuf),
+    /// `externalInteractor` of task.json that cannot be split into arguments: every test is a
+    /// wrong answer that says this.
+    Broken(String),
     /// `interactive` of task.json and none of the above: you type what the solution reads.
     Console,
     /// The solution reads the test and prints its output.
@@ -128,7 +131,7 @@ impl Task {
         };
         let described = std::fs::read_to_string(directory.join("task.json")).ok().and_then(|text| Json::parse(&text));
         let mut interactive = false;
-        let mut external = Vec::new();
+        let mut external = Ok(Vec::new());
         if let Some(described) = described {
             if let Some(limit) = described.get("timeLimit").and_then(Json::as_number) {
                 task.time_limit = (limit as u64).max(1);
@@ -137,19 +140,22 @@ impl Task {
             external = split_command(described.get("externalInteractor").and_then(Json::as_str).unwrap_or_default());
         }
         let (run_twice, interactor) = (part("run_twice"), part("interactor"));
-        task.interaction = if external.iter().any(|argument| argument.contains(SOLUTION)) {
-            Interaction::Tool(external)
-        } else if !external.is_empty() {
-            Interaction::External(external)
-        } else if let Some(run_twice) = run_twice {
-            task.interactor_unused = interactor.is_some();
-            Interaction::RunTwice(run_twice)
-        } else if let Some(interactor) = interactor {
-            Interaction::Interactor(interactor)
-        } else if interactive {
-            Interaction::Console
-        } else {
-            Interaction::Classic
+        task.interaction = match external {
+            Err(problem) => Interaction::Broken(format!("externalInteractor of task.json is not a command: {problem}")),
+            Ok(external) if external.iter().any(|argument| argument.contains(SOLUTION)) => Interaction::Tool(external),
+            Ok(external) if !external.is_empty() => Interaction::External(external),
+            Ok(_) => {
+                if let Some(run_twice) = run_twice {
+                    task.interactor_unused = interactor.is_some();
+                    Interaction::RunTwice(run_twice)
+                } else if let Some(interactor) = interactor {
+                    Interaction::Interactor(interactor)
+                } else if interactive {
+                    Interaction::Console
+                } else {
+                    Interaction::Classic
+                }
+            }
         };
         let _ = std::fs::create_dir_all(&task.scratch);
         Some(task)
@@ -232,10 +238,13 @@ const SOLUTION: &str = "{solution}";
 /// command of a program of the problem setters.
 const FILES: [&str; 3] = ["{input}", "{output}", "{answer}"];
 
-/// Splits a command line the way a shell does: at spaces, with quotes keeping an argument
-/// together. A backslash makes the quote, backslash or space after it an ordinary character, and
-/// is one itself before anything else, so that the paths of Windows can be written as they are.
-pub fn split_command(line: &str) -> Vec<String> {
+/// Splits a command line the way a POSIX shell does: at the whitespace that is not between
+/// quotes. Between single quotes everything is as it is written; between double quotes a
+/// backslash makes the `"` or `\` after it an ordinary character and is one itself before anything
+/// else; outside quotes it makes the character after it, whatever that is, an ordinary one. On
+/// Windows, where it is a part of every path, a backslash is an ordinary character except before
+/// a `"`. A quote that is not closed is an error.
+pub fn split_command(line: &str) -> Result<Vec<String>, String> {
     let mut arguments = Vec::new();
     let mut argument = String::new();
     // an argument can be empty: ""
@@ -244,35 +253,42 @@ pub fn split_command(line: &str) -> Vec<String> {
     let mut characters = line.chars().peekable();
     while let Some(c) = characters.next() {
         let next = characters.peek().copied();
-        match (quote, c) {
-            (Some('\''), '\'') | (Some('"'), '"') => quote = None,
-            (Some('\''), _) => argument.push(c),
-            (Some(_), '\\') if matches!(next, Some('"' | '\\')) => argument.extend(characters.next()),
-            (Some(_), _) => argument.push(c),
-            (None, '\'' | '"') => {
-                quote = Some(c);
-                begun = true;
-            }
-            (None, '\\') if next.is_some_and(|next| matches!(next, '"' | '\'' | '\\') || next.is_whitespace()) => {
-                argument.extend(characters.next());
-                begun = true;
-            }
-            (None, _) if c.is_whitespace() => {
-                if begun {
-                    arguments.push(std::mem::take(&mut argument));
-                    begun = false;
-                }
-            }
-            (None, _) => {
+        let escapes = c == '\\'
+            && match (quote, next) {
+                (Some('\''), _) | (_, None) => false,
+                (_, Some(next)) if cfg!(windows) => next == '"',
+                (Some(_), Some(next)) => next == '"' || next == '\\',
+                (None, Some(_)) => true,
+            };
+        if escapes {
+            argument.extend(characters.next());
+            begun = true;
+        } else if let Some(open) = quote {
+            if c == open {
+                quote = None;
+            } else {
                 argument.push(c);
-                begun = true;
             }
+        } else if c == '\'' || c == '"' {
+            quote = Some(c);
+            begun = true;
+        } else if c.is_whitespace() {
+            if begun {
+                arguments.push(std::mem::take(&mut argument));
+                begun = false;
+            }
+        } else {
+            argument.push(c);
+            begun = true;
         }
+    }
+    if quote.is_some() {
+        return Err("No closing quotation".to_string());
     }
     if begun {
         arguments.push(argument);
     }
-    arguments
+    Ok(arguments)
 }
 
 impl Task {

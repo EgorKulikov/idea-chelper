@@ -14,14 +14,18 @@
 // "second" and what the first run printed.
 #![allow(unused_variables, unused_mut)]
 
-use algo_lib::io::input::Input;
-use algo_lib::io::output::Output;
-use std::fs::File;
+use std::io::{BufRead, Write};
 use std::process::exit;
 
 /// Whether the test starts with the number of test cases: the second run is then given that
 /// number too, after "second".
 const MULTI_TEST: bool = false;
+
+/// A line without its end, as it is otherwise: the spaces of a line and the empty lines are kept.
+fn without_end(line: &[u8]) -> &[u8] {
+    let line = line.strip_suffix(b"\n").unwrap_or(line);
+    line.strip_suffix(b"\r").unwrap_or(line)
+}
 
 fn main() {
     let arguments: Vec<String> = std::env::args().collect();
@@ -29,49 +33,49 @@ fn main() {
         eprintln!("usage: $TASK_run_twice <input> [<output> [<answer>]]");
         exit(3);
     }
-    let mut input = Input::new(Box::new(File::open(&arguments[1]).unwrap()));
     // what the solution prints, and what it reads
-    let mut solution = Input::new(Box::new(std::io::stdin()));
-    let mut out = Output::new(Box::new(std::io::stdout()));
+    let mut solution = std::io::stdin().lock();
+    let mut out = std::io::stdout().lock();
+    // a solution that has ended does not read: that is for the tester to say
+    let mut send = |line: &[u8]| {
+        let _ = out.write_all(line).and_then(|_| out.write_all(b"\n")).and_then(|_| out.flush());
+    };
 
-    // the test; a test copied from the statement may start with the line "first"
-    let mut test = Vec::new();
-    while !input.is_exhausted() {
-        test.push(input.read_line());
-    }
-    if test.first().is_some_and(|line| line.trim() == "first") {
+    // the test, line by line as it is; a test copied from the statement may start with the line "first"
+    let text = std::fs::read(&arguments[1]).unwrap();
+    let mut test: Vec<&[u8]> = text.split_inclusive(|&c| c == b'\n').map(without_end).collect();
+    if test.first().is_some_and(|line| line.trim_ascii() == b"first") {
         test.remove(0);
     }
 
     // the first run
-    out.println("first");
+    send(b"first");
     for line in &test {
-        out.println(line);
+        send(line);
     }
-    out.println("##chelper next");
-    out.flush();
-    let mut printed = Vec::new();
+    send(b"##chelper next");
+    let mut printed: Vec<Vec<u8>> = Vec::new();
     loop {
-        let line = solution.read_line();
-        if line == "##chelper end" {
-            break;
-        }
-        if line.is_empty() && solution.is_exhausted() {
+        let mut line = Vec::new();
+        if solution.read_until(b'\n', &mut line).unwrap_or(0) == 0 {
             eprintln!("the first run was not ended with ##chelper end");
             exit(1);
         }
-        printed.push(line);
+        let line = without_end(&line);
+        if line == b"##chelper end" {
+            break;
+        }
+        printed.push(line.to_vec());
     }
 
     // the second run
-    out.println("second");
+    send(b"second");
     if MULTI_TEST {
         if let Some(count) = test.first() {
-            out.println(count.trim());
+            send(count.trim_ascii());
         }
     }
     for line in &printed {
-        out.println(line);
+        send(line);
     }
-    out.flush();
 }

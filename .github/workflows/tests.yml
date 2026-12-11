@@ -9,6 +9,14 @@ on:
   # publish.yml runs them before it publishes
   workflow_call:
 
+# nothing here needs more than to read the repository
+permissions:
+  contents: read
+
+env:
+  # a test that finds its tools missing fails here; on a developer's machine it says so and is passed over
+  CHELPER_REQUIRE_TOOLS: '1'
+
 jobs:
   plugin:
     strategy:
@@ -65,10 +73,18 @@ jobs:
           python-version: '3.12'
       - uses: dtolnay/rust-toolchain@stable
       - run: npm ci
-      - run: npm test
+      - name: Unit tests
+        shell: bash
+        run: CARGO_TARGET_DIR="$RUNNER_TEMP/chelper-cargo" npm test
       - name: In a real Visual Studio Code
         if: runner.os != 'Linux'
         run: npm run integration
       - name: In a real Visual Studio Code (with a display)
         if: runner.os == 'Linux'
         run: xvfb-run -a npm run integration
+      - name: Through the user interface
+        if: runner.os == 'Linux'
+        run: xvfb-run -a npm run smoke
+
+# The real IDEs (smoke/) are not run here: RustRover and CLion need a licence where they run, see the README.
+# e2e/docker/run.sh smoke runs them on a machine that has one, and is to be run before a release.

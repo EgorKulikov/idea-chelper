@@ -263,15 +263,17 @@ class Submissions(private val project: Project) : PersistentStateComponent<Submi
         if (stale) {
             // a submitter that asks through the IDE says so right away; one that does not would wait for ever
             com.intellij.util.concurrency.AppExecutorUtil.getAppScheduledExecutorService().schedule({
-                val waits = synchronized(lock) { running[submission] === entry && entry.output.waitsForPaste }
-                if (waits) {
-                    follow(submission, entry) { output ->
-                        output.failed(SubmitterOutput.NOT_LOGGED_IN)
-                        true
-                    }
+                // looked at and given up in one step under the lock: a question that arrives is either
+                // before it, and the tool is not given up, or after it, and is no question any more
+                var given = false
+                follow(submission, entry) { output ->
+                    given = output.giveUpWaitingForPaste()
+                    given
+                }
+                if (given) {
                     entry.handler.destroyProcess()
                 }
-            }, 2, java.util.concurrent.TimeUnit.SECONDS)
+            }, PASTE_WAIT, java.util.concurrent.TimeUnit.MILLISECONDS)
         }
         answer(submission, entry)
     }
@@ -290,14 +292,23 @@ class Submissions(private val project: Project) : PersistentStateComponent<Submi
             // an answer that cannot be one is no answer: the tool says what it makes of that
             val line = question.line(reply) ?: "null"
             ApplicationManager.getApplication().executeOnPooledThread {
-                try {
-                    val input = entry.handler.processInput
-                    input.write((line + "\n").toByteArray(Charsets.UTF_8))
-                    input.flush()
-                } catch (ignored: java.io.IOException) {
-                    // the tool has gone
+                // The tool may have gone while the dialog was up: then there is nobody to answer. The
+                // status goes back to "Submitting" before the answer is written, not after: what the tool
+                // asks next, having read it, is a new wait.
+                var there = false
+                follow(submission, entry) { output ->
+                    there = !output.isOver
+                    there && output.answered()
                 }
-                follow(submission, entry) { output -> output.answered() }
+                if (there) {
+                    try {
+                        val input = entry.handler.processInput
+                        input.write((line + "\n").toByteArray(Charsets.UTF_8))
+                        input.flush()
+                    } catch (ignored: java.io.IOException) {
+                        // the tool has gone
+                    }
+                }
             }
         }, project.disposed)
     }
@@ -313,6 +324,13 @@ class Submissions(private val project: Project) : PersistentStateComponent<Submi
 
     companion object {
         const val TOOL_WINDOW = "Submissions"
+
+        /** The variable that tells the submitter what it may say and ask on its standard error, and its value. */
+        const val EVENTS_VARIABLE = "SUBMITTER_EVENTS"
+        const val EVENTS = "ask"
+
+        /** How long a tool that waits for a paste is given to ask for it through the IDE instead, ms. */
+        private const val PASTE_WAIT = 2000L
 
         /** The dialog for a question of the submitter; null if the user gave no answer. */
         private fun ask(project: Project, task: String, question: SubmitterOutput.Question): String? {

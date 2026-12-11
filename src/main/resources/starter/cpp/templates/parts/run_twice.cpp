@@ -56,7 +56,7 @@ int main(int argc, char** argv) {
         }
     }
     if (!ended) {
-        cerr << "the first run was not followed by the second" << endl;
+        cerr << "the first run was not ended with ##chelper end" << endl;
         return 1;
     }
 

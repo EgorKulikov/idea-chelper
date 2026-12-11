@@ -50,10 +50,13 @@ pub fn run_tests(task: &mut Task, request: &Request) -> bool {
 
 /// Runs the solution on a test, the way the task has it; `shown` is whether what is said on the
 /// way is for you to see. Returns the verdict and what the solution printed, if that is the output
-/// of the test: it is for a classic task and for a run twice one.
+/// of the test: it is for a classic task and for a run twice one whose interactor accepted. The
+/// output of an earlier run of the test is gone when the test starts, whatever the task is.
 fn run_test(task: &mut Task, input: &Path, answer: &Path, output: &Path, shown: bool) -> (Verdict, Option<String>) {
-    let verdict = match task.interaction {
+    let _ = std::fs::remove_file(output);
+    let verdict = match &task.interaction {
         Interaction::Classic => run_classic(task, input, answer, output),
+        Interaction::Broken(problem) => Verdict::new(Kind::WrongAnswer, problem.as_str()),
         _ => {
             let was_quiet = task.quiet;
             task.quiet = was_quiet || !shown;

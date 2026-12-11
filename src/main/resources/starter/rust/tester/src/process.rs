@@ -2,6 +2,7 @@
 
 use std::ffi::OsStr;
 use std::fs::File;
+use std::io::PipeReader;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
@@ -16,7 +17,9 @@ pub enum Stream {
     File(PathBuf),
     /// A pipe, whose other end `take_input` or `take_output` gives.
     Pipe,
-    /// For the error stream: the same place the output goes.
+    /// For the error stream: the same place the output goes. With an output that is a pipe the
+    /// two are one pipe, whose other end `take_merged` gives: what is read there is in the order
+    /// it was written.
     ToOutput,
 }
 
@@ -26,6 +29,9 @@ pub struct Process {
     pub exit_code: i32,
     /// Empty for a program that ended well, otherwise how it ended.
     pub description: String,
+    /// For a program that is not of the project: it and the programs it starts, stopped together.
+    group: Option<Group>,
+    merged: Option<PipeReader>,
 }
 
 impl Process {
@@ -34,6 +40,9 @@ impl Process {
     }
 
     /// Starts a program that is not of the project in that directory; with none it is `start`.
+    /// Such a program may start others, the solution for one: they are a group (a job on
+    /// Windows) that is stopped when the program ends or is stopped, however that comes about,
+    /// so that nothing is left running and no pipe is left open by what it started.
     pub fn start_in(
         directory: Option<&Path>,
         program: &Path,
@@ -43,12 +52,21 @@ impl Process {
         errors: Stream,
     ) -> Process {
         match Self::spawn(directory, program, arguments, input, output, errors) {
-            Ok(child) => Process { child: Some(child), finished: false, exit_code: -1, description: String::new() },
+            Ok((child, merged)) => Process {
+                group: directory.and_then(|_| Group::of(&child)),
+                child: Some(child),
+                finished: false,
+                exit_code: -1,
+                description: String::new(),
+                merged,
+            },
             Err(error) => Process {
                 child: None,
                 finished: true,
                 exit_code: -1,
                 description: format!("it could not be started: {} ({})", program.display(), error),
+                group: None,
+                merged: None,
             },
         }
     }
@@ -60,13 +78,14 @@ impl Process {
         input: Stream,
         output: Stream,
         errors: Stream,
-    ) -> std::io::Result<Child> {
+    ) -> std::io::Result<(Child, Option<PipeReader>)> {
         let mut command = Command::new(program);
         command.args(arguments);
         if let Some(directory) = directory {
             // a program of the problem setters; if it is a Python one, what it prints is to come
             // when it is printed and in that order, not when its buffer is full
             command.current_dir(directory).env("PYTHONUNBUFFERED", "1");
+            Group::prepare(&mut command);
         }
         command.stdin(match input {
             Stream::File(path) => Stdio::from(File::open(path)?),
@@ -74,12 +93,20 @@ impl Process {
             Stream::Null => Stdio::null(),
             _ => Stdio::inherit(),
         });
+        // the other end of the output, for an error stream that goes the same place
         let mut written = None;
+        let mut merged = None;
         command.stdout(match output {
             Stream::File(path) => {
                 let file = File::create(path)?;
-                written = Some(file.try_clone()?);
+                written = Some(Stdio::from(file.try_clone()?));
                 Stdio::from(file)
+            }
+            Stream::Pipe if matches!(errors, Stream::ToOutput) => {
+                let (reader, writer) = std::io::pipe()?;
+                written = Some(Stdio::from(writer.try_clone()?));
+                merged = Some(reader);
+                Stdio::from(writer)
             }
             Stream::Pipe => Stdio::piped(),
             Stream::Null => Stdio::null(),
@@ -87,12 +114,13 @@ impl Process {
         });
         command.stderr(match (errors, written) {
             (Stream::File(path), _) => Stdio::from(File::create(path)?),
-            (Stream::ToOutput, Some(file)) => Stdio::from(file),
+            (Stream::ToOutput, Some(written)) => written,
             (Stream::Pipe, _) => Stdio::piped(),
             (Stream::Null, _) => Stdio::null(),
             _ => Stdio::inherit(),
         });
-        command.spawn()
+        // the command, and with it this side's copies of what the program writes to, ends here
+        Ok((command.spawn()?, merged))
     }
 
     /// The end of the pipe that is the input of the program. Dropping it ends that input.
@@ -108,6 +136,11 @@ impl Process {
     /// The end of the pipe the program says its errors to.
     pub fn take_errors(&mut self) -> Option<ChildStderr> {
         self.child.as_mut().and_then(|child| child.stderr.take())
+    }
+
+    /// The end of the one pipe the program both prints and says its errors to, see `ToOutput`.
+    pub fn take_merged(&mut self) -> Option<PipeReader> {
+        self.merged.take()
     }
 
     /// Waits for the program to finish, at most that many milliseconds; forever with no limit.
@@ -136,22 +169,23 @@ impl Process {
             }
         };
         match status {
-            Ok(None) => false,
-            Ok(Some(status)) => {
-                self.finished = true;
-                (self.exit_code, self.description) = describe(status);
-                true
-            }
-            Err(_) => {
-                self.finished = true;
-                self.description = "it was lost".to_string();
-                true
-            }
+            Ok(None) => return false,
+            Ok(Some(status)) => (self.exit_code, self.description) = describe(status),
+            Err(_) => self.description = "it was lost".to_string(),
         }
+        self.finished = true;
+        // what it has started and left behind goes with it
+        if let Some(group) = &self.group {
+            group.kill(false);
+        }
+        true
     }
 
     pub fn kill(&mut self) {
         if !self.finished {
+            if let Some(group) = &self.group {
+                group.kill(true);
+            }
             if let Some(child) = self.child.as_mut() {
                 let _ = child.kill();
             }
@@ -196,4 +230,203 @@ fn describe(status: ExitStatus) -> (i32, String) {
         Some(code) => (code, format!("exit code {code}")),
         None => (-1, "it was stopped".to_string()),
     }
+}
+
+/// A program and the programs it has started, which are stopped together: a process group.
+/// If the tester itself is stopped from the terminal, the group is not left behind either.
+#[cfg(unix)]
+struct Group {
+    id: i32,
+}
+
+#[cfg(unix)]
+mod signals {
+    use std::sync::atomic::{AtomicI32, Ordering};
+    use std::sync::Once;
+
+    // of the C library that the standard library is built on: the tester needs no crate for them
+    extern "C" {
+        pub fn kill(process: i32, signal: i32) -> i32;
+        fn signal(signal: i32, handler: usize) -> usize;
+        fn raise(signal: i32) -> i32;
+    }
+
+    pub const SIGKILL: i32 = 9;
+    const STOPPING: [i32; 3] = [1, 2, 15]; // SIGHUP, SIGINT, SIGTERM
+    const SIG_DFL: usize = 0;
+
+    /// The group that is running, if one is: there is one at a time.
+    pub static RUNNING: AtomicI32 = AtomicI32::new(0);
+
+    extern "C" fn stop_group(number: i32) {
+        let group = RUNNING.load(Ordering::SeqCst);
+        // SAFETY: the three are async-signal-safe functions of the C library
+        unsafe {
+            if group > 0 {
+                kill(-group, SIGKILL);
+            }
+            signal(number, SIG_DFL);
+            raise(number);
+        }
+    }
+
+    /// A group is not in the foreground of the terminal: Ctrl+C reaches the tester only.
+    pub fn watch() {
+        static WATCHED: Once = Once::new();
+        WATCHED.call_once(|| {
+            let handler = stop_group as extern "C" fn(i32);
+            for number in STOPPING {
+                // SAFETY: the handler only calls async-signal-safe functions
+                unsafe {
+                    signal(number, handler as usize);
+                }
+            }
+        });
+    }
+}
+
+#[cfg(unix)]
+impl Group {
+    fn prepare(command: &mut Command) {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+
+    fn of(child: &Child) -> Option<Group> {
+        let id = child.id() as i32;
+        signals::watch();
+        signals::RUNNING.store(id, std::sync::atomic::Ordering::SeqCst);
+        Some(Group { id })
+    }
+
+    /// Stops every program of the group; `running` is whether the program itself still runs.
+    fn kill(&self, _running: bool) {
+        if self.id > 1 {
+            // SAFETY: a call of kill(2) with plain numbers
+            unsafe {
+                signals::kill(-self.id, signals::SIGKILL);
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Group {
+    fn drop(&mut self) {
+        use std::sync::atomic::Ordering;
+        let _ = signals::RUNNING.compare_exchange(self.id, 0, Ordering::SeqCst, Ordering::SeqCst);
+    }
+}
+
+/// A program and the programs it has started, which are stopped together: a job object, which
+/// also ends when the tester does. The program is put in the job just after it is started, so
+/// what it started in its very first moment could be missed; nothing does that. A program still
+/// running is first stopped with what it started by `taskkill /T`, since not every program leaves
+/// what it starts in its job (the Python of the Microsoft Store does not).
+#[cfg(windows)]
+struct Group {
+    job: isize,
+    process: u32,
+}
+
+#[cfg(windows)]
+mod job {
+    use std::ffi::c_void;
+
+    // of kernel32, which the standard library is built on: the tester needs no crate for them
+    extern "system" {
+        pub fn CreateJobObjectW(attributes: *const c_void, name: *const u16) -> isize;
+        pub fn SetInformationJobObject(job: isize, class: i32, information: *const c_void, length: u32) -> i32;
+        pub fn AssignProcessToJobObject(job: isize, process: isize) -> i32;
+        pub fn TerminateJobObject(job: isize, exit_code: u32) -> i32;
+        pub fn CloseHandle(handle: isize) -> i32;
+    }
+
+    pub const EXTENDED_LIMIT_INFORMATION: i32 = 9;
+    pub const KILL_ON_JOB_CLOSE: u32 = 0x2000;
+
+    /// JOBOBJECT_EXTENDED_LIMIT_INFORMATION, as winnt.h has it.
+    #[repr(C)]
+    #[derive(Default)]
+    pub struct Limits {
+        pub per_process_user_time_limit: i64,
+        pub per_job_user_time_limit: i64,
+        pub limit_flags: u32,
+        pub minimum_working_set_size: usize,
+        pub maximum_working_set_size: usize,
+        pub active_process_limit: u32,
+        pub affinity: usize,
+        pub priority_class: u32,
+        pub scheduling_class: u32,
+        pub io_counters: [u64; 6],
+        pub process_memory_limit: usize,
+        pub job_memory_limit: usize,
+        pub peak_process_memory_used: usize,
+        pub peak_job_memory_used: usize,
+    }
+}
+
+#[cfg(windows)]
+impl Group {
+    fn prepare(_command: &mut Command) {}
+
+    fn of(child: &Child) -> Option<Group> {
+        use std::os::windows::io::AsRawHandle;
+        let limits = job::Limits { limit_flags: job::KILL_ON_JOB_CLOSE, ..Default::default() };
+        // SAFETY: calls of kernel32 with a structure of the size it is said to have and the
+        // handle of a process that is ours
+        unsafe {
+            let created = job::CreateJobObjectW(std::ptr::null(), std::ptr::null());
+            if created == 0 {
+                return None;
+            }
+            let size = std::mem::size_of::<job::Limits>() as u32;
+            job::SetInformationJobObject(created, job::EXTENDED_LIMIT_INFORMATION, (&raw const limits).cast(), size);
+            if job::AssignProcessToJobObject(created, child.as_raw_handle() as isize) == 0 {
+                job::CloseHandle(created);
+                return None;
+            }
+            Some(Group { job: created, process: child.id() })
+        }
+    }
+
+    /// Stops every program of the group; `running` is whether the program itself still runs.
+    fn kill(&self, running: bool) {
+        if running {
+            let _ = Command::new("taskkill")
+                .args(["/T", "/F", "/PID", &self.process.to_string()])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
+        // SAFETY: the handle of the job is ours
+        unsafe {
+            job::TerminateJobObject(self.job, 1);
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for Group {
+    fn drop(&mut self) {
+        // SAFETY: the handle of the job is ours and is not used after this
+        unsafe {
+            job::CloseHandle(self.job);
+        }
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
+struct Group;
+
+#[cfg(not(any(unix, windows)))]
+impl Group {
+    fn prepare(_command: &mut Command) {}
+
+    fn of(_child: &Child) -> Option<Group> {
+        None
+    }
+
+    fn kill(&self, _running: bool) {}
 }

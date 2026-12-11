@@ -114,6 +114,8 @@ if(CHELPER_TESTS)
         list(APPEND CHELPER_TEST_TARGETS test.${TASK} ${CHELPER_PART_TARGETS})
         add_test(NAME ${TASK}
             COMMAND chelper_tester $<TARGET_FILE_DIR:chelper_tester> ${DIRECTORY} test.${TASK})
+        # a task that cannot be run with nobody there to type is skipped, and ctest says that it was
+        set_tests_properties(${TASK} PROPERTIES ENVIRONMENT "CHELPER_KEPT=1" SKIP_RETURN_CODE 77)
     endforeach()
     # what `cmake -DACTION=tests -P tools/chelper.cmake` builds before it runs the tests
     add_custom_target(chelper_tests DEPENDS ${CHELPER_TEST_TARGETS})

@@ -48,9 +48,22 @@ interface Scenario {
     languages: Record<string, LanguageData>;
 }
 
-/** A step that is left out, with the reason. */
+/**
+ * A step that is left out, with the reason: a tool it needs is not here. With CHELPER_REQUIRE_TOOLS set,
+ * as where everything is meant to be there, it is a step that failed.
+ */
 class Skipped extends Error {
 }
+
+const REQUIRE_TOOLS = (process.env.CHELPER_REQUIRE_TOOLS ?? '') !== '';
+
+/** What the walk writes into the solution before the submission is made, to find it in the submission. */
+const MARKER = 'chelper-e2e-marker';
+const MARKED: Record<string, string> = {
+    python: `marker = "${MARKER}"`,
+    cpp: `(void) "${MARKER}";`,
+    rust: `let _marker = "${MARKER}";`,
+};
 
 const SECOND = 1000;
 const MINUTE = 60 * SECOND;
@@ -66,9 +79,12 @@ async function until(what: string, condition: () => boolean | Promise<boolean>, 
     throw new Error('It did not happen: ' + what);
 }
 
-function post(port: number, body: string): Promise<number> {
+/** Posts to the listener, as a program does, or as a page of the origin would. */
+function post(port: number, body: string, origin?: string): Promise<number> {
     return new Promise((resolve, reject) => {
-        const request = http.request({ host: '127.0.0.1', port, method: 'POST', path: '/' }, response => {
+        const request = http.request({
+            host: '127.0.0.1', port, method: 'POST', path: '/', headers: origin === undefined ? {} : { Origin: origin },
+        }, response => {
             response.resume();
             response.on('end', () => resolve(response.statusCode ?? 0));
         });
@@ -182,7 +198,7 @@ export async function run(): Promise<void> {
             await body();
             steps.push({ step: name, status: 'passed' });
         } catch (error) {
-            if (error instanceof Skipped) {
+            if (error instanceof Skipped && !REQUIRE_TOOLS) {
                 steps.push({ step: name, status: 'skipped', note: error.message });
             } else {
                 broken = true;
@@ -196,7 +212,9 @@ export async function run(): Promise<void> {
 
     const extension = vscode.extensions.all.find(candidate => candidate.packageJSON.name === 'chelper')!;
     assert.ok(extension, 'the extension is there');
-    const api: { failedTests(): string[] } = await extension.activate();
+    const api: { failedTests(): string[]; passedTests(): string[] } = await extension.activate();
+    /** The stored tests of the task as the extension names them. */
+    const stored = scenario.task.tests.map((_, index) => `${task}/${index + 1}`);
     const execute = <T>(command: string, ...given: unknown[]) => vscode.commands.executeCommand<T>(command, ...given);
     const showMain = async () => {
         await vscode.window.showTextDocument(vscode.Uri.file(main));
@@ -229,6 +247,13 @@ export async function run(): Promise<void> {
         });
         assert.equal(status, 200);
         await until('the solution is open', () => vscode.window.activeTextEditor?.document.uri.fsPath === main);
+        // a page that is open in the browser can post there too: it is refused, and no task comes of it
+        for (const origin of ['https://evil.example', 'null']) {
+            assert.equal(await post(port, JSON.stringify({ ...scenario.task, name: 'From a page', url: '' }), origin), 403, `a post of ${origin}`);
+        }
+        await new Promise(resolve => setTimeout(resolve, SECOND));
+        assert.deepEqual(fs.readdirSync(path.join(root, 'tasks')), [task], 'the tasks of the project');
+        assert.equal(vscode.window.activeTextEditor?.document.uri.fsPath, main);
         assert.ok(!read(main).includes('$'), `no $ is left in ${data.main}`);
         // the caret is told of a moment after the editor is
         const editor = vscode.window.activeTextEditor!;
@@ -267,14 +292,34 @@ export async function run(): Promise<void> {
         for (const edit of data.edits) {
             assert.ok(read(main).includes(edit.replace), 'the solution was saved before the run');
         }
-        assert.deepEqual(api.failedTests(), []);
+        // what the run told the Testing view, not only what the command resolved to
+        assert.deepEqual(api.failedTests(), [], 'the tests reported as failed');
+        assert.deepEqual(api.passedTests().sort(), [...stored].sort(), 'the tests reported as passed');
     });
 
     let submission = '';
     await step('5. submission', async () => {
+        // the run before this may have written the submission already: the solution is changed, in the
+        // editor and not saved, and it is the changed one that is to be in the file and in the clipboard
+        const line = data.edits[data.edits.length - 1].replace.split('\n').filter(text => text.trim() !== '').pop()!;
+        await showMain();
+        const document = vscode.window.activeTextEditor!.document;
+        const at = Array.from({ length: document.lineCount }, (_, index) => index).filter(index => document.lineAt(index).text === line);
+        assert.equal(at.length, 1, `${JSON.stringify(line)} is one line of ${data.main}`);
+        const change = new vscode.WorkspaceEdit();
+        change.insert(document.uri, new vscode.Position(at[0], 0), /^\s*/.exec(line)![0] + MARKED[id] + '\n');
+        assert.ok(await vscode.workspace.applyEdit(change), 'the edit is made');
+        assert.ok(document.isDirty, 'the change is not saved yet');
+        assert.ok(!fs.existsSync(path.join(root, data.submission)) || !read(path.join(root, data.submission)).includes(MARKER),
+            'the submission that is there is of the solution as it was');
+        await vscode.env.clipboard.writeText('');
         await execute('chelper.copySubmission');
+        assert.ok(read(main).includes(MARKED[id]), 'the solution was saved before the submission was made');
         submission = read(path.join(root, data.submission));
-        assert.equal((await vscode.env.clipboard.readText()).replace(/\r/g, ''), submission, 'the submission is in the clipboard');
+        assert.ok(submission.includes(MARKER), `${data.submission} is of the solution as it is now:\n${submission}`);
+        const copied = (await vscode.env.clipboard.readText()).replace(/\r/g, '');
+        assert.ok(copied.includes(MARKER), `the clipboard has the submission of the solution as it is now:\n${copied}`);
+        assert.equal(copied, submission, 'the submission is in the clipboard');
         for (const text of data.submissionHas) {
             assert.ok(submission.includes(text), `${data.submission} has ${JSON.stringify(text)}:\n${submission}`);
         }
@@ -311,7 +356,10 @@ export async function run(): Promise<void> {
         try {
             await showMain();
             assert.equal(await execute('chelper.run'), false, 'the run fails');
-            assert.deepEqual(api.failedTests(), [`${task}/${scenario.wrong.test}`], 'the tests that failed');
+            // exactly the test whose answer is wrong is reported as failed, and the others as passed
+            assert.deepEqual(api.failedTests(), [`${task}/${scenario.wrong.test}`], 'the tests reported as failed');
+            assert.deepEqual(api.passedTests().sort(), stored.filter(name => name !== `${task}/${scenario.wrong.test}`).sort(),
+                'the tests reported as passed');
         } finally {
             fs.writeFileSync(answer, right);
         }
@@ -353,6 +401,8 @@ export async function run(): Promise<void> {
         await until('the solution is open', () => vscode.window.activeTextEditor?.document.uri.fsPath === main);
         assert.equal(await execute('chelper.run'), true, 'a run passes');
         assert.equal(read(path.join(tests, '1.out')), scenario.output);
+        assert.deepEqual(api.failedTests(), [], 'the tests reported as failed');
+        assert.deepEqual(api.passedTests().sort(), [...stored].sort(), 'the tests reported as passed');
     });
 
     await step('debug', async () => {
@@ -423,6 +473,7 @@ export async function run(): Promise<void> {
             await vscode.window.showTextDocument(document);
             assert.equal(await execute('chelper.run'), true, 'the test passes');
             assert.deepEqual(api.failedTests(), []);
+            assert.deepEqual(api.passedTests(), [`${name}/1`]);
             assert.equal(read(path.join(directory, 'tests', '1.out')), '11\n', 'what is left is what the second run printed');
             // and back: the part was not written, so it goes
             assert.deepEqual(await execute('chelper.setInteractor', 'NONE', undefined, name), []);

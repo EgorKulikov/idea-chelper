@@ -102,37 +102,54 @@ class RustTaskConfiguration(project: Project, factory: ConfigurationFactory, nam
             if (to.timeLimit != from.timeLimit) settings.timeLimit = to.timeLimit
             if (to.release != from.release) settings.release = to.release
             if (to.cargoArguments != from.cargoArguments) settings.cargoArguments = to.cargoArguments
+            // how the task is interacted with is one choice: the way, and the command of the way that has one
+            if (to.interaction != from.interaction || (to.interaction == RustTaskSettings.Interaction.EXTERNAL &&
+                    to.externalInteractor != from.externalInteractor)) {
+                settings.interaction = to.interaction
+                settings.externalInteractor = to.externalInteractor
+            }
         }
 
         override fun toString(): String =
-            listOf(to.name, to.group, to.url, to.timeLimit, to.release, to.cargoArguments).joinToString("|")
+            listOf(to.name, to.group, to.url, to.timeLimit, to.release, to.cargoArguments, to.interaction.name,
+                if (to.interaction == RustTaskSettings.Interaction.EXTERNAL) to.externalInteractor else "").joinToString("|")
     }
 
     /**
      * Saves the settings of the task that were changed in the editor to its task.json. Called when the
-     * configuration is applied; the files are written in the background.
+     * configuration is applied; the files are written in the background. The editor is told that they
+     * were saved only once they were; what could not be done is shown.
      */
     fun saveEdited() {
         val change = edited ?: return
         edited = null
-        change.saved()
         val workspace = RustWorkspace.of(project) ?: return
         val task = taskName
+        val application = com.intellij.openapi.application.ApplicationManager.getApplication()
         val save = Runnable {
-            try {
-                if (!workspace.hasTask(task)) {
-                    throw java.io.IOException("there is no such task")
+            val problems = try {
+                // read, changed and written in one step: what is changed elsewhere meanwhile is not lost
+                synchronized(workspace.tasksLock) {
+                    if (!workspace.hasTask(task)) {
+                        throw java.io.IOException("there is no such task")
+                    }
+                    val settings = RustTaskSettings.read(workspace, task)
+                    change.applyTo(settings)
+                    RustTaskSettings.writeLocked(workspace, task, settings)
                 }
-                val settings = RustTaskSettings.read(workspace, task)
-                change.applyTo(settings)
-                RustTaskSettings.write(workspace, task, settings)
-                workspace.virtualFile(workspace.taskDirectory(task))?.let { VfsUtil.markDirtyAndRefresh(true, true, true, it) }
             } catch (e: Exception) {
                 net.egork.chelper.util.Messenger.publishMessage("Could not save the settings of $task: " +
                     net.egork.chelper.util.Messenger.escape(e.message), com.intellij.notification.NotificationType.ERROR)
+                return@Runnable
             }
+            for (problem in problems) {
+                net.egork.chelper.util.Messenger.publishMessage(net.egork.chelper.util.Messenger.escape(problem),
+                    com.intellij.notification.NotificationType.WARNING)
+            }
+            // the editor is the UI thread's
+            if (application.isDispatchThread) change.saved() else application.invokeLater { change.saved() }
+            workspace.virtualFile(workspace.taskDirectory(task))?.let { VfsUtil.markDirtyAndRefresh(true, true, true, it) }
         }
-        val application = com.intellij.openapi.application.ApplicationManager.getApplication()
         if (application.isUnitTestMode) save.run() else application.executeOnPooledThread(save)
     }
 

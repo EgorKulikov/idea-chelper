@@ -82,12 +82,12 @@
         "chelper.listen": {
           "type": "boolean",
           "default": true,
-          "description": "Take tasks from the browser (Competitive Companion) when a CHelper project is open."
+          "description": "Take tasks from the browser (Competitive Companion) when a CHelper project is open. Only requests of a browser extension are taken: one from a web page is refused."
         },
         "chelper.port": {
           "type": "number",
           "default": 4243,
-          "description": "The port tasks from the browser come to. 4243 is where Competitive Companion sends them for CHelper."
+          "description": "The port tasks from the browser come to, on 127.0.0.1. 4243 is where Competitive Companion sends them for CHelper."
         }
       }
     },

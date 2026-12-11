@@ -1,3 +1,4 @@
+import * as cp from 'child_process';
 import * as path from 'path';
 import { Workspace } from './workspace';
 import { Description, disabledTests, load } from './tasks';
@@ -214,4 +215,57 @@ export function debugConfiguration(workspace: Workspace, task: string, test: str
 /** What builds the program of a C++ task for the debugger, in the debug build of the project. */
 export function debugBuildCommand(workspace: Workspace, task: string): string[] | null {
     return workspace.language.id === 'cpp' ? cmake(workspace, task, 'build', false) : null;
+}
+
+/** How long a program that was asked to stop is given to do so, in milliseconds. */
+export const STOP_GRACE = 2000;
+
+/**
+ * Stops a program with the ones it started: cargo and cmake run the tester, which runs the solution. The
+ * program is to have been started as the leader of a group of its own (`detached`), where there are groups.
+ *
+ * There the group is asked to end first, with SIGTERM: a tester may have put what it runs, the solution or
+ * a testing tool of the problem setters, in a group or a session of its own, which a signal to this group
+ * does not reach, and it is the tester that knows of those and ends them when it is asked to end. What is
+ * still there after the grace period is killed. On Windows the tree of the program is ended by taskkill,
+ * and the program itself if that could not be done.
+ */
+export function kill(process: cp.ChildProcess, grace = STOP_GRACE): void {
+    const pid = process.pid;
+    if (pid === undefined || process.exitCode !== null || process.signalCode !== null) {
+        return;
+    }
+    if (globalThis.process.platform === 'win32') {
+        const itself = () => {
+            if (process.exitCode === null && process.signalCode === null) {
+                process.kill();
+            }
+        };
+        try {
+            const killer = cp.spawn('taskkill', ['/pid', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
+            killer.on('error', itself);
+            killer.on('exit', code => {
+                if (code !== 0) {
+                    itself();
+                }
+            });
+        } catch {
+            itself();
+        }
+        return;
+    }
+    const signal = (name: NodeJS.Signals) => {
+        try {
+            globalThis.process.kill(-pid, name);
+        } catch {
+            // no such group: the program is not the leader of one, or all of it has ended
+            if (process.exitCode === null && process.signalCode === null) {
+                process.kill(name);
+            }
+        }
+    };
+    signal('SIGTERM');
+    // the group may outlive the program that led it, so it is the group that is looked at, not the program
+    const timer = setTimeout(() => signal('SIGKILL'), grace);
+    timer.unref();
 }

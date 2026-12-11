@@ -192,14 +192,8 @@ class CppTaskTest : JavaCodeInsightFixtureTestCase() {
         assertEquals(manifest, File(root, "CMakeLists.txt").readText())
     }
 
-    private fun available(vararg command: String) = try {
-        ProcessBuilder(*command).redirectErrorStream(true).start().also { it.inputStream.readBytes() }.waitFor() == 0
-    } catch (e: Exception) {
-        false
-    }
-
-    /** Whether tasks can be built here for real. */
-    private fun canBuild(): Boolean = available("cmake", "--version") && (available("c++", "--version") || available("cl"))
+    /** Whether tasks can be built here for real; if not, that is said, see [missing]. */
+    private fun canBuild(): Boolean = !missing("${javaClass.simpleName}.$name: building a task for real", Tools.noCpp())
 
     /** Runs a command in the project, as the IDE does; returns what it printed. */
     private fun run(command: List<String>, succeeds: Boolean = true, environment: Map<String, String> = emptyMap()): String {

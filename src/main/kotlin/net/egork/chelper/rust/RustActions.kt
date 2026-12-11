@@ -197,8 +197,13 @@ object RustActions {
                 return
             }
             if (description != null) {
-                description.addProperty("url", url)
-                RustTasks.save(workspace, task, description)
+                // the description as it is now, not as it was before the question
+                try {
+                    RustTaskSettings.setUrl(workspace, task, url)
+                } catch (e: Exception) {
+                    Messenger.publishMessage("Could not save the address to $task: ${Messenger.escape(e.message)}",
+                        NotificationType.WARNING)
+                }
             }
         }
         build(workspace, task) { source ->
@@ -217,10 +222,20 @@ object RustActions {
                 Messenger.publishMessage("Could not write the submission file: ${e.message}", NotificationType.ERROR)
                 return@build
             }
-            Submissions.of(project).submit(name.ifEmpty { task }, url, workspace.localCommandLine(
-                listOf(workspace.settings.submitterCommand, url, workspace.settings.submitLanguage, file), mapOf("SUBMITTER_EVENTS" to "ask")))
+            Submissions.of(project).submit(name.ifEmpty { task }, url, submitterCommandLine(workspace, url, file))
         }
     }
+
+    /**
+     * How the submitter is run for a submission: `<submitter> <address of the problem> <language> <file>`
+     * in the root of the project, on the machine of the IDE, and told that what it has to ask it can ask
+     * the IDE ([Submissions] answers).
+     *
+     * @param file the submission, as [submissionCopy] names it: relative to the root
+     */
+    fun submitterCommandLine(workspace: RustWorkspace, url: String, file: String): com.intellij.execution.configurations.GeneralCommandLine =
+        workspace.localCommandLine(listOf(workspace.settings.submitterCommand, url, workspace.settings.submitLanguage, file),
+            mapOf(Submissions.EVENTS_VARIABLE to Submissions.EVENTS))
 
     /** Edit CHelper Project Settings: where things are in the project; makes a cargo project a Rust project. */
     fun editSettings(project: Project) {

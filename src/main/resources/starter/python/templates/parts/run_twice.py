@@ -15,7 +15,7 @@ import sys
 
 # whether the test starts with the number of test cases: the second run is then given it too,
 # after "second"
-TEST_CASES = False
+MULTI_TEST = False
 
 
 def main():
@@ -36,8 +36,11 @@ def main():
         if line == "##chelper end":
             break
         printed.append(line)
+    else:
+        # the first run failed or took too long: there is no second one
+        sys.exit("the first run was not ended with ##chelper end")
     print("second")
-    if TEST_CASES and test:
+    if MULTI_TEST and test:
         print(test[0])
     for line in printed:
         print(line)

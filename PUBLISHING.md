@@ -58,7 +58,9 @@ cannot be uploaded twice. Updates reach users after JetBrains has verified them.
       `idea-chelper`, workflow `publish.yml`, environment empty.
 - [ ] Set the repository variable `VSCODE_MARKETPLACE` to `true`.
 
-No token is involved: the workflow proves who it is (`id-token: write`, `vsce publish --oidc`). Publishing
+No token is involved: the workflow proves who it is (`id-token: write`, `vsce publish --oidc`). That option
+came with vsce 4, which needs Node 22; the workflow runs that version by name (`npx @vscode/vsce@4.1.1`),
+while the extension is developed with the older one of `vscode/package.json`. Publishing
 with an Azure DevOps token is on its way out: global tokens are retired on January 27, 2027 according to
 Microsoft's blog (the Visual Studio Code documentation still says December 1, 2026).
 
@@ -69,7 +71,8 @@ Microsoft's blog (the Visual Studio Code documentation still says December 1, 20
 - [ ] A token at <https://open-vsx.org/user-settings/tokens>; add it as the secret `OVSX_TOKEN`.
 - [ ] `npx ovsx create-namespace <publisher id> -p <token>`.
 
-Not confirmed: that `ovsx publish` takes `--pre-release`. If it does not, the workflow step for a beta fails
+Not confirmed, as nothing of this has run: that `ovsx publish` takes `--pre-release`, and the whole of the
+Trusted Publishing step. If it does not, the workflow step for a beta fails
 and that flag has to go.
 
 ### Before the first release of the extension

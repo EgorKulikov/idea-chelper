@@ -28,13 +28,16 @@
   },
   "stress": {
     "in": "1\n5 1\n",
-    "ans": "0\n"
+    "ans": "0\n",
+    "says": "Generated test 5 failed and is now test _1"
   },
   "languages": {
     "python": {
       "main": "tasks/a_sum/main.py",
+      "taskDirectory": "tasks/a_sum",
       "tests": "tasks/a_sum/tests",
       "submission": "output/main.py",
+      "failedRunEndsWithError": true,
       "setup": [
         "chelper.properties",
         "tools/chelper.py",
@@ -86,8 +89,10 @@
     },
     "cpp": {
       "main": "tasks/a_sum/main.cpp",
+      "taskDirectory": "tasks/a_sum",
       "tests": "tasks/a_sum/tests",
       "submission": "output/main.cpp",
+      "failedRunEndsWithError": false,
       "setup": [
         "chelper.properties",
         "CMakeLists.txt",
@@ -146,8 +151,10 @@
     },
     "rust": {
       "main": "tasks/a_sum/src/main.rs",
+      "taskDirectory": "tasks/a_sum",
       "tests": "tasks/a_sum/tests",
       "submission": "main/src/main.rs",
+      "failedRunEndsWithError": true,
       "setup": [
         "chelper.properties",
         "Cargo.toml",
@@ -212,5 +219,156 @@
       ],
       "archived": "a_sum.rs"
     }
+  },
+  "interactions": {
+    "task": {
+      "name": "B. Twice",
+      "group": "Codeforces - Probe Round",
+      "url": "",
+      "interactive": false,
+      "timeLimit": 5000,
+      "tests": [
+        {
+          "input": "5\n",
+          "output": "11\n"
+        }
+      ],
+      "testType": "single",
+      "input": {
+        "type": "stdin"
+      },
+      "output": {
+        "type": "stdout"
+      }
+    },
+    "languages": {
+      "python": {
+        "main": "tasks/{task}/main.py",
+        "taskDirectory": "tasks/{task}",
+        "tests": "tasks/{task}/tests",
+        "edits": [
+          {
+            "find": "def solve():\n    \n",
+            "replace": "def solve():\n    mode = input()\n    n = int(input())\n    print(n * 2 if mode == \"first\" else n + 1)\n"
+          }
+        ]
+      },
+      "cpp": {
+        "main": "tasks/{task}/main.cpp",
+        "taskDirectory": "tasks/{task}",
+        "tests": "tasks/{task}/tests",
+        "edits": [
+          {
+            "find": "void solve() {\n    \n",
+            "replace": "void solve() {\n    string mode;\n    long long n;\n    cin >> mode >> n;\n    cout << (mode == \"first\" ? n * 2 : n + 1) << \"\\n\";\n"
+          }
+        ]
+      },
+      "rust": {
+        "main": "tasks/{task}/src/main.rs",
+        "taskDirectory": "tasks/{task}",
+        "tests": "tasks/{task}/tests",
+        "edits": [
+          {
+            "find": "_data: &mut PreCalc) {\n    \n",
+            "replace": "_data: &mut PreCalc) {\n    let mode: String = input.read();\n    let n: i64 = input.read();\n    out.println(if mode == \"first\" { n * 2 } else { n + 1 });\n"
+          }
+        ]
+      }
+    },
+    "cases": [
+      {
+        "name": "run twice",
+        "create": {
+          "name": "B. Twice",
+          "directory": "b_twice",
+          "interactive": false
+        },
+        "interaction": "RUN_TWICE",
+        "command": "",
+        "passes": true,
+        "has": [
+          "--- run 2 ---"
+        ],
+        "out": "11\n"
+      },
+      {
+        "name": "run twice, with a wrong answer stored",
+        "answer": "12\n",
+        "passes": false,
+        "has": [
+          "Wrong Answer"
+        ]
+      },
+      {
+        "name": "an interactor that has the solution started again",
+        "create": {
+          "name": "C. Again",
+          "directory": "c_again",
+          "interactive": true
+        },
+        "interaction": "CUSTOM",
+        "command": "",
+        "part": {
+          "python": {
+            "file": "tasks/{task}/interactor.py",
+            "text": "import sys\n\n\ndef main():\n    with open(sys.argv[1]) as file:\n        n = int(file.read())\n    print(\"first\")\n    print(n, flush=True)\n    doubled = int(input())\n    if doubled != 2 * n:\n        sys.exit(\"the first run printed %d\" % doubled)\n    print(\"##chelper next\", flush=True)\n    while input() != \"##chelper end\":\n        pass\n    print(\"second\")\n    print(doubled, flush=True)\n    last = int(input())\n    if last != doubled + 1:\n        sys.exit(\"the second run printed %d\" % last)\n\n\nif __name__ == \"__main__\":\n    main()\n"
+          },
+          "cpp": {
+            "file": "tasks/{task}/interactor.cpp",
+            "text": "#include <fstream>\n#include <iostream>\n#include <string>\n\nusing namespace std;\n\nint main(int argc, char** argv) {\n    if (argc < 2) {\n        return 3;\n    }\n    ifstream input(argv[1]);\n    long long n;\n    input >> n;\n    cout << \"first\\n\" << n << endl;\n    long long doubled;\n    if (!(cin >> doubled) || doubled != 2 * n) {\n        cerr << \"the first run did not print \" << 2 * n << endl;\n        return 1;\n    }\n    cout << \"##chelper next\" << endl;\n    string line;\n    bool ended = false;\n    while (!ended && getline(cin, line)) {\n        if (!line.empty() && line.back() == '\\r') {\n            line.pop_back();\n        }\n        ended = line == \"##chelper end\";\n    }\n    if (!ended) {\n        cerr << \"the first run was not ended\" << endl;\n        return 1;\n    }\n    cout << \"second\\n\" << doubled << endl;\n    long long last;\n    if (!(cin >> last) || last != doubled + 1) {\n        cerr << \"the second run did not print \" << doubled + 1 << endl;\n        return 1;\n    }\n    return 0;\n}\n"
+          },
+          "rust": {
+            "file": "tasks/{task}/src/bin/{task}_interactor.rs",
+            "text": "use std::io::{BufRead, Write};\n\nfn main() {\n    let arguments: Vec<String> = std::env::args().collect();\n    let n: i64 = std::fs::read_to_string(&arguments[1]).unwrap().trim().parse().unwrap();\n    let stdin = std::io::stdin();\n    let mut lines = stdin.lock().lines().map(|line| line.unwrap());\n    println!(\"first\\n{}\", n);\n    std::io::stdout().flush().unwrap();\n    let doubled: i64 = lines.next().unwrap().trim().parse().unwrap();\n    if doubled != 2 * n {\n        eprintln!(\"the first run printed {}\", doubled);\n        std::process::exit(1);\n    }\n    println!(\"##chelper next\");\n    std::io::stdout().flush().unwrap();\n    loop {\n        match lines.next() {\n            Some(line) if line == \"##chelper end\" => break,\n            Some(_) => {}\n            None => {\n                eprintln!(\"the first run was not ended\");\n                std::process::exit(1);\n            }\n        }\n    }\n    println!(\"second\\n{}\", doubled);\n    std::io::stdout().flush().unwrap();\n    let last: i64 = lines.next().unwrap().trim().parse().unwrap();\n    if last != doubled + 1 {\n        eprintln!(\"the second run printed {}\", last);\n        std::process::exit(1);\n    }\n}\n"
+          }
+        },
+        "passes": true,
+        "has": [
+          "--- run 2 ---"
+        ]
+      },
+      {
+        "name": "an external interactor that rejects",
+        "create": {
+          "name": "D. Judge",
+          "directory": "d_judge",
+          "interactive": true
+        },
+        "interaction": "EXTERNAL",
+        "command": "python3 judge.py {input}",
+        "files": [
+          {
+            "file": "judge.py",
+            "text": "import sys\n\nwith open(sys.argv[1]) as file:\n    n = int(file.read())\nprint(\"first\")\nprint(n, flush=True)\nreply = input().strip()\nsys.exit(\"the judge wanted %d, not %s\" % (n + 2, reply))\n"
+          }
+        ],
+        "needs": [
+          "python3"
+        ],
+        "passes": false,
+        "has": [
+          "the judge wanted 7, not 10"
+        ]
+      },
+      {
+        "name": "a testing tool that runs the solution itself",
+        "interaction": "EXTERNAL",
+        "command": "python3 tool.py {solution}",
+        "files": [
+          {
+            "file": "tool.py",
+            "text": "import subprocess\nimport sys\n\ntest = sys.stdin.read()\nran = subprocess.run(sys.argv[1:], input=\"first\\n\" + test, capture_output=True, text=True)\nprinted = ran.stdout.split()\nif ran.returncode != 0 or printed != [str(2 * int(test))]:\n    print(\"the solution printed\", printed, \"and ended with\", ran.returncode)\n    sys.exit(1)\nprint(\"the tool is content with\", printed[0])\n"
+          }
+        ],
+        "needs": [
+          "python3"
+        ],
+        "passes": true,
+        "has": [
+          "the tool is content with 10"
+        ]
+      }
+    ]
   }
 }

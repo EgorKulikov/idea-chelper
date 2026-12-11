@@ -86,12 +86,26 @@ object RustTaskSettings {
      * The part of another way goes if it is still what its template gave; one that was written is left, and
      * said to be.
      *
+     * The part of the new way is made first: if it cannot be, that is what is returned and the task is as
+     * it was.
+     *
      * @return what could not be done
+     * @throws java.io.IOException if the description cannot be read or saved
      */
     @Throws(java.io.IOException::class)
-    fun setInteraction(workspace: RustWorkspace, task: String, interaction: Interaction, command: String): List<String> {
+    fun setInteraction(workspace: RustWorkspace, task: String, interaction: Interaction, command: String): List<String> =
+        synchronized(workspace.tasksLock) { setInteractionLocked(workspace, task, interaction, command) }
+
+    private fun setInteractionLocked(workspace: RustWorkspace, task: String, interaction: Interaction, command: String): List<String> {
         val problems = ArrayList<String>()
         val description = descriptionToChange(workspace, task)
+        interaction.part?.let { part ->
+            try {
+                createPart(workspace, task, part)
+            } catch (e: Exception) {
+                return listOf("Could not create $part${workspace.sourceExtension}: ${e.message}")
+            }
+        }
         if (interaction != Interaction.RUN_TWICE || !description.has("interactive")) {
             // a "run twice" task is as interactive as it was: its solution reads a test either way
             description.addProperty("interactive", interaction != Interaction.NONE && interaction != Interaction.RUN_TWICE)
@@ -104,16 +118,14 @@ object RustTaskSettings {
         RustTasks.save(workspace, task, description)
         for (other in Interaction.values()) {
             val part = other.part ?: continue
-            if (other == interaction) {
-                try {
-                    createPart(workspace, task, part)
-                } catch (e: Exception) {
-                    problems.add("Could not create $part${workspace.sourceExtension}: ${e.message}")
-                }
-            } else if (hasPart(workspace, task, part)) {
+            if (other != interaction && hasPart(workspace, task, part)) {
                 val file = partFile(workspace, task, part)
                 if (isUntouched(workspace, task, part)) {
-                    Files.delete(file)
+                    try {
+                        Files.delete(file)
+                    } catch (e: Exception) {
+                        problems.add("Could not delete ${workspace.taskDirectory(task).relativize(file)} of $task: ${e.message}")
+                    }
                 } else {
                     problems.add("${workspace.taskDirectory(task).relativize(file)} of $task was written and is still there: " +
                         "delete it for the task not to use it")
@@ -217,9 +229,17 @@ object RustTaskSettings {
     }
 
     @Throws(java.io.IOException::class)
-    fun setRelease(workspace: RustWorkspace, task: String, release: Boolean) {
+    fun setRelease(workspace: RustWorkspace, task: String, release: Boolean): Unit = synchronized(workspace.tasksLock) {
         val description = descriptionToChange(workspace, task)
         description.addProperty("release", release)
+        RustTasks.save(workspace, task, description)
+    }
+
+    /** The address of the problem, given when the task was to be submitted and had none. */
+    @Throws(java.io.IOException::class)
+    fun setUrl(workspace: RustWorkspace, task: String, url: String): Unit = synchronized(workspace.tasksLock) {
+        val description = descriptionToChange(workspace, task)
+        description.addProperty("url", url)
         RustTasks.save(workspace, task, description)
     }
 
@@ -261,13 +281,18 @@ object RustTaskSettings {
             (edited.interaction != Interaction.EXTERNAL || edited.externalInteractor == stored.externalInteractor)
 
     /**
-     * Writes the description to task.json and creates the parts asked for.
+     * Writes the description to task.json, makes the task one that is interacted with the way the settings
+     * say and creates the parts asked for.
      *
-     * @return what could not be done
-     * @throws java.io.IOException if the description could not be saved; nothing is changed then
+     * @return what could not be done once the description was saved: the rest was
+     * @throws java.io.IOException if the description could not be read or saved; nothing is changed then
      */
     @Throws(java.io.IOException::class)
-    fun write(workspace: RustWorkspace, task: String, settings: Settings): List<String> {
+    fun write(workspace: RustWorkspace, task: String, settings: Settings): List<String> =
+        synchronized(workspace.tasksLock) { writeLocked(workspace, task, settings) }
+
+    /** [write] for a caller that holds the lock and has read the settings under it. */
+    internal fun writeLocked(workspace: RustWorkspace, task: String, settings: Settings): List<String> {
         val problems = ArrayList<String>()
         val description = descriptionToChange(workspace, task)
         description.addProperty("name", settings.name)
@@ -280,7 +305,12 @@ object RustTaskSettings {
         val stored = read(workspace, task)
         if (settings.interaction != stored.interaction || (settings.interaction == Interaction.EXTERNAL &&
                 settings.externalInteractor != stored.externalInteractor)) {
-            problems.addAll(setInteraction(workspace, task, settings.interaction, settings.externalInteractor))
+            // the description is saved by now: what goes wrong from here on is told, not thrown
+            try {
+                problems.addAll(setInteractionLocked(workspace, task, settings.interaction, settings.externalInteractor))
+            } catch (e: Exception) {
+                problems.add("Could not change how $task is interacted with: ${e.message}")
+            }
         }
         for (part in settings.create) {
             try {
@@ -337,7 +367,7 @@ object RustTaskSettings {
      * @throws java.io.IOException also when task.json cannot be read, before anything is changed
      */
     @Throws(java.io.IOException::class)
-    fun writeTests(workspace: RustWorkspace, task: String, tests: List<TestData>) {
+    fun writeTests(workspace: RustWorkspace, task: String, tests: List<TestData>): Unit = synchronized(workspace.tasksLock) {
         val description = descriptionToChange(workspace, task)
         val directory = workspace.taskDirectory(task).resolve("tests")
         Files.createDirectories(directory)

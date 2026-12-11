@@ -235,6 +235,43 @@ class StubbornTask {
     fun run(inp: Reader, out: Printer) = solve(1, inp, out)
 }
 
+/** Run twice, and the first run does not end the line it prints. */
+class UnendedLineTask {
+    fun run(input: InputStream, output: OutputStream) {
+        val inp = java.util.Scanner(input)
+        val out = PrintWriter(output)
+        if (inp.next() == "first") out.print("x".repeat(inp.nextInt())) else out.println(inp.next().length * 2)
+        out.flush()
+    }
+}
+
+/** Answers, and then makes nothing of the end of its input: it goes on until it is interrupted. */
+class DeafTask {
+    fun solve(testNumber: Int, inp: Reader, out: Printer) {
+        val first = inp.next()
+        out.line(if (first == "first") "x".repeat(inp.int()) else first.toInt() * 2)
+        out.flush()
+        while (true) {
+            Thread.sleep(20)
+        }
+    }
+
+    fun run(inp: Reader, out: Printer) = solve(1, inp, out)
+}
+
+/** Starts the solution, reads its answer and starts it again, as an interactor of one's own may. */
+class RestartingInteractor : Interactor {
+    override fun interact(input: String, expected: String?, runner: SolutionRunner): Verdict {
+        for (run in 1..2) {
+            val solution = runner.run()
+            solution.toSolution.write(input.toByteArray())
+            solution.toSolution.flush()
+            Reader(solution.fromSolution).next()
+        }
+        return Verdict.OK
+    }
+}
+
 class ShellInteractor : Interactor {
     override fun interact(input: String, expected: String?, runner: SolutionRunner): Verdict = runner.external(
         listOf("sh", "-c", "read n < \"\$1\"; echo \"\$n\"; read ans; if [ \"\$ans\" = \"\$((n * 2))\" ]; then " +
@@ -298,6 +335,24 @@ class SumGenerator : net.egork.chelper.tester.TestGenerator {
  * tasks and external interactors.
  */
 class TesterTest : TestCase() {
+    companion object {
+        init {
+            // The waits of the tester, which it reads once, when its classes are loaded, and that is after
+            // this: wider where a test must fit into one (the time an interactor has to ask for the next
+            // run), shorter where a test waits one out (a testing tool or a run that does not end). One that
+            // is set from outside stays as it is.
+            for ((name, value) in listOf("chelper.tester.timeLimit" to "4000", "chelper.tester.toolLimit" to "10000",
+                "chelper.tester.runEnd" to "5000")) {
+                if (System.getProperty(name) == null) {
+                    System.setProperty(name, value)
+                }
+            }
+        }
+
+        /** What stands for the time limit in the tester, ms. */
+        val timeLimit: Long get() = System.getProperty("chelper.tester.timeLimit").toLong()
+    }
+
     private fun run(taskClass: Class<*>, testType: TestType, interactor: Class<*>?, vararg tests: Test,
                     reader: String = Reader::class.java.name, writer: String = Printer::class.java.name): Boolean {
         val directory = Files.createTempDirectory("chelper-tester").toFile()
@@ -425,10 +480,45 @@ class TesterTest : TestCase() {
 
     private val unix = File("/bin/sh").exists()
 
-    private fun hasPython() = try {
-        ProcessBuilder("python3", "--version").start().waitFor() == 0
-    } catch (e: Exception) {
-        false
+    private val pythonFound by lazy {
+        try {
+            ProcessBuilder("python3", "--version").start().waitFor() == 0
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    /**
+     * Whether a program a test needs is there: the test returns at once if it is not. Where every test has
+     * to run, in CI, the environment variable CHELPER_REQUIRE_TOOLS is set, and the test fails instead.
+     */
+    private fun needs(tool: String, found: Boolean): Boolean {
+        if (!found && !System.getenv("CHELPER_REQUIRE_TOOLS").isNullOrEmpty()) {
+            fail("$tool is needed by this test and is not there; CHELPER_REQUIRE_TOOLS is set, so it is not skipped")
+        }
+        return found
+    }
+
+    private fun hasPython() = needs("python3", pythonFound)
+
+    /**
+     * Runs what would wait for ever if the tester were wrong, in a thread of its own: the test then fails
+     * instead of hanging.
+     */
+    private fun bounded(seconds: Long, block: () -> Unit) {
+        var error: Throwable? = null
+        val thread = Thread {
+            try {
+                block()
+            } catch (e: Throwable) {
+                error = e
+            }
+        }
+        thread.isDaemon = true
+        thread.start()
+        thread.join(seconds * 1000)
+        assertFalse("the tester is still waiting after $seconds s", thread.isAlive)
+        error?.let { throw it }
     }
 
     fun testRunMethodDecidesHowTestsAreRead() {
@@ -501,14 +591,19 @@ class TesterTest : TestCase() {
      * the files the program is made of, which are put in the directory of the task.
      */
     private fun <T> external(taskClass: Class<*>, command: String?, files: Map<String, String>, vararg tests: Test,
-                             check: (ok: Boolean, output: String, directory: File) -> T): T {
+                             check: (ok: Boolean, output: String, directory: File) -> T): T =
+        interacted(taskClass, ExternalInteractor::class.java, command, files, *tests, check = check)
+
+    /** The same with any interactor: the tester is run, and what it printed is given with its verdict. */
+    private fun <T> interacted(taskClass: Class<*>, interactor: Class<*>, command: String?, files: Map<String, String>,
+                               vararg tests: Test, check: (ok: Boolean, output: String, directory: File) -> T): T {
         val directory = Files.createTempDirectory("chelper-tester").toFile()
         val file = File(directory, "task.json")
         TaskFiles.save(file, Task(
             taskClass.simpleName, TestType.SINGLE, StreamConfiguration.STANDARD, StreamConfiguration.STANDARD, tests,
             "src/" + directory.name, "", "Main", taskClass.name, TokenChecker::class.java.name, "", arrayOf<String>(),
             null, "", true, Reader::class.java.name, Printer::class.java.name, false, false, null,
-            true, ExternalInteractor::class.java.name
+            true, interactor.name
         ).setExternalInteractor(command))
         for ((name, text) in files) {
             File(directory, name).writeText(text)
@@ -601,7 +696,19 @@ sys.exit(0 if sys.stdin.readline().strip() == open(sys.argv[1][9:]).read().strip
         }
         external(DoubleTask::class.java, "python3 'interactor.py", mapOf(), Test("21\n", null)) { ok, output, _ ->
             assertFalse(output, ok)
-            assertTrue(output, output.contains("is not a command: no closing quotation"))
+            assertTrue(output, output.contains("Wrong Answer (externalInteractor of task.json is not a command: no closing quotation)"))
+        }
+        if (unix) {
+            // a backslash makes the next character an ordinary one, a space here; in double quotes only a "
+            // or a backslash, and not at all in single ones
+            val escaped = """
+import sys
+assert sys.argv[1:4] == ['a b', 'say "hi" c:\\d', '\\"'], sys.argv
+print(int(open(sys.argv[4]).read()))
+sys.stdin.readline()
+"""
+            external(DoubleTask::class.java, "python3 by\\ name.py a\\ b \"say \\\"hi\\\" c:\\\\d\" '\\\"' {input}",
+                mapOf("by name.py" to escaped), Test("21\n", null)) { ok, output, _ -> assertTrue(output, ok) }
         }
         if (unix) {
             // a program named with a path is the one in the directory of the task
@@ -666,15 +773,20 @@ if got != str(2 * int(n)):
             return
         }
         TwiceTask.multi = false
-        // the first run has ended by itself, and well: the interactor is still listened to for a while
-        external(TwiceTask::class.java, "python3 twice.py 0.7 {input}", mapOf("twice.py" to twice), Test("5\n", null)) { ok, output, _ ->
+        // The time it has is 4 s here, see the top of the class, and it is stopped two such times after
+        // its input was ended. The one that asks in time does so after a fortieth of the time it has; the
+        // one that is late in the middle of what is left to it then, 4 s from either end: a machine with
+        // much else to do does not change either verdict.
+        val late = timeLimit * 2 / 1000.0
+        // The first run has ended by itself, and well: the interactor is still listened to for a while
+        external(TwiceTask::class.java, "python3 twice.py 0.1 {input}", mapOf("twice.py" to twice), Test("5\n", null)) { ok, output, _ ->
             assertTrue(output, ok)
             assertTrue(output, output.contains("--- run 2 ---"))
         }
         // and then it is not: its input has ended, and asking after that is too late
-        external(TwiceTask::class.java, "python3 twice.py 3 {input}", mapOf("twice.py" to twice), Test("5\n", null)) { ok, output, _ ->
+        external(TwiceTask::class.java, "python3 twice.py $late {input}", mapOf("twice.py" to twice), Test("5\n", null)) { ok, output, _ ->
             assertFalse(output, ok)
-            assertTrue(output, output.contains("Wrong Answer (##chelper next came too late: run 1 had ended more than 2 s before"))
+            assertTrue(output, output.contains("Wrong Answer (##chelper next came too late: run 1 had ended more than "))
             assertFalse(output, output.contains("--- run 2 ---"))
         }
         // one that neither asks nor ends is not waited for for ever
@@ -683,7 +795,82 @@ if got != str(2 * int(n)):
         external(TwiceTask::class.java, "python3 deaf.py", mapOf("deaf.py" to deaf), Test("5\n", null)) { ok, output, _ ->
             assertFalse(output, ok)
             assertTrue(output, output.contains("Wrong Answer (the solution has ended and the interactor has not)"))
-            assertTrue("took ${System.currentTimeMillis() - started} ms", System.currentTimeMillis() - started < 20000)
+            // the time it has to ask and twice that more: 12 s
+            assertTrue("took ${System.currentTimeMillis() - started} ms", System.currentTimeMillis() - started < 60000)
+        }
+    }
+
+    fun testEndOfARunIsALineOfItsOwn() {
+        if (!hasPython()) {
+            return
+        }
+        // the first run does not end its line: "##chelper end" comes on the next one all the same, and
+        // an interactor that waits for that line is not left waiting
+        bounded(120) {
+            external(UnendedLineTask::class.java, "python3 twice.py early {input}", mapOf("twice.py" to twice), Test("5\n", null)) { ok, output, _ ->
+                assertTrue(output, ok)
+                val dialogue = output.lines().filter { it.startsWith("< ") || it.startsWith("> ") || it.startsWith("--- ") }
+                assertEquals(output, listOf("< first", "< 5", "> xxxxx", "--- run 2 ---", "< second", "< xxxxx", "> 10"), dialogue)
+            }
+        }
+    }
+
+    fun testRunThatDoesNotEndIsNotWaitedForForEver() {
+        // an interactor of one's own starts the solution again, and the run before makes nothing of the end
+        // of its input: 5 s here, 30 s if the tester did not take the wait from the test
+        bounded(180) {
+            interacted(DeafTask::class.java, RestartingInteractor::class.java, null, mapOf(), Test("21\n", null)) { ok, output, _ ->
+                assertFalse(output, ok)
+                assertTrue(output, output.contains("RunTime Error (run 1 of the solution did not end)"))
+                assertFalse(output, output.contains("--- run 2 ---"))
+            }
+        }
+        if (!hasPython()) {
+            return
+        }
+        // a program of the setters asks for the next run with "##chelper next"
+        bounded(180) {
+            external(DeafTask::class.java, "python3 twice.py early {input}", mapOf("twice.py" to twice), Test("5\n", null)) { ok, output, _ ->
+                assertFalse(output, ok)
+                assertTrue(output, output.contains("RunTime Error (run 1 of the solution did not end)"))
+                assertFalse(output, output.contains("--- run 2 ---"))
+            }
+        }
+        // a testing tool starts the solution a second time while the first is still there
+        val again = """
+import subprocess, sys
+n = sys.stdin.read().split()[0]
+runs = []
+for number in range(2):
+    run = subprocess.Popen(sys.argv[1:], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    run.stdin.write(n + "\n")
+    run.stdin.flush()
+    run.stdout.readline()
+    runs.append(run)
+for run in runs:
+    run.stdin.close()
+    run.wait()
+"""
+        bounded(180) {
+            external(DeafTask::class.java, "python3 again.py {solution}", mapOf("again.py" to again), Test("21\n", null)) { ok, output, _ ->
+                assertFalse(output, ok)
+                assertTrue(output, output.contains("RunTime Error (run 1 of the solution did not end)"))
+            }
+        }
+    }
+
+    fun testTestingToolThatDoesNotEndIsStopped() {
+        if (!hasPython()) {
+            return
+        }
+        // it may run for 10 s here, for 30 s if the tester did not take the wait from the test
+        val forever = "import time\nprint('started', flush=True)\ntime.sleep(600)\n"
+        bounded(180) {
+            external(DoubleTask::class.java, "python3 forever.py {solution}", mapOf("forever.py" to forever), Test("21\n", null)) { ok, output, _ ->
+                assertFalse(output, ok)
+                assertTrue(output, output.lines().contains("started"))
+                assertTrue(output, output.contains("Wrong Answer (the testing tool did not end in "))
+            }
         }
     }
 
@@ -802,8 +989,9 @@ sys.exit(0 if second.strip() == str(2 * int(n)) else "the second run printed " +
         thread.join(30000)
         assertFalse("the tester is still waiting", thread.isAlive)
         assertEquals(false, result)
-        // two seconds for the copying threads and two for the solution, plus slack
-        assertTrue("took ${System.currentTimeMillis() - started} ms", System.currentTimeMillis() - started < 8000)
+        // two seconds for the copying threads and two for the solution: the thread above is given seven
+        // times that, and what is measured here six
+        assertTrue("took ${System.currentTimeMillis() - started} ms", System.currentTimeMillis() - started < 25000)
     }
 
     fun testExternalTestingTool() {

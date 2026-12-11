@@ -62,14 +62,16 @@ intellijPlatform {
     // ./gradlew publishPlugin, see .github/workflows/publish.yml: the token of JetBrains Marketplace, and the
     // channel, "beta" for one that only those who added the beta repository get; no channel is a release
     publishing {
-        token = providers.environmentVariable("PUBLISH_TOKEN")
+        token = providers.environmentVariable("PUBLISH_TOKEN").filter { it.isNotBlank() }
         channels = providers.gradleProperty("chelperChannel").map { listOf(it) }.orElse(emptyList())
     }
     // signed when the certificate is given (Base64 of the files, as the Marketplace documentation has it)
     signing {
-        certificateChain = providers.environmentVariable("CERTIFICATE_CHAIN")
-        privateKey = providers.environmentVariable("PRIVATE_KEY")
-        password = providers.environmentVariable("PRIVATE_KEY_PASSWORD")
+        // a secret that is not set arrives as an empty text: that is no certificate, and nothing is signed
+        fun given(name: String) = providers.environmentVariable(name).filter { it.isNotBlank() }
+        certificateChain = given("CERTIFICATE_CHAIN")
+        privateKey = given("PRIVATE_KEY")
+        password = given("PRIVATE_KEY_PASSWORD")
     }
     pluginVerification {
         ides {

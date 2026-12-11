@@ -65,8 +65,12 @@ object RustSupport {
         val created = try {
             RustTasks.create(workspace, task, interaction, command)
         } catch (e: Exception) {
-            Messenger.publishMessage("Could not create the task: ${e.message}", NotificationType.ERROR)
+            Messenger.publishMessage("Could not create the task: ${Messenger.escape(e.message)}", NotificationType.ERROR)
             return
+        }
+        // the task is there; what could not be done about its interactor is for the user to see to
+        for (problem in created.problems) {
+            Messenger.publishMessage(Messenger.escape(problem), NotificationType.WARNING)
         }
         // the disk is looked at here, off the UI thread; the UI thread only opens what was found
         workspace.virtualFile(workspace.root.resolve(workspace.language.manifest))?.let { VfsUtil.markDirtyAndRefresh(true, false, false, it) }

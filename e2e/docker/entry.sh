@@ -42,7 +42,8 @@ vscode() {
     step vscode-smoke bash -c 'cd vscode && npm run smoke'
 }
 smoke() {
-    [ -f build/distributions/chelper-5.0.0.zip ] || step plugin-zip ./gradlew --no-daemon buildPlugin
+    # the plugin the IDEs get is built from these sources, not one that happens to be there
+    step plugin-zip ./gradlew --no-daemon buildPlugin
     step ide-smoke ./gradlew --no-daemon -p smoke test "$@"
     grep -h '^\s*\[smoke\].*\(passed,\|FAILED\)' "$OUT/ide-smoke.log" | sed 's/^\s*/    /'
 }

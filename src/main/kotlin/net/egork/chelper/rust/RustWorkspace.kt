@@ -19,7 +19,15 @@ import java.nio.file.Path
  * the project's chelper.properties, see [RustSettings]; the defaults are the layout of a
  * rust-competitive-helper workspace (https://github.com/rust-competitive-helper/rust-competitive-helper).
  */
-class RustWorkspace private constructor(val project: Project, val rootPath: String, val settings: RustSettings) {
+class RustWorkspace private constructor(val project: Project, val rootPath: String, val settings: RustSettings,
+                                        /**
+                                         * Held while the workspace manifest, the task directories and the description of a task
+                                         * are being changed. It is the lock of the project, see [Holder.tasksLock]: the workspace
+                                         * object is made anew when the settings change, and what was started with the old one
+                                         * and what is started with the new one must not run at once. Nothing that holds it takes
+                                         * a read or write action or shows anything.
+                                         */
+                                        val tasksLock: Any) {
     val root: Path = Path.of(rootPath)
     val language: Language get() = settings.language
 
@@ -38,9 +46,6 @@ class RustWorkspace private constructor(val project: Project, val rootPath: Stri
 
     /** A task as the workspace manifest names it among its members. */
     fun member(task: String): String = "${settings.tasksDirectory}/$task"
-
-    /** Held while the workspace manifest and the task directories are being changed. */
-    val tasksLock = Any()
 
     /** Held while a task is built and the submission its build script wrote is read. */
     val buildLock = java.util.concurrent.locks.ReentrantLock()
@@ -191,6 +196,9 @@ class RustWorkspace private constructor(val project: Project, val rootPath: Stri
         @Volatile
         private var checked = 0L
 
+        /** The lock of every workspace object the project has had and will have, see [RustWorkspace.tasksLock]. */
+        val tasksLock = Any()
+
         init {
             // the settings are read again when their file changes, edited by hand or by another tool
             project.messageBus.connect(this).subscribe(com.intellij.openapi.vfs.VirtualFileManager.VFS_CHANGES,
@@ -213,7 +221,7 @@ class RustWorkspace private constructor(val project: Project, val rootPath: Stri
                 found?.let { return it }
                 val now = System.nanoTime()
                 if (checked == 0L || now - checked > 5_000_000_000L) {
-                    val detected = detect(project)
+                    val detected = detect(project, tasksLock)
                     found = detected
                     checked = now
                     if (detected != null && detected.settings.problems.isNotEmpty()) {
@@ -255,7 +263,7 @@ class RustWorkspace private constructor(val project: Project, val rootPath: Stri
          * a project of that language, if it has the manifest of one. One without that file is taken for a Rust project, with
          * the default settings, if it is laid out as those say.
          */
-        private fun detect(project: Project): RustWorkspace? {
+        private fun detect(project: Project, tasksLock: Any): RustWorkspace? {
             val base = project.basePath ?: return null
             return try {
                 val root = Path.of(base)
@@ -269,7 +277,7 @@ class RustWorkspace private constructor(val project: Project, val rootPath: Stri
                     RustSettings.languageOf(properties)?.takeIf { Files.isRegularFile(root.resolve(it.manifest)) }
                         ?.let { RustSettings(properties) }
                 } ?: return null
-                RustWorkspace(project, base.trimEnd('/'), settings)
+                RustWorkspace(project, base.trimEnd('/'), settings, tasksLock)
             } catch (e: Exception) {
                 null
             }

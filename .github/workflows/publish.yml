@@ -10,7 +10,7 @@
 # to be a number of its own that a later release is above: hence odd and even.) The plugin and the
 # extension get the version of the tag.
 #
-# What it needs, see the README: the secret PUBLISH_TOKEN (and CERTIFICATE_CHAIN, PRIVATE_KEY,
+# What it needs, see PUBLISHING.md: the secret PUBLISH_TOKEN (and CERTIFICATE_CHAIN, PRIVATE_KEY,
 # PRIVATE_KEY_PASSWORD to sign the plugin), a Trusted Publishing policy of the Visual Studio Marketplace
 # publisher for this workflow file, and the secret OVSX_TOKEN. A marketplace whose secret is not there is
 # passed over.
@@ -19,6 +19,10 @@ name: publish
 on:
   push:
     tags: ['v[0-9]+.[0-9]+.[0-9]+']
+
+# a job that needs more says so itself
+permissions:
+  contents: read
 
 jobs:
   version:
@@ -40,11 +44,6 @@ jobs:
   plugin:
     needs: [version, tests]
     runs-on: ubuntu-latest
-    env:
-      PUBLISH_TOKEN: ${{ secrets.PUBLISH_TOKEN }}
-      CERTIFICATE_CHAIN: ${{ secrets.CERTIFICATE_CHAIN }}
-      PRIVATE_KEY: ${{ secrets.PRIVATE_KEY }}
-      PRIVATE_KEY_PASSWORD: ${{ secrets.PRIVATE_KEY_PASSWORD }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -55,6 +54,12 @@ jobs:
       - name: Build
         run: ./gradlew buildPlugin -PchelperVersion=${{ needs.version.outputs.version }}
       - name: Publish to JetBrains Marketplace
+        # the secrets are for this step alone
+        env:
+          PUBLISH_TOKEN: ${{ secrets.PUBLISH_TOKEN }}
+          CERTIFICATE_CHAIN: ${{ secrets.CERTIFICATE_CHAIN }}
+          PRIVATE_KEY: ${{ secrets.PRIVATE_KEY }}
+          PRIVATE_KEY_PASSWORD: ${{ secrets.PRIVATE_KEY_PASSWORD }}
         if: env.PUBLISH_TOKEN != ''
         run: >
           ./gradlew publishPlugin -PchelperVersion=${{ needs.version.outputs.version }}
@@ -72,7 +77,6 @@ jobs:
       # what the Visual Studio Marketplace takes instead of a token: who this workflow is
       id-token: write
     env:
-      OVSX_TOKEN: ${{ secrets.OVSX_TOKEN }}
       PRE_RELEASE: ${{ needs.version.outputs.beta == 'true' && '--pre-release' || '' }}
     defaults:
       run:
@@ -82,14 +86,18 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - run: npm ci
+      # nothing of what is installed runs code of its own in a job that can publish
+      - run: npm ci --ignore-scripts
       - run: npm version --no-git-tag-version --allow-same-version ${{ needs.version.outputs.version }}
       - name: Package
-        run: npx @vscode/vsce package --no-dependencies $PRE_RELEASE --out chelper.vsix
+        run: npx --yes @vscode/vsce@4.1.1 package --no-dependencies $PRE_RELEASE --out chelper.vsix
       - name: Publish to the Visual Studio Marketplace
         if: vars.VSCODE_MARKETPLACE == 'true'
-        run: npx @vscode/vsce publish --oidc --packagePath chelper.vsix
+        # --oidc came with vsce 4: the one the project is developed with is older
+        run: npx --yes @vscode/vsce@4.1.1 publish --oidc --packagePath chelper.vsix
       - name: Publish to Open VSX
+        env:
+          OVSX_TOKEN: ${{ secrets.OVSX_TOKEN }}
         if: env.OVSX_TOKEN != ''
         run: npx ovsx publish chelper.vsix -p "$OVSX_TOKEN" $PRE_RELEASE
       - uses: actions/upload-artifact@v4

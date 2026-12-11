@@ -189,12 +189,12 @@ class PythonTaskTest : JavaCodeInsightFixtureTestCase() {
         return own + ((component as? java.awt.Container)?.components?.flatMap { texts(it) } ?: emptyList())
     }
 
-    /** Whether tasks can be run here for real. */
-    private fun canRun(): Boolean = try {
-        ProcessBuilder("python3", "--version").redirectErrorStream(true).start().also { it.inputStream.readBytes() }.waitFor() == 0
-    } catch (e: Exception) {
-        false
-    }
+    /**
+     * Whether tasks can be run here for real: Python is there, under the command the plugin runs for the
+     * project. If it is not, that is said, see [missing].
+     */
+    private fun canRun(): Boolean =
+        !missing("${javaClass.simpleName}.$name: running a task for real", Tools.noPython(RustWorkspace.of(project)))
 
     /** Runs a command in the project, as the IDE does; returns what it printed. */
     private fun run(command: List<String>, succeeds: Boolean = true, environment: Map<String, String> = emptyMap()): String {

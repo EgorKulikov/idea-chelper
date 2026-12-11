@@ -12,8 +12,10 @@ import java.net.Socket;
 import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Deque;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -24,20 +26,40 @@ import java.util.Map;
  * does. It follows the contract the testers of the other languages follow (e2e/INTERACTION.md of the
  * plugin); the differences come from the solution being a thread of this process and not a program:
  * <ul>
- * <li>the tester knows no time limit, so no run is stopped for taking too long, and where the contract
- * waits for a time limit ({@link #TIME_LIMIT}) stands for it;</li>
+ * <li>the tester knows no time limit, so no run is stopped for taking too long while it is talked to, and
+ * where the contract waits for a time limit {@link #TIME_LIMIT} stands for it;</li>
  * <li>a run that "ends with an error" is one that threw;</li>
+ * <li>a run that was given the end of its input, the next one being asked for, and has not ended
+ * {@link SolutionRunner#RUN_END_TIMEOUT} later never will: the test fails with "run N of the solution did
+ * not end", a RunTime Error, there being no Time Limit among the verdicts here;</li>
  * <li>a testing tool is given a small python script as the solution, which passes everything on to this
- * process, and the dialogue it has with the solution is shown.</li>
+ * process, and the dialogue it has with the solution is shown;</li>
+ * <li>a testing tool may run for {@link #TOOL_LIMIT}, which is the contract's "ten times the time limit and
+ * ten seconds more" with {@link #TIME_LIMIT} for the time limit; one that has not ended by then is stopped,
+ * and that is a wrong answer;</li>
+ * <li>a testing tool that ends with 0 without ever having started the solution is a wrong answer here,
+ * "the testing tool ended without running the solution", where the other testers, which do not see whether
+ * the solution was started, accept: this is meant, a solution that was not run has not passed a test.</li>
  * </ul>
+ * The waits are constants of the classes; each can be set with a system property, which is read once, when
+ * the class is loaded: chelper.tester.timeLimit, chelper.tester.toolLimit and chelper.tester.runEnd, all in
+ * milliseconds.
  */
 final class ExternalProgram {
     static final String NEXT = "##chelper next";
     static final String END = "##chelper end";
-    /** What stands for the time limit of the task, ms. */
-    static final long TIME_LIMIT = 2000;
-    /** How long an interactor that was given the end of its input may go on, ms. */
-    static final long PATIENCE = 4000;
+    /**
+     * What stands for the time limit of the task, ms: how long an interactor has to ask for the next run
+     * after a run that ended by itself. The system property chelper.tester.timeLimit sets another.
+     */
+    static final long TIME_LIMIT = Math.max(1, Long.getLong("chelper.tester.timeLimit", 2000));
+    /** How long an interactor that was given the end of its input may go on, ms: two time limits. */
+    static final long PATIENCE = 2 * TIME_LIMIT;
+    /**
+     * How long a testing tool may run, ms: ten times the time limit and ten seconds more. The system
+     * property chelper.tester.toolLimit sets another.
+     */
+    static final long TOOL_LIMIT = Math.max(1, Long.getLong("chelper.tester.toolLimit", 10 * TIME_LIMIT + 10000));
     private static final int REASON_LIMIT = 2000;
     private static final String[] FILES = {"{input}", "{output}", "{answer}"};
     private static final String SOLUTION = "{solution}";
@@ -54,7 +76,7 @@ final class ExternalProgram {
         try {
             arguments = split(commandLine);
         } catch (IllegalArgumentException e) {
-            return new Verdict(Verdict.VerdictType.WA, "externalInteractor of the task is not a command: "
+            return new Verdict(Verdict.VerdictType.WA, "externalInteractor of task.json is not a command: "
                     + e.getMessage());
         }
         // the files of the test, for the time of the test: outside the task, which is not to be littered
@@ -87,21 +109,35 @@ final class ExternalProgram {
         }
     }
 
-    /** The arguments of a command line, split the way a shell splits it: quotes keep an argument together. */
+    /** The arguments of a command line, split as {@link #split(String, boolean)} does it for this system. */
     static List<String> split(String line) {
-        // where a backslash is what paths are written with, it is nothing else
-        boolean escapes = File.separatorChar != '\\';
+        return split(line, File.separatorChar == '\\');
+    }
+
+    /**
+     * The arguments of a command line, split the way a shell splits it: quotes keep an argument together.
+     * What is in single quotes is taken as it is. A backslash makes the next character an ordinary one, in
+     * double quotes only a " or a backslash; on Windows, where paths are written with it, only a " ever.
+     */
+    static List<String> split(String line, boolean windows) {
         List<String> arguments = new ArrayList<String>();
         StringBuilder current = null;
         char quote = 0;
         for (int i = 0; i < line.length(); i++) {
             char c = line.charAt(i);
-            boolean last = i + 1 == line.length();
+            char next = i + 1 == line.length() ? 0 : line.charAt(i + 1);
+            if (c == '\\' && quote != '\'' && next != 0
+                    && (next == '"' || !windows && (quote == 0 || next == '\\'))) {
+                if (current == null) {
+                    current = new StringBuilder();
+                }
+                current.append(next);
+                i++;
+                continue;
+            }
             if (quote != 0) {
                 if (c == quote) {
                     quote = 0;
-                } else if (escapes && c == '\\' && quote == '"' && !last && "\"\\".indexOf(line.charAt(i + 1)) != -1) {
-                    current.append(line.charAt(++i));
                 } else {
                     current.append(c);
                 }
@@ -119,8 +155,6 @@ final class ExternalProgram {
             }
             if (c == '"' || c == '\'') {
                 quote = c;
-            } else if (escapes && c == '\\' && !last) {
-                current.append(line.charAt(++i));
             } else {
                 current.append(c);
             }
@@ -176,10 +210,37 @@ final class ExternalProgram {
     }
 
     private static String quoted(String argument) {
+        return quoted(argument, File.separatorChar == '\\');
+    }
+
+    /** An argument as it is written in a command line that is one string. */
+    static String quoted(String argument, boolean windows) {
         if (argument.matches("[\\w@%+=:,./\\\\-]+")) {
             return argument;
         }
-        return File.separatorChar == '\\' ? "\"" + argument + "\"" : "'" + argument.replace("'", "'\\''") + "'";
+        if (!windows) {
+            return "'" + argument.replace("'", "'\\''") + "'";
+        }
+        // as the programs of Windows read it: a " is written with a backslash, and the backslashes that
+        // come before one, or before the quote that closes the argument, twice
+        StringBuilder result = new StringBuilder("\"");
+        int backslashes = 0;
+        for (int i = 0; i < argument.length(); i++) {
+            char c = argument.charAt(i);
+            if (c == '\\') {
+                backslashes++;
+                continue;
+            }
+            for (int j = 0; j < (c == '"' ? 2 * backslashes + 1 : backslashes); j++) {
+                result.append('\\');
+            }
+            backslashes = 0;
+            result.append(c);
+        }
+        for (int j = 0; j < 2 * backslashes; j++) {
+            result.append('\\');
+        }
+        return result.append('"').toString();
     }
 
     private static void delete(File file) {
@@ -219,6 +280,8 @@ final class ExternalProgram {
         volatile boolean failed;
         /** Whether the next run was asked for. */
         volatile boolean asked;
+        /** Whether what it printed last is a line that has not ended. */
+        volatile boolean inLine;
 
         Run(int number, SolutionRunner.Interaction interaction) {
             this.number = number;
@@ -292,6 +355,9 @@ final class ExternalProgram {
             try {
                 int read;
                 while ((read = run.interaction.fromSolution.read(buffer)) != -1) {
+                    if (read > 0) {
+                        run.inLine = buffer[read - 1] != '\n';
+                    }
                     // an interactor that has ended is not listening: the solution prints on all the same
                     listening = listening && send(buffer, read);
                 }
@@ -400,6 +466,7 @@ final class ExternalProgram {
                 run.asked = true;
             }
             close(run.interaction.toSolution);
+            long asked = System.nanoTime();
             while (run.thread.isAlive()) {
                 try {
                     run.thread.join(50);
@@ -410,17 +477,29 @@ final class ExternalProgram {
                 if (failure != null || !process.isAlive()) {
                     return false;
                 }
+                // and a run that makes nothing of the end of its input is not waited for for ever
+                if (since(asked) > SolutionRunner.RUN_END_TIMEOUT) {
+                    fail(Verdict.VerdictType.RTE, SolutionRunner.didNotEnd(run.number));
+                    return false;
+                }
             }
             if (run.failed) {
                 fail(Verdict.VerdictType.RTE, name(run, "the solution failed"));
                 return false;
             }
-            send((END + "\n").getBytes(StandardCharsets.ISO_8859_1), END.length() + 1);
+            // the line is a line of its own, also after a run that did not end its last one
+            byte[] line = ((run.inLine ? "\n" : "") + END + "\n").getBytes(StandardCharsets.ISO_8859_1);
+            send(line, line.length);
             synchronized (lock) {
                 if (failure != null) {
                     return false;
                 }
-                startRun();
+                try {
+                    startRun();
+                } catch (SolutionRunner.RunDidNotEnd e) {
+                    fail(Verdict.VerdictType.RTE, e.getMessage());
+                    return false;
+                }
             }
             return true;
         }
@@ -474,7 +553,12 @@ final class ExternalProgram {
                     }
                     Thread.sleep(1);
                 }
-                talker.join();
+                // what the interactor printed last is passed on; something it started that still holds
+                // what it printed to is not waited for
+                talker.join(SolutionRunner.PUMP_TIMEOUT);
+                if (talker.isAlive()) {
+                    close(current.interaction.toSolution);
+                }
                 // what the solution makes of the end of its input, within reason
                 current.thread.join(SolutionRunner.PUMP_TIMEOUT);
             } finally {
@@ -541,8 +625,9 @@ final class ExternalProgram {
             } catch (IOException e) {
                 return new Verdict(Verdict.VerdictType.WA, "the testing tool could not be started: " + e.getMessage());
             }
-            // what the tool prints is shown, and the end of it is the reason of its verdict
-            final StringBuilder printed = new StringBuilder();
+            // what the tool prints is shown, and the end of it is the reason of its verdict: the last three
+            // lines that are not empty, each no longer than a reason is
+            final Deque<String> last = new ArrayDeque<String>();
             Thread shown = new Thread(new Runnable() {
                 @Override
                 public void run() {
@@ -569,10 +654,13 @@ final class ExternalProgram {
                     line.reset();
                     log.println(text);
                     log.flush();
-                    synchronized (printed) {
-                        printed.append(text).append('\n');
-                        if (printed.length() > 2 * REASON_LIMIT) {
-                            printed.delete(0, printed.length() - REASON_LIMIT);
+                    if (text.trim().isEmpty()) {
+                        return;
+                    }
+                    synchronized (last) {
+                        last.add(text.length() > REASON_LIMIT ? text.substring(0, REASON_LIMIT) + "..." : text);
+                        if (last.size() > 3) {
+                            last.remove();
                         }
                     }
                 }
@@ -584,11 +672,19 @@ final class ExternalProgram {
             SolutionRunner.Interaction interaction = null;
             Thread toSolution = null;
             Thread toTool = null;
+            // why the tool was not waited for to the end, if it was not
+            Verdict given = null;
+            long started = System.nanoTime();
             try {
                 server.setSoTimeout(20);
                 while (process.isAlive()) {
                     if (Thread.interrupted()) {
                         throw new InterruptedException();
+                    }
+                    if (since(started) > TOOL_LIMIT) {
+                        given = new Verdict(Verdict.VerdictType.WA, "the testing tool did not end in "
+                                + String.format(Locale.US, "%.1f", TOOL_LIMIT / 1000.) + " s and was stopped");
+                        break;
                     }
                     Socket next;
                     try {
@@ -603,11 +699,18 @@ final class ExternalProgram {
                     }
                     socket = next;
                     runs++;
-                    interaction = runner.run();
+                    try {
+                        interaction = runner.run();
+                    } catch (SolutionRunner.RunDidNotEnd e) {
+                        // the run before this one makes nothing of the end of its input
+                        given = new Verdict(Verdict.VerdictType.RTE, e.getMessage());
+                        interaction = null;
+                        break;
+                    }
                     toTool = SolutionRunner.pump(interaction.fromSolution, new SolutionRunner.SocketOutput(socket));
                     toSolution = SolutionRunner.pump(socket.getInputStream(), interaction.toSolution);
                 }
-                if (interaction != null) {
+                if (interaction != null && given == null) {
                     toSolution.join(SolutionRunner.PUMP_TIMEOUT);
                     interaction.toSolution.close();
                     toTool.join(SolutionRunner.PUMP_TIMEOUT);
@@ -624,21 +727,24 @@ final class ExternalProgram {
             }
             int status = process.waitFor();
             shown.join(SolutionRunner.PUMP_TIMEOUT);
+            if (given != null) {
+                if (given.type == Verdict.VerdictType.WA) {
+                    // the tool was stopped: what the solution makes of that is not what the test is about
+                    settle(runner);
+                }
+                return given;
+            }
             if (status != 0) {
                 settle(runner);
-                List<String> lines = new ArrayList<String>();
-                synchronized (printed) {
-                    for (String line : printed.toString().split("\n")) {
-                        if (!line.trim().isEmpty()) {
-                            lines.add(line);
-                        }
-                    }
-                }
                 // the end is where tools say what was wrong
-                String reason = String.join("\n", lines.subList(Math.max(0, lines.size() - 3), lines.size()));
+                String reason;
+                synchronized (last) {
+                    reason = String.join("\n", last);
+                }
                 return new Verdict(Verdict.VerdictType.WA, reason.isEmpty() ? "testing tool: " + exitCode(status) : reason);
             }
             if (runs == 0) {
+                // meant so, see the comment of the class: the other testers cannot tell, and accept
                 return new Verdict(Verdict.VerdictType.WA, "the testing tool ended without running the solution");
             }
             return Verdict.OK;

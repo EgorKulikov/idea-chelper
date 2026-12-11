@@ -6,10 +6,10 @@ import { LANGUAGES, Language, SETTINGS_FILE, Settings, Workspace, isFile, readOr
 import { Properties } from './properties';
 import * as tasks from './tasks';
 import * as starter from './starter';
-import { SUBMITTER_SITES, builtDirectory, debugBuildCommand, debugConfiguration, runCommand, splitArguments,
+import { SUBMITTER_SITES, builtDirectory, debugBuildCommand, debugConfiguration, kill, runCommand, splitArguments,
     submissionCommand, testerEnvironment, testsCommand } from './commands';
 import { Listener } from './listener';
-import { Testing, kill } from './testing';
+import { Testing } from './testing';
 import { plain } from './teamcity';
 
 /**
@@ -191,15 +191,24 @@ function updateStatus(): void {
 
 // ---- tasks ----
 
-async function createAndOpen(workspace: Workspace, description: tasks.Description): Promise<void> {
+/**
+ * Makes a task and opens its solution. How the task is interacted with is New Task's to say; a task from
+ * the browser comes with its description only, see tasks.create.
+ */
+async function createAndOpen(workspace: Workspace, description: tasks.Description, interaction?: tasks.Interaction,
+                             command = ''): Promise<void> {
     let created: tasks.Created;
     try {
-        created = tasks.create(workspace, description);
+        created = tasks.create(workspace, description, interaction, command);
     } catch (error) {
         report(error, 'Could not create the task');
         return;
     }
     testing?.refresh();
+    if (created.problems.length > 0) {
+        // the task is there, without all of the interactor it was to have
+        vscode.window.showWarningMessage(`Task ${created.task} was created, but: ${created.problems.join('\n')}`);
+    }
     await open(workspace.mainFile(created.task), created.line, created.column);
     if (!created.existed) {
         vscode.window.setStatusBarMessage(`CHelper: task ${created.task} created`, 5000);
@@ -229,9 +238,7 @@ async function newTask(): Promise<void> {
     }
     const task = tasks.manualTask(name.trim(), type.id, chosen.interaction !== 'NONE' && chosen.interaction !== 'RUN_TWICE', 1);
     // what the task is given once it is there, see tasks.create
-    task.interaction = chosen.interaction;
-    task.externalInteractor = chosen.command;
-    await createAndOpen(workspace, task);
+    await createAndOpen(workspace, task, chosen.interaction, chosen.command);
 }
 
 /**
@@ -391,8 +398,15 @@ async function toggleRelease(): Promise<void> {
 
 // ---- running ----
 
-/** Runs the current task on its tests, or stress tests it. Resolves to whether everything passed. */
-async function run(stress: boolean): Promise<boolean> {
+/**
+ * Runs the current task on its tests, or stress tests it. Resolves to whether everything passed. If the
+ * task is running already, this is that run: nothing is started, and it resolves to what that run comes to.
+ *
+ * A task that is interactive with no interactor reads what is typed, and nothing can be typed to a run
+ * in the Testing view. Run Task starts such a task in a terminal instead, as CHelper: Run Task in
+ * Terminal does, and resolves to undefined: there is no result to give.
+ */
+async function run(stress: boolean): Promise<boolean | undefined> {
     const workspace = requireProject();
     const task = workspace && await requireTask(workspace);
     if (!workspace || !task) {
@@ -413,6 +427,11 @@ async function run(stress: boolean): Promise<boolean> {
         }
     }
     lastTask = task;
+    if (!stress && tasks.interaction(workspace, task).interaction === 'CONSOLE') {
+        vscode.window.setStatusBarMessage(`CHelper: ${task} reads what you type, so it is run in a terminal`, 8000);
+        await terminalRun(workspace, task);
+        return undefined;
+    }
     vscode.commands.executeCommand('workbench.panel.testResults.view.focus');
     return await testing?.start(task, stress) ?? false;
 }
@@ -432,7 +451,11 @@ async function runInTerminal(): Promise<void> {
         return;
     }
     await vscode.workspace.saveAll(false);
-    await inTerminal(workspace, task, runCommand(workspace, task, tasks.load(workspace, task)),
+    await terminalRun(workspace, task);
+}
+
+function terminalRun(workspace: Workspace, task: string): Thenable<vscode.TaskExecution> {
+    return inTerminal(workspace, task, runCommand(workspace, task, tasks.load(workspace, task)),
         testerEnvironment(workspace, task, { report: false }));
 }
 
@@ -749,8 +772,13 @@ async function toggleListener(): Promise<void> {
 
 /** What the extension shows of itself to who activates it: its own tests ask it what a run ended with. */
 export interface Api {
-    /** The tests that failed in the run that was started last, each as `<task>/<test>`. */
+    /**
+     * The tests that failed in the run that was started last, each as `<task>/<test>`; of a run of several
+     * tasks, the ones of them all.
+     */
     failedTests(): string[];
+    /** The tests that were reported to the Testing view as passed in that run, named the same way. */
+    passedTests(): string[];
 }
 
 export async function activate(context: vscode.ExtensionContext): Promise<Api> {
@@ -763,7 +791,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<Api> {
     listener = new Listener(task => {
         const workspace = project();
         if (workspace !== null) {
-            createAndOpen(workspace, tasks.fromOutside(task));
+            // the description only: how a task is interacted with, a command that is run, is not for a request to say
+            createAndOpen(workspace, task);
         }
     });
     testing = new Testing(project, (task, test) => debug(task, test));
@@ -804,7 +833,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<Api> {
             }
         }));
     await projectChanged();
-    return { failedTests: () => [...(testing?.lastFailed ?? [])] };
+    return { failedTests: () => [...(testing?.lastFailed ?? [])], passedTests: () => [...(testing?.lastPassed ?? [])] };
 }
 
 export function deactivate(): void {

@@ -81,3 +81,28 @@ run is then given too after `second`.
   the order it was printed. One named with a path is looked for in the directory of the task, a bare name
   on the PATH.
 - An interactor that cannot be started, or does not end after the solution has, is a wrong answer saying so.
+- `externalInteractor` is split as a POSIX shell splits it: single quotes are literal; inside double quotes
+  a backslash escapes only `"` and `\`; outside quotes it escapes the next character. On Windows a backslash
+  is literal except before `"`. An unmatched quote makes every test a Wrong Answer
+  "externalInteractor of task.json is not a command: …".
+- `externalInteractor` is the property of that name of the root object of task.json only.
+- `tests/<name>.out` of a test is removed when the test starts, for every kind of task; it is written for a
+  classic task as before, for a run twice task only when the part accepted (the last run's output), and
+  never for a testing tool.
+- A program of the setters (testing tool, external interactor) is started in a process group of its own (a
+  job on Windows), and the group is killed when the program ends or is stopped, on every path.
+- After a program has ended, what it printed is read for at most one second more: a test always ends with
+  a verdict, also when a program that was started by the solution, the interactor or the tool keeps a pipe open.
+- The standard output and the standard error of a testing tool are one stream, so "the last three lines"
+  are in the order they were written.
+- A `##chelper next` is honoured also when the interactor ends before the run it ends has: the next run is
+  started and reads what the interactor printed after that line.
+- `##chelper end` is delivered under the limits: an interactor that does not read it is one that does not
+  end after the solution has.
+- When the solution failed (Runtime Error, Time Limit) and the interactor then does not end, the verdict
+  is the solution's failure.
+- A console run is a Runtime Error if the solution ends with a non-zero exit code, or does not end within
+  two seconds after the end of its input and is stopped.
+- The `tests` action (tasks kept as tests) never waits for typed input: a console task is skipped with a
+  line saying so, and every skipped task (also one with no program to run) is counted and named in the
+  summary, e.g. "All N tasks passed, M skipped: a, b" (for C++ the summary is ctest's "did not run" list).

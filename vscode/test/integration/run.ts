@@ -8,13 +8,17 @@ import { downloadAndUnzipVSCode, resolveCliPathFromVSCodeExecutablePath, runTest
  * Runs the scenario of ../e2e, see suite.ts, in a real Visual Studio Code: for Python, C++ and Rust, each
  * in a window of its own on an empty folder. The editor is downloaded the first time, to
  * ~/.cache/chelper-vscode-test, where the debugger extensions it is given and what cargo builds are kept
- * too. A language whose tools are not on this machine is skipped.
+ * too. A language whose tools are not on this machine is skipped, and so is what needs a debugger extension
+ * that could not be installed, each with a line that says so; with CHELPER_REQUIRE_TOOLS set to anything,
+ * as where everything is meant to be there, all of that fails the run instead, and so does a window that
+ * reported nothing.
  *
  * CHELPER_E2E_LANGUAGES=python,cpp runs only those. CHELPER_E2E_CPP_DEBUGGER=cpptools debugs C++ with the
  * C/C++ extension, in an editor that has no CodeLLDB, which is what the extension takes when it is there.
  */
 const CACHE = path.join(os.homedir(), '.cache', 'chelper-vscode-test');
 const LANGUAGES = ['python', 'cpp', 'rust'];
+const REQUIRE_TOOLS = (process.env.CHELPER_REQUIRE_TOOLS ?? '') !== '';
 
 /** The debugger extension the session of a language needs: CodeLLDB debugs C++ as well as Rust. */
 const DEBUGGERS: Record<string, string> = { python: 'ms-python.debugpy', cpp: 'vadimcn.vscode-lldb', rust: 'vadimcn.vscode-lldb' };
@@ -62,8 +66,9 @@ async function main(): Promise<void> {
     for (const language of asked) {
         const absent = missing(language);
         if (absent !== null) {
-            console.log(`[chelper e2e] ${language} IS SKIPPED: ${absent} not found on this machine`);
-            results.set(language, [{ step: 'everything', status: 'skipped', note: `${absent} not found on this machine` }]);
+            console.log(`[chelper e2e] ${language} ${REQUIRE_TOOLS ? 'FAILS' : 'IS SKIPPED'}: ${absent} not found on this machine`);
+            results.set(language, [{ step: 'everything', status: REQUIRE_TOOLS ? 'failed' : 'skipped',
+                note: `${absent} not found on this machine` + (REQUIRE_TOOLS ? ', and CHELPER_REQUIRE_TOOLS is set' : '') }]);
             continue;
         }
         const other = cpptools && language === 'cpp';
@@ -94,6 +99,7 @@ async function main(): Promise<void> {
                     CHELPER_E2E_WORK: work,
                     CHELPER_E2E_RESULT: result,
                     CHELPER_E2E_EXTENSIONS: problem ?? '',
+                    CHELPER_REQUIRE_TOOLS: process.env.CHELPER_REQUIRE_TOOLS ?? '',
                     // a new project builds its crates anew: with one place for all the runs, only the first is long
                     ...(language === 'rust' ? { CARGO_TARGET_DIR: process.env.CARGO_TARGET_DIR ?? path.join(CACHE, 'cargo-target') } : {}),
                 },
@@ -110,6 +116,13 @@ async function main(): Promise<void> {
         if (error !== undefined && !steps.some(step => step.status === 'failed')) {
             steps.push({ step: 'the window', status: 'failed', note: String(error) });
         }
+        if (steps.length === 0) {
+            // a window that ended well and said nothing ran nothing
+            steps.push({ step: 'everything', status: REQUIRE_TOOLS ? 'failed' : 'skipped', note: 'the window reported no steps' });
+        }
+        if (problem !== null && REQUIRE_TOOLS) {
+            steps.push({ step: 'the debugger extension', status: 'failed', note: problem });
+        }
         results.set(language, steps);
         if (!steps.some(step => step.status === 'failed')) {
             fs.rmSync(work, { recursive: true, force: true });
@@ -121,7 +134,8 @@ async function main(): Promise<void> {
     let failed = false;
     for (const [language, steps] of results) {
         for (const step of steps) {
-            failed = failed || step.status === 'failed';
+            // where the tools are required, a step that was left out is a step that did not pass
+            failed = failed || step.status === 'failed' || (REQUIRE_TOOLS && step.status !== 'passed');
             console.log(`[chelper e2e] ${language.padEnd(6)} ${step.step.padEnd(26)} ${step.status.toUpperCase()}` +
                 (step.note === undefined ? '' : ': ' + step.note.split('\n').slice(0, step.status === 'failed' ? 30 : 1).join('\n    ')));
         }

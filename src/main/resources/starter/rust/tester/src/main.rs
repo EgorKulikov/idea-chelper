@@ -35,13 +35,15 @@
 //     tool that starts the solution itself: the test is its input, what it prints is shown, it
 //     accepts by ending with 0 and the end of what it printed is the reason if it does not. It may
 //     run for ten times the time limit and ten seconds more; nothing is left in tests/<name>.out.
+//     It and what it starts are stopped together, when it ends and when it is stopped.
 //     Without {solution} it is used in the place of the interactor part, and is given the three
 //     files at the end of its command if the command names none of them.
 //  2. The part run_twice: an interactor. When it accepts, what the last run of the solution
 //     printed is the output of the test: checked by the checker or against the answer, and left
 //     in tests/<name>.out. The part interactor is not used then.
 //  3. The part interactor: its verdict is the verdict.
-//  4. "interactive" of task.json: the solution talks to you, what you type is what it reads.
+//  4. "interactive" of task.json: the solution talks to you, what you type is what it reads. A
+//     solution that ends with an error is a Runtime Error; nothing is checked otherwise.
 //  5. Otherwise the test is its input, and what it prints is checked.
 //
 // An interactor, a part or a program of the problem setters, can have the solution ended and
@@ -57,7 +59,9 @@
 //
 // "tests" runs the tasks that are kept as tests of the library. Such a task is a directory of the
 // tests directory with its task.json and tests/, and its programs are examples of the crate the
-// tests directory is in: examples/<task>.rs, examples/<task>_checker.rs and so on.
+// tests directory is in: examples/<task>.rs, examples/<task>_checker.rs and so on. A task that
+// cannot be run there, one that is talked to in the console or has no example, is skipped: a line
+// says so, and the summary counts it.
 //
 // Where the tasks and the kept tests are is what chelper.properties says. The tester ends with 0
 // if everything passed.
@@ -80,12 +84,12 @@ mod settings;
 mod task;
 mod test_set;
 
-use print::{ide_message, say, seconds, DEF, GREEN, RED};
+use print::{ide_message, say, seconds, BLUE, DEF, GREEN, RED};
 use settings::Settings;
 use std::ffi::OsString;
 use std::process::ExitCode;
 use std::time::Instant;
-use task::Task;
+use task::{Interaction, Task};
 use test_set::{run_tests, Request};
 
 const USAGE: &str = "usage:
@@ -173,11 +177,22 @@ fn tests(settings: &Settings, for_cargo: Vec<OsString>) -> bool {
     }
     let mut total = 0;
     let mut failed = Vec::new();
+    // a task that is not run is said to be, here and in the summary: it did not pass
+    let mut skipped = Vec::new();
+    let mut skip = |name: &str, why: &str| {
+        say(format!("{BLUE}skipped{DEF} {name}: {why}"));
+        ide_message("testIgnored", &[("name", name), ("message", why)]);
+        skipped.push(name.to_string());
+    };
     for name in &names {
         let Some(mut task) = Task::new(settings, name, &directory.join(name), &programs) else {
-            say(format!("{name} is skipped: it has a task.json, but there is no example {name}.rs"));
+            skip(name, &format!("it has a task.json, but there is no example {name}.rs"));
             continue;
         };
+        if matches!(task.interaction, Interaction::Console) {
+            skip(name, "the solution is talked to in the console, and nobody types here");
+            continue;
+        }
         total += 1;
         let started = Instant::now();
         // the IDE gets every test, in a suite of the task; you get the tests of a task that failed
@@ -201,10 +216,14 @@ fn tests(settings: &Settings, for_cargo: Vec<OsString>) -> bool {
             }
         }
     }
-    if failed.is_empty() {
-        say(format!("All {GREEN}{total}{DEF} tasks passed"));
+    let mut summary = if failed.is_empty() {
+        format!("All {GREEN}{total}{DEF} tasks passed")
     } else {
-        say(format!("{RED}{}/{total}{DEF} tasks failed: {}", failed.len(), failed.join(", ")));
+        format!("{RED}{}/{total}{DEF} tasks failed: {}", failed.len(), failed.join(", "))
+    };
+    if !skipped.is_empty() {
+        summary.push_str(&format!(", {BLUE}{} skipped{DEF}: {}", skipped.len(), skipped.join(", ")));
     }
+    say(summary);
     failed.is_empty()
 }

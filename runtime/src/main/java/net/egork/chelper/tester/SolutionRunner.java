@@ -40,6 +40,25 @@ public final class SolutionRunner {
         Verdict check(String input, String expected, String output) throws Exception;
     }
 
+    /**
+     * What {@link #run()} throws when the run before the one asked for was given the end of its input and
+     * did not end: the test is over, and the tester says so, "run N of the solution did not end".
+     */
+    public static final class RunDidNotEnd extends IllegalStateException {
+        private static final long serialVersionUID = 1L;
+        /** The run that did not end, counted from 1. */
+        public final int run;
+
+        RunDidNotEnd(int run) {
+            super(didNotEnd(run));
+            this.run = run;
+        }
+    }
+
+    static String didNotEnd(int run) {
+        return "run " + run + " of the solution did not end";
+    }
+
     /** A running solution, seen from the interactor. */
     public static final class Interaction {
         /** What the solution prints; ends when the solution finishes. */
@@ -55,6 +74,12 @@ public final class SolutionRunner {
 
     /** How long the copying threads get to finish once the external program has exited, ms. */
     static final long PUMP_TIMEOUT = 2000;
+    /**
+     * How long a run that was given the end of its input, the next one being asked for, has to end, ms. The
+     * tester knows no time limit of the task, so this is long: it stands for "this run is never going to
+     * end". The system property chelper.tester.runEnd sets another; it is read once.
+     */
+    static final long RUN_END_TIMEOUT = Math.max(1, Long.getLong("chelper.tester.runEnd", 30000));
     private static final String BRIDGE_FILE = ".tester_bridge.py";
     /** What a testing tool is given as the solution: a script that passes everything on to this process. */
     static final String BRIDGE = "import os, socket, sys, threading\n" +
@@ -90,6 +115,8 @@ public final class SolutionRunner {
     private volatile Throwable failure;
     private volatile int failedRun;
     private volatile int runs;
+    /** The run that was given up on, having not ended: what it does from then on belongs to no test. */
+    private volatile int abandoned;
     private volatile boolean interactorDone;
     private volatile boolean settled;
     private volatile String output;
@@ -115,9 +142,20 @@ public final class SolutionRunner {
     /**
      * Starts the solution. If it is running already, that run is given the end of input and waited for
      * first; the dialogue then shows a line "--- run 2 ---" where the next run starts.
+     *
+     * @throws RunDidNotEnd if the run before has not ended {@link #RUN_END_TIMEOUT} after the end of its
+     *                      input: let it through, the tester makes the verdict of it
      */
     public synchronized Interaction run() {
-        join();
+        if (!join(RUN_END_TIMEOUT)) {
+            // it is not waited for any more, and is told so as far as a thread can be told
+            int stuck = runs;
+            abandoned = stuck;
+            thread.interrupt();
+            thread = null;
+            toSolution = null;
+            throw new RunDidNotEnd(stuck);
+        }
         final int number = ++runs;
         if (number > 1) {
             synchronized (echoLeft) {
@@ -136,8 +174,9 @@ public final class SolutionRunner {
                 try {
                     solution.run(to.input, from.output);
                 } catch (Throwable e) {
-                    // an exception after the interactor gave its verdict is the solution being cut off
-                    if (!interactorDone && failure == null) {
+                    // an exception after the interactor gave its verdict is the solution being cut off, and
+                    // so is one of a run that was given up on
+                    if (!interactorDone && failure == null && number != abandoned) {
                         failedRun = number;
                         failure = e;
                     }
@@ -152,24 +191,36 @@ public final class SolutionRunner {
         return new Interaction(from.input, to.output);
     }
 
-    /** Gives the running solution the end of input and waits until it finishes. */
+    /** Gives the running solution the end of input and waits until it finishes, however long that takes. */
     public synchronized void join() {
+        join(-1);
+    }
+
+    /**
+     * Gives the running solution the end of input and waits for it to finish, for so many milliseconds or,
+     * if that is negative, without end. Returns false if the time has passed and the solution is still
+     * running; true also when the waiting was interrupted, which is left to whoever interrupted.
+     */
+    private synchronized boolean join(long timeout) {
         if (thread == null) {
-            return;
+            return true;
         }
         toSolution.close();
-        boolean interrupted = false;
+        long deadline = System.nanoTime() + Math.max(timeout, 0) * 1000000;
         while (thread.isAlive()) {
+            long left = timeout < 0 ? 0 : (deadline - System.nanoTime()) / 1000000;
+            if (timeout >= 0 && left <= 0) {
+                return false;
+            }
             try {
-                thread.join();
+                // 0 is "for ever" to a thread
+                thread.join(left);
             } catch (InterruptedException e) {
-                interrupted = true;
-                break;
+                Thread.currentThread().interrupt();
+                return true;
             }
         }
-        if (interrupted) {
-            Thread.currentThread().interrupt();
-        }
+        return true;
     }
 
     public synchronized boolean isFinished() {

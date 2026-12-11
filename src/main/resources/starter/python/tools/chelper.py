@@ -14,14 +14,18 @@ A task is a directory of the tasks directory with a main.py, the solution, and i
 next to it, each a program of its own: checker.py, interactor.py, run_twice.py, stress.py and
 extra_tests.py (they print tests) and brute.py (a slow solution that is right). The tests are
 tests/<name>.in with the answer in tests/<name>.ans if it is known; what the solution printed is
-left in tests/<name>.out. The programs are run by the Python this tool is run by, with the project
-on their path and CHELPER_LOCAL in their environment, which is how a solution knows it is not on
-the judge.
+left in tests/<name>.out, where that is the output of the test: by a solution that reads the test,
+and by the last run of one that is run twice if run_twice.py accepted. The one of an earlier run
+is removed when the test starts. The programs are run by the Python this tool is run by, with the
+project on their path and CHELPER_LOCAL in their environment, which is how a solution knows it is
+not on the judge.
 
 How the solution is talked to is decided in this order:
   - "externalInteractor" of task.json, a command line of a program of the problem setters that is
     run in the directory of the task (a program named with a path is looked for there, a bare
-    name on the PATH). With {solution} in it, it is a testing tool that starts the
+    name on the PATH; it is run as it is written, a Python one is "python3 interactor.py"; a
+    backslash makes the next character an ordinary one, on Windows only a "). With {solution}
+    in it, it is a testing tool that starts the
     solution itself: {solution} becomes the command that runs the solution, the test is what the
     tool reads, what it prints is shown, and 0 accepts. Without, it is an interactor, used in the
     place of interactor.py. {input}, {output} and {answer} become the test, a file the program
@@ -30,7 +34,8 @@ How the solution is talked to is decided in this order:
   - run_twice.py: the solution is run twice. The part is an interactor; when it accepts, what the
     last run of the solution printed is the output of the test, checked like any other.
   - interactor.py: it talks to the solution, and its verdict is the verdict.
-  - "interactive": true of task.json: you talk to the solution, in the console.
+  - "interactive": true of task.json: you talk to the solution, in the console. A task that is
+    kept as a test is skipped then: there is nobody to type.
   - otherwise the solution reads the test and its output is checked.
 An interactor has the solution ended and started anew by printing the line "##chelper next": it is
 then sent the rest of what that run printed and the line "##chelper end", and what it prints from
@@ -40,6 +45,9 @@ input ends.
 
 The submission is the solution with the modules of the project it imports put into it, see "the
 submission" below. Where things are is what chelper.properties of the project says.
+
+A run that is cancelled (SIGTERM, Ctrl+C) leaves nothing running: the tool stops what it has started,
+the programs of the setters with what they have started in their turn, and ends with an error.
 
 What the IDE asks for comes through the environment:
     CHELPER_TEAMCITY    tests are also reported as TeamCity service messages (a test tree)
@@ -280,7 +288,7 @@ class Task:
         return [sys.executable, str(program)] + [str(argument) for argument in arguments]
 
     def start(self, command, stdin=None, stdout=None, stderr=None):
-        return subprocess.Popen(command, stdin=stdin, stdout=stdout, stderr=stderr, env=self.environment, bufsize=0)
+        return launch(command, stdin=stdin, stdout=stdout, stderr=stderr, env=self.environment, bufsize=0)
 
     def setters_environment(self):
         """What a program of the problem setters is started with: what a Python one prints comes in the
@@ -440,14 +448,145 @@ def stop(process):
         pass
 
 
-def stop_tree(process):
-    """Stops a program with the programs it has started."""
+# how long what a program printed is waited for once the program is no more, seconds: something it
+# started may have got away and still hold what it printed to
+DRAIN = 2.0
+
+
+def windows_job(process=None):
+    """A job, with the program in it if one is given: what the program starts is in it too, and is still
+    found there when the program itself has ended. What is in a job ends with this tool, however this
+    tool is ended. None if Windows does not give one."""
     try:
-        if os.name == "nt":
+        import ctypes
+        from ctypes import wintypes
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel.CreateJobObjectW.restype = wintypes.HANDLE
+        kernel.CreateJobObjectW.argtypes = (ctypes.c_void_p, wintypes.LPCWSTR)
+        kernel.SetInformationJobObject.restype = wintypes.BOOL
+        kernel.SetInformationJobObject.argtypes = (wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD)
+        kernel.AssignProcessToJobObject.restype = wintypes.BOOL
+        kernel.AssignProcessToJobObject.argtypes = (wintypes.HANDLE, wintypes.HANDLE)
+        kernel.TerminateJobObject.restype = wintypes.BOOL
+        kernel.TerminateJobObject.argtypes = (wintypes.HANDLE, wintypes.UINT)
+        kernel.CloseHandle.restype = wintypes.BOOL
+        kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
+
+        class Basic(ctypes.Structure):
+            _fields_ = [("PerProcessUserTimeLimit", ctypes.c_longlong), ("PerJobUserTimeLimit", ctypes.c_longlong),
+                        ("LimitFlags", wintypes.DWORD), ("MinimumWorkingSetSize", ctypes.c_size_t),
+                        ("MaximumWorkingSetSize", ctypes.c_size_t), ("ActiveProcessLimit", wintypes.DWORD),
+                        ("Affinity", ctypes.c_size_t), ("PriorityClass", wintypes.DWORD),
+                        ("SchedulingClass", wintypes.DWORD)]
+
+        class Extended(ctypes.Structure):
+            _fields_ = [("BasicLimitInformation", Basic), ("IoInfo", ctypes.c_ulonglong * 6),
+                        ("ProcessMemoryLimit", ctypes.c_size_t), ("JobMemoryLimit", ctypes.c_size_t),
+                        ("PeakProcessMemoryUsed", ctypes.c_size_t), ("PeakJobMemoryUsed", ctypes.c_size_t)]
+
+        job = kernel.CreateJobObjectW(None, None)
+        if not job:
+            return None
+        # what is in it is ended when the job is closed, which it is when this tool is no more
+        limits = Extended()
+        limits.BasicLimitInformation.LimitFlags = 0x2000
+        kernel.SetInformationJobObject(job, 9, ctypes.byref(limits), ctypes.sizeof(limits))
+        if process is not None and not kernel.AssignProcessToJobObject(job, int(process._handle)):
+            kernel.CloseHandle(job)
+            return None
+        return kernel, job
+    except Exception:
+        return None
+
+
+# the programs this tool has started and has not seen the end of, the ones that were started apart
+# until they were stopped with what they had started: what is ended when the tool itself is
+running = set()
+tree_lock = threading.RLock()
+# on Windows, the job the programs that are not started apart are in
+shared_job = []
+
+
+def launch(command, apart=False, **options):
+    """Starts a program, and remembers it. One that is started apart can be stopped with everything it
+    starts, whether it is still there itself or not: it is in a session of its own, on Windows in a job."""
+    process = subprocess.Popen(command, start_new_session=apart and os.name != "nt", **options)
+    process.apart = apart
+    process.job = None
+    if os.name == "nt":
+        if apart:
+            process.job = windows_job(process)
+        else:
+            with tree_lock:
+                if not shared_job:
+                    shared_job.append(windows_job())
+            if shared_job[0]:
+                kernel, job = shared_job[0]
+                kernel.AssignProcessToJobObject(job, int(process._handle))
+    with tree_lock:
+        for other in list(running):
+            if other.returncode is not None and not other.apart:
+                running.discard(other)
+        running.add(process)
+    return process
+
+
+def start_apart(command, **options):
+    """Starts a program of the problem setters, which may start programs of its own."""
+    return launch(command, apart=True, bufsize=0, **options)
+
+
+def stop_everything(number=None, frame=None):
+    """The tool is told to stop: a run was cancelled. Nothing it has started is left running, the
+    programs of the setters that are in sessions of their own neither, and the tool ends."""
+    for process in list(running):
+        if getattr(process, "passes_on", False) and process.poll() is None and os.name != "nt":
+            # this tool again, with programs of its own to stop
+            try:
+                process.terminate()
+            except OSError:
+                pass
+        else:
+            stop_tree(process)
+    try:
+        sys.stdout.flush()
+    except (OSError, ValueError):
+        pass
+    os._exit(128 + number if number else 1)
+
+
+def stop_when_told():
+    """A run that is cancelled ends this tool with a signal: SIGTERM, Ctrl+C in a console, on Windows
+    Ctrl+Break. (A tool that is ended there with no word leaves nothing either: the jobs see to that.)"""
+    for name in ("SIGTERM", "SIGINT", "SIGHUP", "SIGBREAK"):
+        if hasattr(signal, name):
+            try:
+                signal.signal(getattr(signal, name), stop_everything)
+            except (OSError, ValueError):
+                pass
+
+
+def stop_tree(process):
+    """Stops a program with the programs it has started, the ones that have outlived it too, if it was
+    started apart; a program that was not is stopped alone. Once is enough: nothing is left then."""
+    with tree_lock:
+        apart, process.apart = getattr(process, "apart", False), False
+        job, process.job = getattr(process, "job", None), None
+        if process.returncode is not None:
+            running.discard(process)
+    try:
+        if not apart:
+            pass
+        elif os.name != "nt":
+            # the group is there for as long as anything is in it
+            os.killpg(process.pid, signal.SIGKILL)
+        elif job:
+            kernel, handle = job
+            kernel.TerminateJobObject(handle, 1)
+            kernel.CloseHandle(handle)
+        elif process.poll() is None:
             subprocess.run(["taskkill", "/F", "/T", "/PID", str(process.pid)],
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        else:
-            os.killpg(process.pid, signal.SIGKILL)
     except OSError:
         pass
     stop(process)
@@ -457,16 +596,23 @@ def since(moment):
     return int((time.monotonic() - moment) * 1000)
 
 
-def split_command(line):
-    """The arguments of a command line, split the way a shell splits it: quotes keep an argument together."""
-    if os.name != "nt":
-        return shlex.split(line)
-    # the same, but a backslash is what paths are written with
+def split_command(line, windows=os.name == "nt"):
+    """The arguments of a command line, split the way a shell splits it: quotes keep an argument together.
+    What is in single quotes is taken as it is. A backslash makes the next character an ordinary one, in
+    double quotes only a " or a backslash; on Windows, where paths are written with it, only a " ever."""
     arguments = []
     current = None
     quote = ""
-    for character in line:
-        if quote:
+    position = 0
+    while position < len(line):
+        character = line[position]
+        following = line[position + 1:position + 2]
+        position += 1
+        if character == "\\" and quote != "'" and following and (
+                following == '"' or not windows and (not quote or following == "\\")):
+            current = (current or "") + following
+            position += 1
+        elif quote:
             if character == quote:
                 quote = ""
             else:
@@ -484,6 +630,8 @@ def split_command(line):
         raise ValueError("no closing quotation")
     if current is not None:
         arguments.append(current)
+    if not arguments:
+        raise ValueError("it is empty")
     return arguments
 
 
@@ -507,11 +655,10 @@ def external_command(task, input, answer, solution=None):
     if not solution and not any(name in task.external for name in files):
         command += list(files.values())
     # a program named with a path is looked for in the directory of the task, whatever the system makes of
-    # a relative name, and a Python one is then run by this Python; a bare name is looked for on the PATH
+    # a relative name; a bare name is looked for on the PATH. The command is run as it is written: a
+    # Python program is "python3 interactor.py"
     if any(separator in command[0] for separator in ("/", os.sep)):
         command[0] = str(task.directory / command[0])
-        if command[0].lower().endswith(".py"):
-            command.insert(0, sys.executable)
     return command
 
 
@@ -525,6 +672,8 @@ class Run:
         self.ended = None
         # whether the next run was asked for
         self.asked = False
+        # whether what it printed last is a line that has not ended
+        self.in_line = False
         self.thread = None
 
     def milliseconds(self):
@@ -550,8 +699,10 @@ class Dialogue:
         self.late = False
         self.runs = []
         self.said = bytearray()
-        self.talker = threading.Thread(target=self.talk)
-        self.listener = threading.Thread(target=self.listen)
+        # whether it is all over: what a program that would not end still says is nobody's business
+        self.over = False
+        self.talker = threading.Thread(target=self.talk, daemon=True)
+        self.listener = threading.Thread(target=self.listen, daemon=True)
 
     def name(self, run, message=""):
         if not self.named and len(self.runs) < 2:
@@ -565,17 +716,26 @@ class Dialogue:
                 self.failure = (kind, message)
             if self.runs:
                 stop(self.runs[-1].solution)
-            stop(self.interactor)
+            stop_tree(self.interactor)
+
+    def problem(self, run):
+        """What is wrong with a run that has ended, as the verdict and what there is to say; None if it
+        ended well and in time. There is no next run after one that did not."""
+        if run.solution.returncode != 0:
+            return Verdict.RUNTIME_ERROR, description(run.solution.returncode)
+        if run.milliseconds() > self.task.time_limit:
+            return Verdict.TIME_LIMIT, ""
+        return None
 
     def start_run(self):
         with self.lock:
             if self.failure:
                 return False
             command, environment, directory = self.solution
-            solution = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.errors,
-                                        env=environment, cwd=directory, bufsize=0)
+            solution = launch(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.errors,
+                              env=environment, cwd=directory, bufsize=0)
             run = Run(len(self.runs) + 1, solution)
-            run.thread = threading.Thread(target=self.hear, args=(run,))
+            run.thread = threading.Thread(target=self.hear, args=(run,), daemon=True)
             self.runs.append(run)
             run.thread.start()
             return True
@@ -594,6 +754,7 @@ class Dialogue:
                 if not data:
                     break
                 echo.add(data)
+                run.in_line = not data.endswith(b"\n")
                 if capture:
                     capture.write(data)
                 # an interactor that has ended is not listening: the solution prints on all the same
@@ -605,7 +766,7 @@ class Dialogue:
                 capture.close()
             run.solution.wait()
             run.ended = time.monotonic()
-            if run.solution.returncode != 0:
+            if self.problem(run):
                 # it will print no more, and there is no next run after this one
                 close(self.interactor.stdin)
 
@@ -616,7 +777,7 @@ class Dialogue:
                 data = os.read(self.interactor.stderr.fileno(), 4096)
             except OSError:
                 break
-            if not data:
+            if not data or self.over:
                 break
             if len(self.said) < PRINT_LIMIT * 20:
                 self.said += data
@@ -646,6 +807,8 @@ class Dialogue:
                 break
             if not data:
                 break
+            if self.over:
+                return
             pending += data
             while b"\n" in pending:
                 line, _, pending = pending.partition(b"\n")
@@ -670,6 +833,8 @@ class Dialogue:
         """Ends the run of the solution and starts the next one. Returns whether there is one."""
         run = self.runs[-1]
         with self.lock:
+            # there may be several runs now: a verdict says which one it is about
+            self.named = True
             if self.late:
                 self.fail(Verdict.WRONG_ANSWER, "##chelper next came too late: run %d had ended more than a time "
                                                 "limit before, and the interactor was given the end of its input"
@@ -683,10 +848,13 @@ class Dialogue:
             run.thread.join(0.05)
             if self.failure:
                 return False
-        if run.solution.returncode != 0:
-            self.fail(Verdict.RUNTIME_ERROR, self.name(run, description(run.solution.returncode)))
+        # a run that failed or took longer than the time limit is the last one, and the verdict
+        problem = self.problem(run)
+        if problem:
+            self.fail(problem[0], self.name(run, problem[1]))
             return False
-        send(self.interactor.stdin, END + b"\n")
+        # the line is a line of its own, also after a run that did not end its last one
+        send(self.interactor.stdin, (b"\n" if run.in_line else b"") + END + b"\n")
         if not self.task.quiet:
             say("--- run %d ---" % (run.number + 1))
         return self.start_run()
@@ -699,13 +867,23 @@ class Dialogue:
             self.listener.start()
             self.start_run()
             self.talker.start()
+            gone = None
             while self.talker.is_alive() and not self.failure:
                 run = self.runs[-1]
                 if self.overdue(run, limit):
                     self.out_of_time(run)
                     break
+                if self.interactor.poll() is not None:
+                    # it has ended, and what it printed has not: something it started holds on to that,
+                    # and is not waited for long
+                    gone = gone or time.monotonic()
+                    if since(gone) > 1000:
+                        stop_tree(self.interactor)
                 time.sleep(0.001)
-            self.talker.join()
+            if self.failure:
+                self.talker.join(DRAIN)
+            else:
+                self.talker.join()
             # the interactor has ended, or has nothing more to say: the last run is given its time, and then
             # the interactor is, if it is still there
             run = self.runs[-1]
@@ -719,12 +897,16 @@ class Dialogue:
             self.fail(Verdict.RUNTIME_ERROR, "interrupted")
             raise
         finally:
+            # on every way out: the interactor has ended or is stopped, and what it started goes with it.
+            # Nothing is waited for without end after that, whoever holds on to what
+            stop_tree(self.interactor)
             for run in self.runs:
-                run.thread.join()
+                run.thread.join(DRAIN)
             self.interactor.wait()
             close(self.interactor.stdin)
-            if self.listener.is_alive():
-                self.listener.join()
+            self.listener.join(DRAIN)
+            self.talker.join(DRAIN)
+            self.over = True
             if self.errors:
                 self.errors.close()
         verdict = Verdict(milliseconds=sum(run.milliseconds() for run in self.runs))
@@ -749,7 +931,7 @@ class Dialogue:
         ended = run.ended
         if ended is None:
             return since(run.started) > limit
-        if run.solution.returncode != 0:
+        if self.problem(run):
             return since(ended) > limit
         if since(ended) <= self.task.time_limit:
             return False
@@ -762,15 +944,17 @@ class Dialogue:
     def out_of_time(self, run):
         if run.solution.poll() is None:
             self.fail(Verdict.TIME_LIMIT, self.name(run, "stopped after " + seconds(since(run.started)) + "s"))
-        elif run.solution.returncode != 0:
-            self.fail(Verdict.RUNTIME_ERROR, self.name(run, description(run.solution.returncode)))
+        elif self.problem(run):
+            kind, message = self.problem(run)
+            self.fail(kind, self.name(run, message))
         else:
             self.fail(Verdict.WRONG_ANSWER, self.name(run, "the solution has ended and the interactor has not"))
 
 
 def run_dialogue(task, input, answer, output, solution=None):
     """Runs the solution against the interactor of the task: the externalInteractor of task.json, or the
-    run_twice part, or the interactor part. What the last run printed is checked if the task is run twice."""
+    run_twice part, or the interactor part. If the task is run twice and the part accepts, what the last
+    run printed is written to the output and checked; the output is not written otherwise."""
     if task.interaction == Task.EXTERNAL:
         try:
             command, directory = external_command(task, input, answer), str(task.directory)
@@ -784,15 +968,24 @@ def run_dialogue(task, input, answer, output, solution=None):
         command = task.command(program, input, task.scratch / "interactor.out", answer_given(task, answer))
         directory = None
     twice = task.interaction == Task.RUN_TWICE
+    pipes = dict(stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     try:
-        interactor = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                      env=environment, cwd=directory, bufsize=0)
+        if task.interaction == Task.EXTERNAL:
+            # it may be a script that starts the program: stopped, it is stopped with what it started
+            interactor = start_apart(command, env=environment, cwd=directory, **pipes)
+        else:
+            interactor = launch(command, env=environment, cwd=directory, bufsize=0, **pipes)
     except OSError as error:
         return Verdict(Verdict.WRONG_ANSWER, "the interactor could not be started: %s" % error)
     solution = solution or (task.command(task.main), task.environment, None)
-    verdict = Dialogue(task, interactor, output if twice else None, solution, twice).wait()
+    last_run = task.scratch / "last_run.out"
+    verdict = Dialogue(task, interactor, last_run if twice else None, solution, twice).wait()
     if twice and verdict.kind == Verdict.OK:
         elapsed = verdict.milliseconds
+        try:
+            shutil.copyfile(last_run, output)
+        except OSError as error:
+            return Verdict(Verdict.RUNTIME_ERROR, "%s could not be written: %s" % (output, error), elapsed)
         verdict = check(task, input, answer, output)
         verdict.milliseconds = elapsed
     return verdict
@@ -806,7 +999,17 @@ def run_tool(task, input, answer):
         return Verdict(Verdict.WRONG_ANSWER, "externalInteractor of task.json is not a command: %s" % error)
     limit = 10 * task.time_limit + 10000
     echo = Echo("", task.quiet)
-    printed = bytearray()
+    # the last three lines it printed that are not empty, each no longer than is shown, and the line
+    # that is being printed
+    last = []
+    line = bytearray()
+
+    def note():
+        text = line.decode("utf-8", "replace").rstrip()
+        del line[:]
+        if text:
+            last.append(trimmed(text))
+            del last[:-3]
 
     def show(stream):
         while True:
@@ -817,39 +1020,40 @@ def run_tool(task, input, answer):
             if not data:
                 break
             echo.add(data)
-            printed.extend(data)
-            del printed[:-PRINT_LIMIT]
+            *whole, rest = data.split(b"\n")
+            for piece in whole:
+                line.extend(piece[:max(0, 4 * PRINT_LIMIT + 4 - len(line))])
+                note()
+            line.extend(rest[:max(0, 4 * PRINT_LIMIT + 4 - len(line))])
         echo.finish()
+        note()
 
     started = time.monotonic()
     try:
         with open(input, "rb") as stdin:
-            # with the programs it starts in a group of their own, so that all of them can be stopped
-            tool = subprocess.Popen(command, stdin=stdin, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                    env=task.setters_environment(), cwd=str(task.directory), bufsize=0,
-                                    start_new_session=os.name != "nt")
+            tool = start_apart(command, stdin=stdin, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                               env=task.setters_environment(), cwd=str(task.directory))
     except OSError as error:
         return Verdict(Verdict.WRONG_ANSWER, "the testing tool could not be started: %s" % error)
     shown = threading.Thread(target=show, args=(tool.stdout,), daemon=True)
     shown.start()
+    in_time = True
     try:
-        in_time = True
         try:
             tool.wait(limit / 1000.0)
         except subprocess.TimeoutExpired:
             in_time = False
     finally:
-        if tool.poll() is None:
-            stop_tree(tool)
-            tool.wait()
+        # on every way out, and before what it printed is waited for: a solution the tool has left
+        # running goes with it, and does not hold on to what the tool printed to
+        stop_tree(tool)
+        tool.wait()
     elapsed = since(started)
-    # a solution that outlives the tool may hold on to what the tool printed to
-    shown.join(5)
+    shown.join(DRAIN)
     if not in_time:
         return Verdict(Verdict.TIME_LIMIT, "the testing tool was stopped after " + seconds(elapsed) + "s", elapsed)
     if tool.returncode != 0:
-        lines = [line.rstrip() for line in printed.decode("utf-8", "replace").splitlines() if line.strip()]
-        return Verdict(Verdict.WRONG_ANSWER, "\n".join(lines[-3:]) or "testing tool: " + description(tool.returncode),
+        return Verdict(Verdict.WRONG_ANSWER, "\n".join(list(last)) or "testing tool: " + description(tool.returncode),
                        elapsed)
     return Verdict(milliseconds=elapsed)
 
@@ -915,9 +1119,14 @@ def run_console(task):
             if not send(solution.stdin, (line + "\n").encode("utf-8")):
                 break
         close(solution.stdin)
-        finish(solution, 2000)
+        ended = finish(solution, 2000)
         shown.join()
-        return Verdict(milliseconds=since(started))
+        verdict = Verdict(milliseconds=since(started))
+        if not ended:
+            verdict.kind, verdict.message = Verdict.RUNTIME_ERROR, "the solution did not end when its input did: stopped"
+        elif solution.returncode != 0:
+            verdict.kind, verdict.message = Verdict.RUNTIME_ERROR, description(solution.returncode)
+        return verdict
     finally:
         if errors:
             errors.close()
@@ -925,7 +1134,12 @@ def run_console(task):
 
 def run_test(task, input, answer, output):
     """Runs the solution on a test, the way the task is interacted with. Returns the verdict and what the
-    solution printed, where that is the output of the test."""
+    solution printed, where that is the output of the test: the output of an earlier run of the test is
+    removed, and one is written by a classic task and by a task that is run twice whose part accepted."""
+    try:
+        Path(output).unlink()
+    except OSError:
+        pass
     if task.interaction == Task.CLASSIC:
         return run_classic(task, input, answer, output), read_file(output)
     if task.interaction == Task.TOOL:
@@ -1765,8 +1979,8 @@ def try_submission(task, text):
                     test, verdict.message + (", " + said[-1] if said else ""))
             continue
         with open(task.input_file(test), "rb") as stdin:
-            process = subprocess.Popen([sys.executable, str(file)], stdin=stdin, stdout=subprocess.DEVNULL,
-                                       stderr=subprocess.PIPE, env=environment, cwd=str(directory))
+            process = launch([sys.executable, str(file)], stdin=stdin, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.PIPE, env=environment, cwd=str(directory))
             try:
                 _, errors = process.communicate(timeout=task.kill_limit() / 1000.0)
             except subprocess.TimeoutExpired:
@@ -1822,10 +2036,24 @@ def action_debug(settings, name, test):
     return True
 
 
+def typed(settings, directory):
+    """Whether the solution of the task in the directory is talked to from the console."""
+    task = Task(settings, directory)
+    task.close()
+    return task.interaction == Task.CONSOLE
+
+
+SKIPPED = "the solution is talked to from the console, and nobody is there to type"
+
+
 def action_check(settings, directory):
-    """The tests of a task wherever it is, with no submission written: what a task kept as a test is run by."""
+    """The tests of a task wherever it is, with no submission written: what a task kept as a test is run by.
+    Nothing is typed to such a task: one that is talked to from the console is skipped, and that is said."""
     task = Task(settings, directory)
     try:
+        if task.interaction == Task.CONSOLE:
+            say(BLUE, "skipped", DEF, "  ", task.name, ": ", SKIPPED)
+            return True
         return run_tests(task)
     finally:
         task.close()
@@ -1857,22 +2085,33 @@ def action_tests(settings):
     tasks = sorted(directory for directory in settings.kept_tests.iterdir() if (directory / "main.py").is_file()) \
         if settings.kept_tests.is_dir() else []
     failed = []
+    skipped = []
     environment = {key: value for key, value in os.environ.items() if not key.startswith("CHELPER_")}
     for directory in tasks:
+        if typed(settings, directory):
+            # not run, and not counted as one that passed
+            skipped.append(directory.name)
+            say(BLUE, "skipped", DEF, "  ", directory.name, ": ", SKIPPED)
+            continue
         started = time.monotonic()
-        result = subprocess.run([sys.executable, str(Path(__file__).resolve()), "check", str(directory)],
-                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=environment)
+        result = launch([sys.executable, str(Path(__file__).resolve()), "check", str(directory)],
+                        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=environment)
+        # told to stop, this tool tells it to: it has programs of its own to stop
+        result.passes_on = True
+        printed = result.communicate()[0]
         took = seconds(int((time.monotonic() - started) * 1000))
         if result.returncode == 0:
             say(GREEN, "passed", DEF, "  ", directory.name, "  ", took, "s")
         else:
             failed.append(directory.name)
             say(RED, "FAILED", DEF, "  ", directory.name, "  ", took, "s")
-            say(result.stdout.decode("utf-8", "replace").rstrip("\n"))
+            say(printed.decode("utf-8", "replace").rstrip("\n"))
+    ran = len(tasks) - len(skipped)
+    left_out = (", %d skipped: %s" % (len(skipped), ", ".join(skipped))) if skipped else ""
     if failed:
-        say(RED, len(failed), "/", len(tasks), DEF, " tasks failed: ", ", ".join(failed))
+        say(RED, len(failed), "/", ran, DEF, " tasks failed: ", ", ".join(failed), left_out)
     else:
-        say("All ", GREEN, len(tasks), DEF, " tasks passed")
+        say("All ", GREEN, ran, DEF, " tasks passed", left_out)
     return not failed
 
 
@@ -1884,6 +2123,9 @@ def main(arguments):
             pass
     settings = Settings()
     action = arguments[0] if arguments else ""
+    if action != "debug":
+        # there the solution is this process, and a debugger has it
+        stop_when_told()
     if action == "run" and len(arguments) == 2:
         return action_run(settings, arguments[1])
     if action == "check" and len(arguments) == 2:

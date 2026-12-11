@@ -3,8 +3,28 @@ import * as vscode from 'vscode';
 import * as path from 'path';
 import { Workspace } from './workspace';
 import * as tasks from './tasks';
-import { runCommand, testerEnvironment } from './commands';
+import { kill, runCommand, testerEnvironment } from './commands';
 import { parseMessage, storedTest } from './teamcity';
+
+/** What a run of a task came to: the tests it reported as failed and as passed, as the tree names them. */
+export interface Outcome {
+    passed: boolean;
+    failedTests: string[];
+    passedTests: string[];
+}
+
+/** A run of a task that is under way. */
+interface Running {
+    outcome: Promise<Outcome>;
+    /** Stops it, for whoever of those that wait for it asks. */
+    cancel(): void;
+}
+
+/** What is said of a task that reads what is typed, where nothing can be typed. */
+export function consoleMessage(task: string): string {
+    return `${task} is interactive and has no interactor: its solution reads what you type. ` +
+        'It is not run here: use "CHelper: Run in Terminal".';
+}
 
 /**
  * The tasks of the project and their tests in the Testing view. A run starts the command of the project
@@ -16,8 +36,19 @@ export class Testing implements vscode.Disposable {
     readonly controller: vscode.TestController;
     private readonly disposables: vscode.Disposable[] = [];
     private refreshing: NodeJS.Timeout | undefined;
-    /** The tests that failed in the run that was started last, as the tree names them: `<task>/<test>`. */
+    /**
+     * The tests that failed in the run that was started last, as the tree names them: `<task>/<test>`.
+     * A run of several tasks has the failed tests of all of them.
+     */
     lastFailed: string[] = [];
+    /** The tests that passed in the run that was started last, named the same way. */
+    lastPassed: string[] = [];
+    /**
+     * The runs under way, by project and task. A task is run once at a time: its runs write the same
+     * files, the results of its tests and what its build makes. Who asks for a task that is running
+     * waits for that run and gets what it comes to.
+     */
+    private readonly running = new Map<string, Running>();
 
     /**
      * @param workspace the project as it is now, or null
@@ -153,12 +184,26 @@ export class Testing implements vscode.Disposable {
             chosen.set(task, [...(chosen.get(task) ?? []), test]);
         }
         const run = this.controller.createTestRun(request);
+        const failed: string[] = [];
+        const passed: string[] = [];
+        this.lastFailed = failed;
+        this.lastPassed = passed;
         try {
             for (const [task, tests] of chosen) {
                 if (token.isCancellationRequested) {
                     break;
                 }
-                await this.runTask(workspace, run, task, { tests }, token);
+                if (tasks.interaction(workspace, task).interaction === 'CONSOLE') {
+                    // its solution would read a closed stream here, and the tester might make a pass of that
+                    const parent = this.taskItem(workspace, task);
+                    run.appendOutput(consoleMessage(task) + '\r\n', undefined, parent);
+                    run.skipped(parent);
+                    parent.children.forEach(child => run.skipped(child));
+                    continue;
+                }
+                const outcome = await this.runOnce(workspace, run, task, { tests }, token);
+                failed.push(...outcome.failedTests);
+                passed.push(...outcome.passedTests);
             }
         } finally {
             run.end();
@@ -166,11 +211,28 @@ export class Testing implements vscode.Disposable {
         }
     }
 
-    /** Runs a task as the Run button does: all its tests, or a stress run. Returns whether everything passed. */
+    /**
+     * Runs a task as the Run button does: all its tests, or a stress run. Returns whether everything passed.
+     * If the task is running already, however it was started, this is that run: nothing else is started,
+     * and what it comes to is returned.
+     */
     async start(task: string, stress: boolean): Promise<boolean> {
         const workspace = this.workspace();
         if (workspace === null) {
             return false;
+        }
+        const failed: string[] = [];
+        const passed: string[] = [];
+        this.lastFailed = failed;
+        this.lastPassed = passed;
+        const finish = (outcome: Outcome): boolean => {
+            failed.push(...outcome.failedTests);
+            passed.push(...outcome.passedTests);
+            return outcome.passed;
+        };
+        const already = this.running.get(key(workspace, task));
+        if (already !== undefined) {
+            return finish(await already.outcome);
         }
         this.refresh();
         const item = this.taskItem(workspace, task);
@@ -178,20 +240,65 @@ export class Testing implements vscode.Disposable {
         const run = this.controller.createTestRun(new vscode.TestRunRequest([item]), stress ? `${task}: stress` : task);
         const cancelled = run.token.onCancellationRequested(() => source.cancel());
         try {
-            return await this.runTask(workspace, run, task, { stress }, source.token);
+            return finish(await this.runOnce(workspace, run, task, { stress }, source.token));
         } finally {
             cancelled.dispose();
+            source.dispose();
             run.end();
             this.refresh();
         }
     }
 
+    /**
+     * The run of the task that is under way, or a new one if there is none. A run that is joined reports
+     * its tests to the run of the Testing view it was started for; the one that joins it has its result,
+     * and stops it if it is cancelled.
+     */
+    private async runOnce(workspace: Workspace, run: vscode.TestRun, task: string, options: { tests?: string[]; stress?: boolean },
+                          token: vscode.CancellationToken): Promise<Outcome> {
+        const id = key(workspace, task);
+        const already = this.running.get(id);
+        if (already !== undefined) {
+            run.appendOutput(`${task} is running already: this is the result of that run\r\n`);
+            const stop = token.onCancellationRequested(() => already.cancel());
+            try {
+                return await already.outcome;
+            } finally {
+                stop.dispose();
+            }
+        }
+        const source = new vscode.CancellationTokenSource();
+        const stop = token.onCancellationRequested(() => source.cancel());
+        if (token.isCancellationRequested) {
+            source.cancel();
+        }
+        const outcome = this.runTask(workspace, run, task, options, source.token);
+        this.running.set(id, { outcome, cancel: () => source.cancel() });
+        try {
+            return await outcome;
+        } finally {
+            this.running.delete(id);
+            stop.dispose();
+            source.dispose();
+        }
+    }
+
     private runTask(workspace: Workspace, run: vscode.TestRun, task: string, options: { tests?: string[]; stress?: boolean },
-                    token: vscode.CancellationToken): Promise<boolean> {
+                    token: vscode.CancellationToken): Promise<Outcome> {
+        const failedTests: string[] = [];
+        const passedTests: string[] = [];
+        // the one place a test is said to have passed or failed, to the view and to who asks the extension
+        const pass = (item: vscode.TestItem, duration: number | undefined) => {
+            run.passed(item, duration);
+            passedTests.push(item.id);
+        };
+        const fail = (item: vscode.TestItem, message: vscode.TestMessage, duration: number | undefined) => {
+            run.failed(item, message, duration);
+            failedTests.push(item.id);
+        };
+        const result = (passed: boolean): Outcome => ({ passed, failedTests, passedTests });
         const parent = this.taskItem(workspace, task);
         const description = tasks.load(workspace, task);
-        const failures: string[] = [];
-        this.lastFailed = failures;
         const command = runCommand(workspace, task, description);
         // what an earlier run reported is gone, the tests of this one appear as they are reported
         parent.children.forEach(child => {
@@ -203,7 +310,7 @@ export class Testing implements vscode.Disposable {
             parent.children.forEach(child => run.enqueued(child));
         }
         run.appendOutput(`> ${command.join(' ')}\r\n`);
-        return new Promise<boolean>(resolve => {
+        return new Promise<Outcome>(resolve => {
             let process: cp.ChildProcess;
             try {
                 process = cp.spawn(command[0], command.slice(1), {
@@ -214,9 +321,10 @@ export class Testing implements vscode.Disposable {
                 });
             } catch (error) {
                 run.errored(parent, new vscode.TestMessage(`Could not run ${command[0]}: ${(error as Error).message}`));
-                resolve(false);
+                resolve(result(false));
                 return;
             }
+            // nothing is typed here; a task that reads what is typed is not run here, see run()
             process.stdin?.end();
             let current: vscode.TestItem | undefined;
             let failure: vscode.TestMessage | undefined;
@@ -255,10 +363,9 @@ export class Testing implements vscode.Disposable {
                         if (current !== undefined) {
                             const duration = Number(message.attributes.duration);
                             if (failure !== undefined) {
-                                failures.push(current.id);
-                                run.failed(current, failure, Number.isFinite(duration) ? duration : undefined);
+                                fail(current, failure, Number.isFinite(duration) ? duration : undefined);
                             } else {
-                                run.passed(current, Number.isFinite(duration) ? duration : undefined);
+                                pass(current, Number.isFinite(duration) ? duration : undefined);
                             }
                         }
                         current = undefined;
@@ -285,7 +392,7 @@ export class Testing implements vscode.Disposable {
             process.on('error', error => {
                 stop.dispose();
                 run.errored(parent, new vscode.TestMessage(`Could not run ${command[0]}: ${error.message}`));
-                resolve(false);
+                resolve(result(false));
             });
             process.on('close', code => {
                 stop.dispose();
@@ -297,24 +404,12 @@ export class Testing implements vscode.Disposable {
                     run.errored(parent, new vscode.TestMessage(reported ? `${command[0]} ended with ${code}`
                         : `The task could not be run (${command[0]} ended with ${code}): see the output of the run`));
                 }
-                resolve(code === 0 && !failed);
+                resolve(result(code === 0 && !failed));
             });
         });
     }
 }
 
-/** Stops a program with the ones it started: cargo and cmake run the tester, which runs the solution. */
-export function kill(process: cp.ChildProcess): void {
-    if (process.pid === undefined) {
-        return;
-    }
-    try {
-        if (globalThis.process.platform === 'win32') {
-            cp.spawn('taskkill', ['/pid', String(process.pid), '/T', '/F'], { windowsHide: true });
-        } else {
-            globalThis.process.kill(-process.pid, 'SIGKILL');
-        }
-    } catch {
-        process.kill();
-    }
+function key(workspace: Workspace, task: string): string {
+    return workspace.root + '\n' + task;
 }

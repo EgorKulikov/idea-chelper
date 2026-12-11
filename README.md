@@ -192,7 +192,11 @@ there, a bare name on the `PATH`), with `{input}`, `{output}` and `{answer}` in 
 test, a file it may write to and the answer of the test; an interactor that names none of them gets the
 three as its last arguments, as testlib has it. It reads what the solution prints and prints what the
 solution reads; exit code 0 accepts, anything else is a wrong answer with what it wrote to the standard
-error as the reason. An interactor can have the solution ended and started again by printing the line
+error as the reason. The command of an external interactor is run as it is written, with what the user who runs the task may
+do: a task with one is to be trusted as its solution is. It is kept in `task.json`, and so comes back with a
+task restored from an archive and is run for a task kept as a test; a task from the browser never has one.
+
+An interactor can have the solution ended and started again by printing the line
 `##chelper next`; it is then sent the rest of what that run printed and the line `##chelper end`.
 `e2e/INTERACTION.md` has all of it: the order in which the tester of a Rust, C++ or Python project decides,
 the arguments and placeholders, the verdicts.
@@ -380,11 +384,13 @@ from the workspace's templates, and what the plugin expects of a workspace is li
   `N.ans`), the crate is added to the workspace members, and `main.rs` opens with the caret where the
   template has `$CARET`. No dialog. The plugin listens on port 4243, the tool on 4244, so they do not
   collide.
-- **New Task** asks for a name, the test type, the number of sample tests and whether the task is
-  interactive. Those two choices pick the template pieces the task is made from; afterwards they live in the
-  source of the task.
-- **Running.** Each task gets a *CHelper Task (Rust, C++, Python)* run configuration that runs `cargo run --package <task>` and
-  shows the tests in the test runner window: a node per test with its output and a diff for wrong answers,
+- **New Task** asks for a name, the test type, the number of sample tests and the interactor of the task
+  (see [Interactive and "run twice" tasks](#interactive-and-run-twice-tasks)). The test type, and whether
+  there is an interactor, pick the template pieces the task is made from; afterwards they live in the source
+  of the task.
+- **Running.** Each task gets a *CHelper Task (Rust, C++, Python)* run configuration that runs the tester of the workspace on it
+  (`cargo run --quiet --package tester -- run <task>`; with a tester that is a library, `cargo run --package
+  <task>`) and shows the tests in the test runner window: a node per test with its output and a diff for wrong answers,
   *Rerun Failed Tests*, and *Run* on a single test in the tree or on a `tests/<name>.in` file. The selected
   configuration follows the task whose file is open, and the other way round.
 - **Debug Build / Release Build** on the toolbar switches the current task between the debug build and the
@@ -400,7 +406,8 @@ from the workspace's templates, and what the plugin expects of a workspace is li
   add, remove, switch off. A test switched off is listed in `task.json` and skipped by runs from the IDE.
 - **Parts.** A part is an optional source file of a task: a checker, an interactor, a stress set, whatever
   the workspace offers. Each file in `templates/parts` is the template of a part, and creating the part
-  copies it to `src/` of the task. A part that is there is left as it is; to drop one, delete its file.
+  copies it into the task: as the program `src/bin/<task>_<part>.rs` with a tester that is a program, as the
+  module `src/<part>.rs` with one that is a library. A part that is there is left as it is; to drop one, delete its file.
 - **Stress Test** runs the task in stress mode. The first press creates the part called `stress` and opens
   it to be written; after that the button runs it, and a generated test that fails is kept with the tests of
   the task as `_1`, `_2`, .... A normal run does not stress.
@@ -419,12 +426,15 @@ from the workspace's templates, and what the plugin expects of a workspace is li
   archive made before that file was kept gives a task with no tests, of the contest and the date of its
   folder. The archive itself is left as it is.
 
-For a workspace inside WSL opened from Windows, cargo and the submitter are run inside that distribution, in
-a login shell, so they have to be on the `PATH` there.
+For a workspace inside WSL opened from Windows, cargo is run inside that distribution, in a login shell, so
+it has to be on the `PATH` there. The submitter is not: it is run on Windows, see
+[Submitting](#submitting).
 
 **Debug** on a task's run configuration hands the task to the Rust plugin, as a cargo configuration of its
-own kind (`cargo run --package <task>`), which builds it and starts it under the debugger. It takes the
-tests a run would take; their results go to the console as plain text. It needs the Rust plugin, so it is
+own kind (`cargo run --package <task>`), which builds it and starts it under the debugger. With a tester that is a
+program it is the solution itself that is debugged, reading the first of the tests a run would take from
+its standard input; with one that is a library, the task with its tester, on all of them, their results
+going to the console as plain text. It needs the Rust plugin, so it is
 there in RustRover and in IDEA with that plugin installed.
 
 ### What a workspace provides
@@ -438,7 +448,7 @@ there in RustRover and in IDEA with that plugin installed.
 - **Part templates** in `templates/parts/<part>.rs`, with `$TASK`. With a tester that is a program, a part
   is a program too, `src/bin/<task>_<part>.rs` of the crate of the task (the name of the task is in it so
   that no two programs of the workspace have one name), started by the tester the way the parts of a C++
-  task are: `checker`, `interactor`, `stress`, `extra_tests` and `brute`. With a tester that is a library a
+  task are: `checker`, `interactor`, `run_twice`, `stress`, `extra_tests` and `brute`. With a tester that is a library a
   part is the module `src/<part>.rs`, and how it gets used is the workspace's business.
 - **A tester that talks to the IDE.** The tester, or with a tester that is a library the task itself, is
   told through its environment:
@@ -528,6 +538,9 @@ Visual Studio on Windows.
     it the output is compared with the answer word by word.
   - `interactor.cpp` talks to the solution of an interactive task through its standard streams and
     accepts by ending with 0. Without it you are the interactor, typing in the console; `@@@` ends it.
+  - `run_twice.cpp` is an interactor that comes written, for a task whose solution is run twice; the
+    interactor of the task is chosen in *New Task* and *Edit Task*, see
+    [Interactive and "run twice" tasks](#interactive-and-run-twice-tasks).
   - `stress.cpp` prints a test, given its number; *Stress Test* runs the solution on such tests until one
     fails and keeps that one as a test.
   - `extra_tests.cpp` prints tests that are run after the ones in files every time, a maximal test for
@@ -592,8 +605,8 @@ Windows. It runs the tool, and the tool runs the solutions with the same Python.
 - **Running** a task runs `python3 tools/chelper.py run <task>`, which also works in a terminal. Every test
   is a process of its own with the time limit of `task.json`; the tests are reported to the test runner
   window as for Rust. *Edit Task*, *Edit Tests*, *Stress Test* and running one test are the same too.
-- **Parts** are the ones of [C++](#c), as programs in Python: `checker.py`, `interactor.py`, `stress.py`,
-  `extra_tests.py` and `brute.py`, started the same way and accepting by ending with 0.
+- **Parts** are the ones of [C++](#c), as programs in Python: `checker.py`, `interactor.py`,
+  `run_twice.py`, `stress.py`, `extra_tests.py` and `brute.py`, started the same way and accepting by ending with 0.
 - **The submission** is `main.py` with the modules of the project it imports put in. A module imported as
   `from module import names` is written out where it is first imported, once, with what it imports itself
   before it, and the import goes: the submission reads as one program. Of such a module the functions,
@@ -683,7 +696,7 @@ npm run package        chelper-<version>.vsix
 ## Layout
 
 - `src/main` — the plugin (Java, with the Kotlin-specific parts in Kotlin); `net.egork.chelper.rust` is the
-  Rust and C++ side and uses nothing but the platform, everything Java-specific is registered in
+  Rust, C++ and Python side and uses nothing but the platform, everything Java-specific is registered in
   `META-INF/chelper-java.xml`
 - `runtime` — tester, checkers and the task model; packaged as the self-contained `chelper-runtime.jar`
 - `extension` — the old Chrome extension, superseded by Competitive Companion

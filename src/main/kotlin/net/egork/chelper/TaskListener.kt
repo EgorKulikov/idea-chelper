@@ -134,9 +134,11 @@ class TaskListener(private val project: Project) : Disposable {
      * Reads one request and answers it; null if it is not one to take.
      *
      * The port is open to every program on this machine and, through the browser, to every web page. A
-     * page is told apart by the Origin its requests carry: an http(s) origin is a page, while the
-     * extension sends its own kind of origin or none. Requests have to be addressed to this machine by
-     * its loopback name, are limited in size and have to arrive within [REQUEST_TIMEOUT].
+     * page is told apart by the Origin its requests carry: the extension sends the origin of an extension
+     * or none, and nothing else is taken: not the origin of a page, and not the "null" a page in a
+     * sandboxed frame or one opened from a file sends. A task is posted: no other method is taken.
+     * Requests have to be addressed to this machine by its loopback name, are limited in size and have to
+     * arrive within [REQUEST_TIMEOUT].
      */
     private fun read(connection: Socket): String? {
         val deadline = System.currentTimeMillis() + REQUEST_TIMEOUT
@@ -155,7 +157,12 @@ class TaskListener(private val project: Project) : Disposable {
         }
         var length = -1
         var badLength = false
-        for (line in head.toString(StandardCharsets.ISO_8859_1).lines()) {
+        val lines = head.toString(StandardCharsets.ISO_8859_1).lines()
+        if (lines.first().trimEnd('\r').substringBefore(' ') != "POST") {
+            respond(connection, "405 Method Not Allowed")
+            return null
+        }
+        for (line in lines.drop(1)) {
             val at = line.indexOf(':')
             if (at == -1) {
                 continue
@@ -167,7 +174,7 @@ class TaskListener(private val project: Project) : Disposable {
                     length = value.toIntOrNull() ?: -1
                     badLength = length < 0
                 }
-                name.equals("Origin", true) -> if (value.startsWith("http://", true) || value.startsWith("https://", true)) {
+                name.equals("Origin", true) -> if (EXTENSION_ORIGINS.none { value.startsWith(it) }) {
                     respond(connection, "403 Forbidden")
                     return null
                 }
@@ -244,6 +251,9 @@ class TaskListener(private val project: Project) : Disposable {
         private const val STOP_WAIT = 500L
         private const val MAX_HEAD = 64 * 1024
         private const val MAX_BODY = 8 * 1024 * 1024
+
+        /** What the Origin of a request starts with when a browser extension sent it. */
+        private val EXTENSION_ORIGINS = listOf("chrome-extension://", "moz-extension://", "safari-web-extension://")
 
         @JvmStatic
         fun of(project: Project): TaskListener = project.getService(TaskListener::class.java)

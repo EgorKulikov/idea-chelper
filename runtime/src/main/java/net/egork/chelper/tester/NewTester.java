@@ -271,6 +271,9 @@ public class NewTester {
             if (verdict == null) {
                 verdict = Verdict.UNDECIDED;
             }
+        } catch (SolutionRunner.RunDidNotEnd e) {
+            // the next run was asked for, and the one before it makes nothing of the end of its input
+            verdict = new Verdict(Verdict.VerdictType.RTE, e.getMessage());
         } catch (Throwable e) {
             // usually the consequence of the solution having crashed, which is then what gets reported
             if (runner.failure() == null) {

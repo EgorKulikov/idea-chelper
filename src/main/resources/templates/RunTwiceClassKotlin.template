@@ -30,7 +30,10 @@ class %InteractorClass% : Interactor {
         solution.toSolution.close()
         val second = solution.fromSolution.readBytes().toString(Charsets.UTF_8)
 
-        // the checker of the task judges what the second run printed against the answer of the test
+        // the checker of the task judges what the second run printed against the answer of the test. It is
+        // given the test as the first run read it, without a first line "first": in the other languages
+        // (run_twice.rs, run_twice.cpp, run_twice.py) the checker is given the test as it is, that line too.
+        // Pass input in the place of test if the checker is one that is shared with them
         return runner.check(test, expected, second)
     }
 }

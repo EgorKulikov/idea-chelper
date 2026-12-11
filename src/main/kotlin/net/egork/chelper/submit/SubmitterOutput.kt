@@ -67,13 +67,33 @@ class SubmitterOutput {
     var waitsForPaste = false
         private set
 
+    /** Set once the tool is gone, or given up: what it asks from then on is asked of nobody. */
+    var isOver = false
+        private set
+
     fun hasQuestion(): Boolean = question != null
 
-    /** The answer was given: the tool goes on. @return true, the status changed */
+    /**
+     * An answer is about to be given: the tool goes on. Called before the answer is written, so that what
+     * the tool asks next is not taken for answered. @return true, the status changed
+     */
     fun answered(): Boolean {
-        if (!outcome.isFinal && status == "Waiting for your answer") {
+        if (!outcome.isFinal && question == null && status == "Waiting for your answer") {
             status = "Submitting"
         }
+        return true
+    }
+
+    /**
+     * The tool has waited for a paste long enough, see [waitsForPaste]: if it still does, and has not asked
+     * in the meantime, the submission has failed. The look and the change are one step for whoever calls
+     * this under a lock. @return whether it was given up, and is to be stopped
+     */
+    fun giveUpWaitingForPaste(): Boolean {
+        if (!waitsForPaste || isOver) {
+            return false
+        }
+        failed(NOT_LOGGED_IN)
         return true
     }
 
@@ -141,7 +161,7 @@ class SubmitterOutput {
             "progress" -> if (!outcome.isFinal) {
                 status = string("text") ?: status
             }
-            "ask" -> {
+            "ask" -> if (!isOver) {
                 val options = event.get("options")?.takeIf { it.isJsonArray }?.asJsonArray
                     ?.mapNotNull { it.takeIf { option -> option.isJsonPrimitive }?.asString } ?: emptyList()
                 question = Question(string("kind") ?: "text", string("text") ?: "", options, string("detail") ?: "",
@@ -271,6 +291,10 @@ class SubmitterOutput {
         if (line.isNotBlank()) {
             finishLine()
         }
+        // nobody is there to take an answer
+        isOver = true
+        question = null
+        waitsForPaste = false
         if (outcome.isFinal) {
             return
         }
@@ -295,6 +319,9 @@ class SubmitterOutput {
 
     /** The tool could not be started or was stopped. */
     fun failed(message: String) {
+        isOver = true
+        question = null
+        waitsForPaste = false
         if (!outcome.isFinal) {
             outcome = Outcome.FAILED
             status = message

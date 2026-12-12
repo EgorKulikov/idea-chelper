@@ -50,18 +50,23 @@ public class SubmitAction extends CHelperAction {
         if (task == null) {
             return;
         }
-        if (!TaskUtilities.isWebAddress(task.url)) {
+        // an address is stored and handed on without the white space around it
+        String address = net.egork.chelper.submit.Web.address(task.url);
+        if (address == null) {
             String url = Messages.showInputDialog(project, "The task has no URL yet. Problem page:", "Submit Solution",
                     null);
             if (url == null || url.trim().isEmpty()) {
                 return;
             }
-            if (!TaskUtilities.isWebAddress(url)) {
+            address = net.egork.chelper.submit.Web.address(url);
+            if (address == null) {
                 Messenger.publishMessage("Not a web address: " + Messenger.escape(url.trim()), NotificationType.ERROR);
                 return;
             }
-            task = task.setUrl(url.trim());
+            task = task.setUrl(address);
             configuration.setConfiguration(task);
+        } else if (!address.equals(task.url)) {
+            task = task.setUrl(address);
         }
         if (!TaskUtilities.createSourceFile(task, project)) {
             Messenger.publishMessage("The submission file was not built, nothing was submitted", NotificationType.ERROR);

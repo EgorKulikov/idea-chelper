@@ -20,6 +20,13 @@ object Web {
         }
     }
 
+    /**
+     * The address as it is stored and handed on: without the white space around it, as [URI] writes it.
+     * Null for what is no web address.
+     */
+    @JvmStatic
+    fun address(url: String?): String? = if (isWebAddress(url)) URI(url!!.trim()).toString() else null
+
     /** Sites the submitter tool knows; for the rest a submission is copied to the clipboard. */
     private val SUBMITTER_SITES = setOf("codeforces", "codechef", "ucup", "eolymp", "toph", "yandex", "uoj", "kattis",
         "atcoder", "luogu", "kep", "repovive", "yosupo", "doj", "samcoding")

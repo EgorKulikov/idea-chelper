@@ -5,3 +5,4 @@ build/
 .intellijPlatform/
 .kotlin/
 *.iml
+__pycache__/

@@ -193,7 +193,9 @@ test, a file it may write to and the answer of the test; an interactor that name
 three as its last arguments, as testlib has it. It reads what the solution prints and prints what the
 solution reads; exit code 0 accepts, anything else is a wrong answer with what it wrote to the standard
 error as the reason. The command of an external interactor is run as it is written, with what the user who runs the task may
-do: a task with one is to be trusted as its solution is. It is kept in `task.json`, and so comes back with a
+do: a task with one is to be trusted as its solution is, and so is `chelper.properties`
+of a project that was not made here: `submitterCommand` and the command that runs Python are run as they
+are written there. It is kept in `task.json`, and so comes back with a
 task restored from an archive and is run for a task kept as a test; a task from the browser never has one.
 
 An interactor can have the solution ended and started again by printing the line
@@ -336,7 +338,7 @@ Java or Kotlin project has, and **Edit CHelper Project Settings** edits it:
 | `archiveDirectory` | `archive` | where solutions are archived |
 | `outputFile` | `main/src/main.rs` | the single-file submission that building a task writes |
 | `enableUnitTests`, `testDirectory` | `false`, none | archiving a task with its tests, as a test in that directory |
-| `cargoArguments` | none | extra arguments for `cargo run`, such as `--features x`; quotes keep an argument with spaces together |
+| `cargoArguments` | none | extra arguments for cargo when it builds a task (`cargo run` with a tester that is a library), such as `--features x`; quotes keep an argument with spaces together |
 | `submitterCommand`, `rustSubmitLanguage` | `submitter`, `rust` | how solutions are submitted |
 | `inputExtension`, `answerExtension` | `.in`, `.ans` | the files of a test (only in the file) |
 
@@ -421,14 +423,17 @@ from the workspace's templates, and what the plugin expects of a workspace is li
   [Submitting](#submitting)); for sites the submitter does not know, the source is copied to the clipboard
   instead.
 - **Archive Task** archives a contest, see [Archiving](#archiving): a solution goes to
-  `archive/<year>/<month>/<date> - <contest>/<task>.rs`, the other source files of the task, its parts,
-  next to it as `<task>_<file>.rs`, and its description with its tests as `<task>.json`. "Archive with tests", offered when the workspace is
+  `archive/<year>/<month>/<date> - <contest>/<task>.rs` and its description with its tests to `<task>.json`
+  next to it; everything else of the task (its parts, other source files, the files of an external
+  interactor, in whatever directories they are) goes to the directory `<task>/` there, under the paths it
+  had in the task. Archiving a task again replaces what was archived of it. "Archive with tests", offered when the workspace is
   set up for it, also turns the task with its tests into a test; a task that cannot become one (see below)
   is left where it is, with a message saying why. **Delete Task** removes the current task.
 - **Restore Task** makes tasks of archived solutions again: choose the `<task>.rs` files in the archive.
-  The task comes back with its other source files and, from `<task>.json`, its description and tests; an
+  The task comes back with what is in `<task>/` and, from `<task>.json`, its description and tests; an
   archive made before that file was kept gives a task with no tests, of the contest and the date of its
-  folder. The archive itself is left as it is.
+  folder, and one made when the other files were kept next to the solution as `<task>_<file>` is restored
+  from those. The archive itself is left as it is.
 
 For a workspace inside WSL opened from Windows, cargo is run inside that distribution, in a login shell, so
 it has to be on the `PATH` there. The submitter is not: it is run on Windows, see
@@ -531,7 +536,7 @@ Visual Studio on Windows.
   uses the standard streams like any other.
 - **Running** a task runs `cmake -DTASK=<task> -DCONFIG=Debug|Release -P tools/chelper.cmake`, which
   configures the project in `build/<config>` the first time (with `cmakeArguments` of the project settings,
-  such as `-G Ninja` or `-DCMAKE_CXX_COMPILER=clang++`), builds the task and starts the tester. The same
+  such as `-G Ninja` or `-DCMAKE_CXX_COMPILER=clang++`), builds the task and starts the tester, and ends with an error if a test failed. The same
   command works in a terminal. *Debug Build / Release Build*, *Edit Task*, *Edit Tests* and the test runner
   window are the ones of Rust.
 - **The tester** runs the solution in a process of its own on every test, with the time limit of

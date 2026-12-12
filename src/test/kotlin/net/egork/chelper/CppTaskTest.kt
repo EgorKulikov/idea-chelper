@@ -124,24 +124,20 @@ class CppTaskTest : JavaCodeInsightFixtureTestCase() {
 
         cmake(workspace)
 
-        // archived: the solution, its part under its name, the description with the tests
+        // archived: the solution, its part in the directory of the task, the description with the tests
         File(root, "tasks/a_sum/main.cpp").appendText("// solved\n")
         val solved = File(root, "tasks/a_sum/main.cpp").readText()
         val part = stress.toFile().readText()
         RustTasks.archive(workspace, "a_sum", RustTasks.Archive.SOLUTION)
         assertFalse(File(root, "tasks/a_sum").exists())
         val archived = File(root, "archive").walkTopDown().filter { it.isFile }.toList().sortedBy { it.name }
-        assertEquals(listOf("a_sum.cpp", "a_sum.json", "a_sum_stress.cpp"), archived.map { it.name })
+        assertEquals(listOf("a_sum.cpp", "a_sum.json", "stress.cpp"), archived.map { it.name })
         assertEquals(solved, archived[0].readText())
+        assertEquals("the part is in the directory of the task", "a_sum", archived[2].parentFile.name)
+        assertEquals(archived[0].parentFile, archived[2].parentFile.parentFile)
         assertEquals(manifest, File(root, "CMakeLists.txt").readText())
 
         // and restored
-        try {
-            RustTasks.restore(workspace, archived[2].toPath())
-            fail()
-        } catch (e: java.io.IOException) {
-            assertEquals("it is the stress of the task a_sum: restore a_sum.cpp", e.message)
-        }
         val restored = RustTasks.restore(workspace, archived[0].toPath())
         assertEquals("a_sum", restored.task)
         assertTrue(restored.described)
@@ -221,9 +217,9 @@ class CppTaskTest : JavaCodeInsightFixtureTestCase() {
         main.writeText(before.replaceFirst("using namespace std;\n", "using namespace std;\n\n#include \"add.hpp\"\n" +
             "#ifdef LOCAL\n#define LOG(x) cerr << x << endl\n#else\n#define LOG(x)\n#endif\n")
             .replaceFirst("    \n", "    long long a, b;\n    cin >> a >> b;\n    LOG(a);\n    cout << add(a, b) << \"\\n\";\n"))
-        fun run(environment: Map<String, String> = emptyMap()): String {
+        fun run(environment: Map<String, String> = emptyMap(), succeeds: Boolean = true): String {
             val configuration = RustSupport.configuration(project, "a_sum", false).configuration as RustTaskConfiguration
-            return run(configuration.cargoCommand(workspace, true), true, environment)
+            return run(configuration.cargoCommand(workspace, true), succeeds, environment)
         }
         val output = run(mapOf("CHELPER_TEAMCITY" to "1"))
         assertTrue(output, output.contains("tests passed") && output.contains("Verdict: \u001B[32mOK"))
@@ -240,6 +236,12 @@ class CppTaskTest : JavaCodeInsightFixtureTestCase() {
         File(root, "output/main.cpp").delete()
         run(RustTaskConfiguration.cmakeCommand(workspace, "a_sum", "submission", false))
         assertEquals(submission, File(root, "output/main.cpp").readText())
+        // told where to write it, the script writes this submission there too: a file no other task writes
+        val own = net.egork.chelper.rust.RustActions.ownSubmission(workspace)
+        run(RustTaskConfiguration.cmakeCommand(workspace, "a_sum", "submission", false),
+            environment = mapOf(net.egork.chelper.rust.RustActions.SUBMISSION_VARIABLE to own))
+        assertEquals(submission, File(root, own).readText())
+        File(root, "build/chelper").deleteRecursively()
 
         // tests that a program makes are run after the ones in files
         File(root, "tasks/a_sum/extra_tests.cpp").writeText("#include <iostream>\nint main(int argc, char** argv) {\n" +
@@ -256,14 +258,15 @@ class CppTaskTest : JavaCodeInsightFixtureTestCase() {
 
         // a wrong answer is one, and a stress set finds a test that fails
         File(root, "tasks/a_sum/tests/1.ans").writeText("3\n2\n")
-        val wrong = run(mapOf("CHELPER_TEAMCITY" to "1"))
+        // a run with a failed test ends with an error, as it does for the other languages
+        val wrong = run(mapOf("CHELPER_TEAMCITY" to "1"), false)
         assertTrue(wrong, wrong.contains("testFailed name='Test 1' message='Wrong Answer (token #2: expected |'2|', found |'1|')'"))
         File(root, "tasks/a_sum/tests/1.ans").writeText("3\n1\n")
         File(root, "tasks/a_sum/stress.cpp").writeText("#include <iostream>\nint main(int, char** argv) {\n" +
             "    std::cout << 1 << \"\\n\" << argv[1] << \" 1\\n\";\n}\n")
         File(root, "tasks/a_sum/brute.cpp").writeText("#include <iostream>\nint main() {\n    int t;\n    long long a, b;\n" +
             "    std::cin >> t >> a >> b;\n    std::cout << (a == 5 ? 0 : a + b) << \"\\n\";\n}\n")
-        val stressed = run(mapOf("CHELPER_STRESS" to "1"))
+        val stressed = run(mapOf("CHELPER_STRESS" to "1"), false)
         assertTrue(stressed, stressed.contains("Generated test 5 failed and is now test _1"))
         assertEquals("1\n5 1\n", File(root, "tasks/a_sum/tests/_1.in").readText())
         assertEquals("0\n", File(root, "tasks/a_sum/tests/_1.ans").readText())

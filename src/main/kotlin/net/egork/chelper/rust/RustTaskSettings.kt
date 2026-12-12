@@ -385,17 +385,23 @@ object RustTaskSettings {
      * Replaces the tests of the task. A test keeps its name, a new one gets the next free number; the
      * files of tests that are gone are removed, their outputs included.
      *
+     * @param opened the names of the tests the list was made from, when it was edited meanwhile (the dialog
+     * of Edit Tests): only a test of those that is no longer in the list is removed. A test that got to the
+     * disk since, kept by a stress run, say, stays. Without it every test on disk that is not in the list goes.
      * @throws java.io.IOException also when task.json cannot be read, before anything is changed
      */
     @Throws(java.io.IOException::class)
-    fun writeTests(workspace: RustWorkspace, task: String, tests: List<TestData>): Unit = synchronized(workspace.tasksLock) {
+    fun writeTests(workspace: RustWorkspace, task: String, tests: List<TestData>,
+                   opened: Collection<String>? = null): Unit = synchronized(workspace.tasksLock) {
         val description = descriptionToChange(workspace, task)
         val directory = workspace.taskDirectory(task).resolve("tests")
         Files.createDirectories(directory)
         val extensions = listOf(workspace.inputExtension, workspace.answerExtension, ".out")
-        val before = testNames(workspace, task)
+        val onDisk = testNames(workspace, task)
+        val before = if (opened == null) onDisk else onDisk.filter { it in opened }
         val names = ArrayList<String>()
-        val taken = HashSet(tests.mapNotNull { it.name })
+        // a new test does not get the name of one that stays on disk either
+        val taken = HashSet(tests.mapNotNull { it.name } + onDisk.filter { it !in before })
         for (test in tests) {
             var name = test.name
             if (name == null || name in names) {
@@ -414,6 +420,9 @@ object RustTaskSettings {
             }
         }
         val disabled = JsonArray()
+        // a test that stays without having been in the list stays switched off if it was
+        val stays = onDisk.filter { it !in before && it !in names }
+        disabledTests(workspace, task).filter { it in stays }.forEach { disabled.add(it) }
         tests.forEachIndexed { index, test ->
             val name = names[index]
             Files.writeString(directory.resolve(name + workspace.inputExtension), test.input)

@@ -63,7 +63,7 @@ runs Python (`pythonCommand`, for instance `pypy3`).
   asking for something else of it, a stress run while its tests run, or all its tests while one of them
   runs, waits for that run to end and then starts. Stopping a run asks the tester to end, so that it can end what it
   started, and kills what is left two seconds later; closing or reloading the window stops the runs that
-  are under way. A run is over when its tester has ended: a program that outlives it does not hold the
+  are under way, and none of the ones that waited is started then. A run is over when its tester has ended: a program that outlives it does not hold the
   result back. Running a task from the view with some of its tests left out does not run the tests that
   are switched off (`disabledTests` of `task.json`); a test that is chosen itself is run either way.
 - **Stress Test** runs the solution on the tests its stress set prints until one fails, and keeps that one
@@ -81,34 +81,58 @@ runs Python (`pythonCommand`, for instance `pypy3`).
 
 - **Copy Submission** (`Ctrl+Alt+C`) has the project write the submission and puts it in the clipboard.
   It is also left in the submission file of the project (`output/main.cpp`, `output/main.py`,
-  `main/src/main.rs`).
+  `main/src/main.rs`). Every task writes that one file, so it is not what is copied if it can be helped:
+  the tools of a C++ and a Python project are told of a file of this submission alone
+  (`CHELPER_SUBMISSION` in their environment, `build/chelper/<time>/main.<ext>`), and that one is read; a
+  tool of an older project, which does not know of it, writes the file of the project as before. In a
+  Rust project the build script of the task writes the file: the submissions of a project are written
+  one at a time, and the file is taken only if it was written since the build was started. If cargo
+  found nothing to do for the task, the task is built once more with its build script made to run (its
+  `build.rs` gets the time of now); a file that is still not written is an error, "the submission of
+  <task> was not written by its build: build it again", and nothing is copied or submitted.
 - **Submit Solution** sends it with the [submitter](https://github.com/EgorKulikov/submitter) tool, in a
   terminal, for the sites that tool knows; for the rest the submission goes to the clipboard.
   `submitterCommand` of `chelper.properties` is the command line of the tool (`submitter` if it is not
   set): quotes keep an argument with spaces together, and the address of the task, the language and the
-  file follow as further arguments.
+  file follow as further arguments. The file is one of this submission alone, under `build/chelper`
+  (`target/chelper` for Rust). An address that is asked for, for a task that has none, is added to the
+  `task.json` as it is by then.
 
 ## Archive
 
-- **Archive Tasks** moves solutions to `archive/<year>/<month>/<date> - <contest>/`, with the description
-  and the tests of each, or deletes tasks. Every file of the directory of a task is archived with it, as
-  `<task>_<file>` next to the solution (for Rust the files of `src` too), and comes back when the task is
-  restored; directories other than the tests are not kept. A name in the folder of a contest belongs to
-  one task: a task whose file would be written over another archived task, or whose own name is a file of
-  one, is refused, and says what to rename; so is a task two of whose files would have one name in the
-  archive (`src/notes.txt` and `notes.txt`). If the directory of a task cannot be deleted once the task is
-  archived, the task is archived all the same and a warning says which directory to delete. If the
+- **Archive Tasks** moves tasks to `archive/<year>/<month>/<date> - <contest>/`, or deletes them. In that
+  folder a task is `<task>.<ext>`, its solution, and `<task>.json`, its description with its tests; every
+  other file it has is under the directory `<task>/`, where it was in the directory of the task:
+  `<task>/checker.py`, `<task>/src/helper.rs`, `<task>/src/bin/<task>_checker.rs`,
+  `<task>/judge/tools/judge.py`. All of them are copied as they are, byte for byte. Not archived: the
+  `tests` directory (the tests are in the `.json`), directories called `target`, `build`, `__pycache__`
+  and `.git`, files that end in `.out`, and for Rust the `Cargo.toml` and `build.rs` of the task while
+  they are what the templates give (and `src/tester.rs`, in a project whose tester is a library); once
+  you have changed one of those it is archived, and restored. A task with nothing but its solution has
+  no directory there. Archiving a task again over its own archive replaces it: what the earlier one had
+  and the task has no more is gone. An archive made by an earlier version, which kept the files of a
+  task next to its solution as `<task>_<file>`, is restored as before, and its files are removed when
+  the task is archived again. One thing is refused: a task `p_x` where the folder has `p_x.<ext>` as such
+  a file of a task `p` ("rename this task"). If the directory of a task cannot be deleted once the task is
+  archived, the task is archived all the same and a warning says which directory to delete; a task that
+  was to be deleted and could not be stays a member of the cargo workspace. If the
   project keeps tasks as tests of its library (`enableUnitTests` and `testDirectory` in
   `chelper.properties`), a task can be archived with its tests, and **Run the Tasks Kept as Tests** runs
-  them all. A task is not archived with tests over a test of its name, or over an example called as one
-  of its parts. If archiving with tests fails half way, what was written where the tests are kept is
+  them all. A C++ or Python task is kept there whole, with its directories; of a Rust task the files
+  that are no sources of its crate are kept next to its description, where they were, so that the
+  command of an external interactor finds them. A task is not archived with tests over a test of its
+  name, or over an example called as one of its parts. If archiving with tests fails half way, what was written where the tests are kept is
   removed again and the task is a member of the cargo workspace as before: it can be archived again
   (what was written to the archive folder stays).
-- **Restore Task** makes an archived solution a task again. A task that runs a program of its own as its
+- **Restore Task** makes an archived solution a task again: pick its `<task>.<ext>`. Its files come back
+  where they were; a `Cargo.toml` and a `build.rs` that were archived are the ones the task gets. A task
+  that runs a program of its own as its
   interactor is restored with a warning that shows the command: it came with the archive, and is run when
   the task is. So is a task with arguments for cargo of its own (`cargoArguments` of its description). In
   a Rust project whose parts are programs, a file named as a part of a task would be (`a_checker.rs`) is
-  not restored as a task: rename it.
+  not restored as a task: rename it. Nor is, in any Rust project, one named as another package of the
+  workspace (`main`, `tester`, `algo_lib`) or as a dependency of the tasks (`rand`); New Task gives a
+  task of such a name the next free one (`main_2`).
 
 ## Settings
 

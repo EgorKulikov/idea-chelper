@@ -41,8 +41,27 @@ jobs:
   tests:
     uses: ./.github/workflows/tests.yml
 
+  # The plugin is built where nothing can publish, as the extension is: what the build runs (Gradle, its
+  # plugins, what they download) never sees the token or the key.
   plugin:
     needs: [version, tests]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Build
+        run: ./gradlew buildPlugin -PchelperVersion=${{ needs.version.outputs.version }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: plugin
+          path: build/distributions/chelper-${{ needs.version.outputs.version }}.zip
+
+  jetbrains:
+    needs: [version, plugin]
     runs-on: ubuntu-latest
     # a tag alone publishes nothing: the environment can ask for an approval, see PUBLISHING.md
     environment: release
@@ -53,10 +72,12 @@ jobs:
           distribution: temurin
           java-version: 21
       - uses: gradle/actions/setup-gradle@v4
-      - name: Build
-        run: ./gradlew buildPlugin -PchelperVersion=${{ needs.version.outputs.version }}
+        with:
+          # nothing a cache holds is run where the token is
+          cache-disabled: true
       - name: Publish to JetBrains Marketplace
-        # the secrets are for this step alone
+        # the secrets are for this step alone; it signs (if a key is given) and uploads what it builds
+        # from the same sources as the job above
         env:
           PUBLISH_TOKEN: ${{ secrets.PUBLISH_TOKEN }}
           CERTIFICATE_CHAIN: ${{ secrets.CERTIFICATE_CHAIN }}
@@ -66,10 +87,6 @@ jobs:
         run: >
           ./gradlew publishPlugin -PchelperVersion=${{ needs.version.outputs.version }}
           ${{ needs.version.outputs.beta == 'true' && '-PchelperChannel=beta' || '' }}
-      - uses: actions/upload-artifact@v4
-        with:
-          name: plugin
-          path: build/distributions/*.zip
 
   # The extension is packaged where nothing can publish, and published by jobs that only take the package:
   # what builds it (its compilers, their dependencies) never sees a token or the right to ask for one.
@@ -138,7 +155,7 @@ jobs:
         run: npx --yes ovsx@1.5.0 publish chelper.vsix $PRE_RELEASE
 
   release:
-    # the files are attached once the plugin and the package are made, whether or not a store took them
+    # the files are attached once the plugin and the package are made, whatever the stores did with them
     needs: [version, plugin, extension]
     runs-on: ubuntu-latest
     permissions:
@@ -150,6 +167,9 @@ jobs:
       - name: The files of the version, on GitHub
         env:
           GH_TOKEN: ${{ github.token }}
-        run: >
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME"
-          ${{ needs.version.outputs.beta == 'true' && '--prerelease' || '' }} --generate-notes *.zip *.vsix
+        # run again after a failure, the release is there already: its files are replaced
+        run: |
+          gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1 ||
+            gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" \
+              ${{ needs.version.outputs.beta == 'true' && '--prerelease' || '' }} --generate-notes
+          gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --clobber *.zip *.vsix

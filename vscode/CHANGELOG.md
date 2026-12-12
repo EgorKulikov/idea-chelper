@@ -29,17 +29,49 @@
   description with more than 100 tests is refused.
 - Set Interactor makes the new interactor before it changes the task, and leaves the task as it was if it
   cannot; an interactor that cannot be deleted is reported.
-- Archive: every other file of the directory of a task is archived with it (`"files"` in its `.json`) and
-  restored with it, whether or not the task has an external interactor; for Rust so are the files of `src`
-  that are no modules of the solution (`src/<name>` in the list). A C++ or Python source that is no part
-  of the task is archived as it is, and listed, where it used to be archived without being listed.
-- Archive refuses a task one of whose files would be written over another task of the same archive folder,
-  and a task whose own name is there as a file of another task. A Rust task with a file `src/<name>.rs`
-  and a part of the same name is refused, whether the solution names the file as its module or not.
+- Archive has a new layout. In the folder of the contest a task is `<task>.<ext>` and `<task>.json` as
+  before, and every other file of it is under a directory `<task>/`, by its path in the directory of the
+  task (`<task>/checker.py`, `<task>/src/helper.rs`, `<task>/src/bin/<task>_checker.rs`,
+  `<task>/judge/tools/judge.py`), where it used to be flat, as `<task>_<file>`, with files in
+  directories left out. Everything is copied byte for byte, the solution too. Not archived: `tests` (they
+  are in the `.json`), directories called `target`, `build`, `__pycache__`, `.git`, files ending in `.out`,
+  and for Rust `Cargo.toml`, `build.rs` and the `src/tester.rs` of a project whose tester is a library
+  while they are what the templates give; one that was changed is archived, and is the one a restored
+  task gets. The `.json` has no `"files"` list any more.
+- Archiving a task over its own earlier archive replaces it: its directory in the folder is written anew,
+  and the flat files an earlier version wrote for it are removed.
+- Restore Task restores from the directory of the task where there is one, and from the flat files of an
+  earlier version where there is none. A file next to a task that has a `.json` of its own is another
+  task, and no module or part of this one.
+- With files in directories of their own, the names of two tasks, or of two files of one, cannot meet in
+  the archive: those refusals are gone. What is left is a task `p_x` where the folder has `p_x.<ext>` as
+  a flat file of a task `p`.
+- Archive with tests keeps a C++ or Python task whole, with its directories, and of a Rust task the files
+  outside `src`, in their directories, next to its description.
+- A Rust task is not given, and not restored under, the name of another package of the workspace (`main`,
+  `tester`, `algo_lib`) or of a dependency the template of its `Cargo.toml` names (`rand`): New Task takes
+  the next free name (`main_2`), Restore Task says "a task cannot be called main in this project: it is
+  the name of a package of the workspace".
+- Deleting a task whose directory cannot be deleted leaves it a member of the cargo workspace.
+- Copy Submission and Submit Solution no longer take the submission of another task that was built in
+  between. C++ and Python: the tool is given a file of this submission alone, `CHELPER_SUBMISSION`, and
+  that is what is read (the file of the project, for a tool that does not know of it). Rust: one
+  submission is written at a time, and the submission file is to have been written since the build was
+  started; if cargo had nothing to do, the task is built once more with its build script made to run, and
+  if the file is not written then either: "the submission of <task> was not written by its build: build
+  it again".
+- Submit Solution adds an address it asked for to the `task.json` as it is then, not as it was before the
+  question; it gives the submitter the file the tool wrote for this submission.
+- A task from the browser that cannot be opened is an error message.
+- Closing or reloading the window: a run that waited for another one, and a run of several tasks, start
+  nothing more once the runs are being stopped. Stopping a run no longer signals its group two seconds
+  later when the run has ended with everything it started.
+- Run Task in Terminal, Run the Tasks Kept as Tests and Submit Solution resolve to the command they
+  started, for whoever calls them as commands.
 - Archive checks everything before it writes, takes a Rust task out of the workspace before its directory
   is deleted (the line of the member is found whatever else is on it), and moves the tests of a task that
-  is kept as a test only after that. A directory that cannot be deleted is a warning, not a failure: the
-  task is archived. New Task and Restore Task say so when they find a directory with no `task.json` and no
+  is kept as a test only after that. A directory that cannot be deleted once the task is archived is a
+  warning, not a failure: the task is archived. New Task and Restore Task say so when they find a directory with no `task.json` and no
   solution in the place of the task, instead of taking it for the task. In a Rust project whose tester is
   a library, a task is not archived with tests over a test of the same name.
 - Restore Task warns when the restored task runs a program of its own as its interactor, with the command,
@@ -49,9 +81,6 @@
   anything, the examples that the parts of the task become too. If it fails after that, it takes away
   what it wrote there, moves the tests back if it had moved them and gives `Cargo.toml` its member line
   back, so that the task is as it was.
-- Archive refuses a task two of whose files would get one name in the archive (`src/notes.txt` and
-  `notes.txt`, or a module or a part and a file of the directory called the same) instead of keeping one
-  of them.
 - `submitterCommand` is a command line: a setting that is blank is `submitter`.
 - Switch Between Debug and Release Build does not write over a `task.json` that cannot be read, and says
   so; a stress set or the URL of a task that cannot be written is an error message, not a silent failure.

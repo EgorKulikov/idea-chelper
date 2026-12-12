@@ -61,7 +61,8 @@
 // tests directory with its task.json and tests/, and its programs are examples of the crate the
 // tests directory is in: examples/<task>.rs, examples/<task>_checker.rs and so on. A task that
 // cannot be run there, one that is talked to in the console or has no example, is skipped: a line
-// says so, and the summary counts it.
+// says so, and the summary counts it. The tests of a kept task that are switched off,
+// "disabledTests" of its task.json, are not run.
 //
 // Where the tasks and the kept tests are is what chelper.properties says. The tester ends with 0
 // if everything passed.
@@ -201,8 +202,10 @@ fn tests(settings: &Settings, for_cargo: Vec<OsString>) -> bool {
             task.quiet = true;
             print::keep();
         }
-        // what is asked of the run of one task is not asked of these
-        let passed = run_tests(&mut task, &Request::default());
+        // what is asked of the run of one task is not asked of these: the tests of a kept task that
+        // are switched off are the ones its own task.json names
+        let request = Request { skipped: task.disabled.clone(), ..Request::default() };
+        let passed = run_tests(&mut task, &request);
         let said = print::kept();
         ide_message("testSuiteFinished", &[("name", name)]);
         let took = seconds(started.elapsed().as_millis() as u64);

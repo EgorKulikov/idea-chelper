@@ -34,9 +34,26 @@ step() {
 
 library=()
 [ -d /kotlin-lib/net ] && library=(-PchelperTestLibrary=/kotlin-lib)
+# what the tests that failed said: Gradle only names them
+failures() {
+    python3 - "$OUT/plugin-failures.txt" <<'PY'
+import glob, sys, xml.etree.ElementTree as E
+out = []
+for file in sorted(glob.glob("build/test-results/test/*.xml")):
+    for case in E.parse(file).getroot().findall("testcase"):
+        for kind in ("failure", "error"):
+            said = case.find(kind)
+            if said is not None:
+                text = said.get("message") or said.text or ""
+                out.append("## %s.%s\n%s\n...\n%s\n" % (case.get("classname"), case.get("name"), text[:1500], text[-2500:]))
+open(sys.argv[1], "w").write("\n".join(out))
+print("".join(text.split("\n", 1)[0] + "\n" + text.split("\n", 2)[1][:300] + "\n" for text in out))
+PY
+}
 plugin() {
     step plugin ./gradlew --no-daemon test buildPlugin :runtime:jar "${library[@]}" \
         -PchelperTestRustCargo="$HOME/.cache/chelper-e2e/cargo-target"
+    [[ " ${failed[*]} " == *" plugin "* ]] && failures | sed 's/^/    | /'
 }
 vscode() {
     step vscode-install bash -c 'cd vscode && npm ci'

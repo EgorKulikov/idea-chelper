@@ -115,6 +115,8 @@ public final class SolutionRunner {
     /** What the running solution prints to. */
     private Pipe fromSolution;
     private volatile Throwable failure;
+    /** When the solution threw, as System.nanoTime has it. */
+    private volatile long failedAt;
     private volatile int failedRun;
     private volatile int runs;
     /** The run that was given up on, having not ended: what it does from then on belongs to no test. */
@@ -184,6 +186,7 @@ public final class SolutionRunner {
                     // so is one of a run that was given up on
                     if (!interactorDone && failure == null && number != abandoned) {
                         failedRun = number;
+                        failedAt = System.nanoTime();
                         failure = e;
                     }
                 } finally {
@@ -286,12 +289,7 @@ public final class SolutionRunner {
      * @param multiNumber the test starts with the number of test cases, which the second run needs too
      */
     public Verdict runTwice(String input, String expected, boolean multiNumber) throws Exception {
-        String test = input;
-        int lineEnd = test.indexOf('\n');
-        if ("first".equals((lineEnd == -1 ? test : test.substring(0, lineEnd)).trim())) {
-            // also when it is all there is, with no line end
-            test = lineEnd == -1 ? "" : test.substring(lineEnd + 1);
-        }
+        String test = firstRunTest(input);
         String first = exchange("first\n" + test);
         if (failure != null) {
             return new Verdict(Verdict.VerdictType.RTE, "first run");
@@ -309,6 +307,28 @@ public final class SolutionRunner {
             return new Verdict(Verdict.VerdictType.RTE, "second run");
         }
         return check(test, expected, second);
+    }
+
+    /**
+     * The test as the first run of a run twice task reads it, the way the templates of all the languages
+     * take it: its lines, split at "\n" only, each without the "\r" it may end with and followed by "\n" (a
+     * last line that has no line end gets one, and a test with nothing in it has no line); a first line
+     * that is "first" once the spaces, tabs, "\r", form feeds and vertical tabs around it are removed is left out.
+     */
+    static String firstRunTest(String input) {
+        StringBuilder test = new StringBuilder();
+        String[] pieces = input.split("\n", -1);
+        for (int i = 0; i < pieces.length; i++) {
+            if (i + 1 == pieces.length && pieces[i].isEmpty()) {
+                // what follows the last line end is no line
+                break;
+            }
+            String line = pieces[i].endsWith("\r") ? pieces[i].substring(0, pieces[i].length() - 1) : pieces[i];
+            if (i > 0 || !line.replaceAll("^[ \\t\\r\\f\\x0B]+|[ \\t\\r\\f\\x0B]+$", "").equals("first")) {
+                test.append(line).append('\n');
+            }
+        }
+        return test.toString();
     }
 
     /** Runs the solution on the given input and returns everything it prints. */
@@ -550,6 +570,11 @@ public final class SolutionRunner {
     /** What the solution threw, whoever has the last word. */
     Throwable thrown() {
         return failure;
+    }
+
+    /** When it threw that, as System.nanoTime has it. */
+    long thrownAt() {
+        return failedAt;
     }
 
     /** The output that went to the checker, when the interaction ends with one. */

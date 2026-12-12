@@ -11,6 +11,10 @@
 #include <fstream>
 #include <iostream>
 #include <string>
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#endif
 
 using namespace std;
 
@@ -22,7 +26,14 @@ int main(int argc, char** argv) {
         cerr << "usage: run_twice <input> [<output> [<answer>]]" << endl;
         return 3;
     }
-    ifstream input(argv[1]);
+#ifdef _WIN32
+    // the bytes as they are, here too: no "\r" is added to a line end, and none is taken away
+    _setmode(_fileno(stdin), _O_BINARY);
+    _setmode(_fileno(stdout), _O_BINARY);
+#endif
+    // the test, its bytes as they are: a line ends at "\n" and nowhere else, and the "\r" it may have
+    // before that is not of it
+    ifstream input(argv[1], ios::binary);
     string line, test, count;
     bool start = true;
     while (getline(input, line)) {
@@ -31,7 +42,7 @@ int main(int argc, char** argv) {
         }
         if (start) {
             start = false;
-            size_t from = line.find_first_not_of(" \t\r"), to = line.find_last_not_of(" \t\r");
+            size_t from = line.find_first_not_of(" \t\r\f\v"), to = line.find_last_not_of(" \t\r\f\v");
             if (from != string::npos && line.substr(from, to - from + 1) == "first") {
                 // statements show the test as the first run gets it
                 continue;

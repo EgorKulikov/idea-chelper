@@ -74,8 +74,14 @@ run is then given too after `second`.
 All five templates (`run_twice.rs`, `run_twice.cpp`, `run_twice.py`, `RunTwiceClass.template`,
 `RunTwiceClassKotlin.template`) agree on this:
 
+- The test is taken as the bytes it is (UTF-8 that is not decoded into anything else; the JVM templates are
+  given it as a string and send it as UTF-8), split into lines at `\n` only (not at `\f`, `\v`, a lone `\r`
+  or U+2028), one trailing `\r` is removed from every line, what follows the last `\n` is a line only if it
+  is not empty, and every line is sent followed by `\n`.
 - The first line of the test is dropped if it is `first` once the white space around it is removed, whether
-  or not a line end follows it.
+  or not a line end follows it; that white space is space, tab, `\r`, `\f` and `\v`, and no other character.
+- The checker of a run twice task of the JVM is given the test as the first run read it: the lines as above,
+  without a first line `first`.
 - A line the template reads is `##chelper end` only if it equals it after the line end and one trailing `\r`
   are removed.
 - A first run that failed ends the test: no second run is started.
@@ -92,9 +98,11 @@ All five templates (`run_twice.rs`, `run_twice.cpp`, `run_twice.py`, `RunTwiceCl
 - A run is named ("run 2: ...") in a Time Limit or Runtime Error of a run twice task always, of another
   task once the solution was started again: a `##chelper next` after which no run was started names nothing.
 - The reason of an interactor's wrong answer is what it wrote to the standard error (the first 2000
-  characters), or `interactor: exit code N` if it wrote nothing. The reason of a testing tool's is the last
+  characters, taken after the white space around it is removed), or `interactor: exit code N` if it wrote
+  nothing or white space only. The reason of a testing tool's is the last
   three lines it printed that are not empty, each cut to its first 2000 characters, or
-  `testing tool: exit code N` if it printed nothing.
+  `testing tool: exit code N` if it printed nothing; the three lines are kept while the tool prints, so a
+  last line of any length does not push the two before it out.
 - Where a text is cut to 2000 characters, characters are counted and not bytes, no character is cut in two,
   and `...` follows what is left.
 - A testing tool gets no arguments appended: only the placeholders are replaced.
@@ -151,9 +159,16 @@ All five templates (`run_twice.rs`, `run_twice.cpp`, `run_twice.py`, `RunTwiceCl
   that does not read it is one that does not end after the solution has.
 - When the solution failed (Runtime Error, Time Limit) and the interactor then does not end, the verdict
   is the solution's failure.
-- Once the interactor has exited with a non-zero code, its Wrong Answer is the verdict whatever the solution
-  does afterwards: nothing a run does after that (ending with an error, taking longer than the time limit,
-  not ending) is a Runtime Error or a Time Limit.
+- Between a failure of the solution and a rejection by the interactor, what counts is which ended first, by
+  the exit times the tester observes: if the process of the solution had already exited with an error (or
+  had exited over its time limit) when the interactor exited, the verdict is the solution's Runtime Error or
+  Time Limit, whatever exit code the interactor then ends with (one that exits with a non-zero code because
+  its input ended is no Wrong Answer); if the interactor exited with a non-zero code while the run was still
+  going on, the verdict is the interactor's Wrong Answer, and nothing the run does after that (ending with an
+  error, taking longer than the time limit, not ending) is a Runtime Error or a Time Limit.
+- After the output of the interactor has ended, the solution is given the end of its input only once the
+  interactor is seen to have exited, or 100 ms after its output ended if it has not exited by then: a
+  solution that fails on the end of its input has not ended before an interactor that rejected.
 - A run that is still going on when the interactor has exited with a non-zero code is given the end of its
   input, after what the interactor printed last, and is stopped if it has not ended two seconds after the
   later of the two, the exit of the interactor and the end of its input; stopping it does not change the
@@ -174,6 +189,36 @@ All five templates (`run_twice.rs`, `run_twice.cpp`, `run_twice.py`, `RunTwiceCl
 - A kept task, for the `tests` action, is a directory of the tests directory that has a `task.json`: one
   with a `task.json` and no program is listed and skipped, one with a program and no `task.json` is not a
   task and is neither listed nor run.
+- The switched-off tests of a task kept as a test are not run by the `tests` action: they are the names in
+  the array of strings `disabledTests` of the root object of the kept task's own `task.json`; a run of a task
+  that is not kept takes the switched-off tests from `CHELPER_SKIP_TESTS` only.
+- A tool ends with a non-zero exit status when a test of the task it ran failed, a kept task failed, or the
+  tester ended before reporting, in the three languages alike (`cmake -P tools/chelper.cmake` ends with the
+  tester's status from CMake 3.29 on and with 1 before that).
+- A `task.json` that is there and cannot be read, or is not a JSON object, is said in one line, `task.json of
+  <task> could not be read (<why>): its defaults are assumed (a time limit of 2000 ms, no externalInteractor,
+  not interactive, no test switched off)`, `<why>` being what the system said or `it is not a JSON object`,
+  and nothing of such a file is used; a `task.json` that is not there says nothing.
+- `chelper.properties` is read the way Java writes it: the white space before a value and the unescaped
+  white space after it are dropped, then `\uXXXX` is the UTF-16 unit of that number (a surrogate pair is one
+  character), `\t`, `\n`, `\r` and `\f` are those characters, a backslash before any other character
+  leaves that character, and a backslash that ends the value is dropped.
+- What is typed in a console run is written to the solution by a writer of its own, from a queue: `@@@` and
+  the end of the input are noticed at once, also while a solution that has stopped reading leaves the pipe
+  full, the two seconds count from that moment, and the input of the solution is ended once what was queued
+  has been written.
+- A run that prints without end is stopped and is a Runtime Error `the solution printed more than 64 MiB`
+  (67108864 bytes): with an interactor, as soon as what the tester has read from the runs and the interactor
+  has not yet taken is more than that; in a classic task and in a run twice task, whose output is kept, as
+  soon as all that the run printed is more than that (a classic run writes to `tests/<name>.out`, whose size
+  is looked at while it runs and once more when it has ended); a flood after the interactor has rejected is
+  no failure, and a console run has no such limit.
+- On Windows a program of the setters is started suspended, put into its job and only then let run, so
+  nothing it starts is outside the job; if it cannot be put into the job or be let run, it is ended and
+  that is "could not be started".
+- A stop signal (SIGINT, SIGTERM, SIGHUP) that arrives while a program of the setters is being started is
+  acted on once the group of the program is registered or the start has failed: the tester never ends
+  between putting a program into a group of its own and knowing that group.
 
 ## The words
 
@@ -196,6 +241,9 @@ starts with `run N: ` (or is `run N` alone) where runs are named.
 | The testing tool runs longer than it may | Time Limit (JVM: Wrong Answer) | `the testing tool was stopped after Ss` |
 | A run is stopped at twice the time limit (two seconds more, if that is longer) | Time Limit | `stopped after Ss` |
 | A console run does not end within two seconds after the end of its input | Runtime Error | `the solution did not end after its input had, and was stopped` |
+| A run printed more than 64 MiB that the interactor has not taken, or at all where its output is kept | Runtime Error | `the solution printed more than 64 MiB` |
+| An external interactor accepts and the solution has not ended two seconds after the end of its input (JVM, which cannot stop it) | Runtime Error | `the solution did not end after its input had` |
+| `task.json` cannot be read or is not a JSON object (a line of the tester, no verdict) | | `task.json of <task> could not be read (<why>): its defaults are assumed (a time limit of 2000 ms, no externalInteractor, not interactive, no test switched off)` |
 | `tests/<name>.out` cannot be written | Runtime Error | `<the file> could not be written: <why>` |
 | The checker runs for more than a minute | Wrong Answer | `the checker did not finish in a minute` |
 | The run twice template never read `##chelper end` (its standard error) | | `the first run was not ended with ##chelper end` |
@@ -247,6 +295,19 @@ where it can. The solution is a thread of the tester and not a process, so:
 - Once the interactor has exited with a non-zero code, a run that is still going on is waited for for two
   seconds (`SolutionRunner.PUMP_TIMEOUT`) and no longer, also one that was given the end of its input because
   the next run was asked for, and a run that throws after that is no Runtime Error.
+- Which ended first, the solution or the interactor, is told by two moments: a run has ended with an error
+  at the moment its thread threw, and the interactor has exited at the moment the tester first saw its output
+  end or its process gone; a run that threw at or after that moment is no Runtime Error if the interactor is
+  seen to have exited with a non-zero code within 250 ms (`ExternalProgram.EXIT_GRACE`).
+- The descendants that were seen are killed as soon as the interactor is seen to have exited, and a
+  `##chelper end` that the exited interactor does not take is waited for for two seconds
+  (`SolutionRunner.PUMP_TIMEOUT`) and no longer: the next run is started all the same.
+- An external interactor that exits with 0 while the run is still going on two seconds
+  (`SolutionRunner.PUMP_TIMEOUT`) after the end of its input is a Runtime Error `the solution did not end
+  after its input had` (named `run N: ` once the solution was started again); the thread cannot be stopped,
+  it is interrupted and what it prints is dropped, as for every JVM test.
+- The limit of 64 MiB (`ExternalProgram.BACKLOG_LIMIT`) is on what the runs printed and an external
+  interactor has not yet taken; a testing tool, an `Interactor` class and a classic JVM run have no such limit.
 - A program that was ended by a signal is `exit code N` with N 128 more than the signal, the JVM not telling
   the two apart; a negative exit code, which is how a crash on Windows comes, is `exit code 0xC0000005` as in
   the other testers.

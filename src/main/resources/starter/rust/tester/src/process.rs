@@ -69,7 +69,12 @@ impl Process {
         };
         let (mut child, merged) = match Self::spawn(directory, program, arguments, input, output, errors) {
             Ok(spawned) => spawned,
-            Err(error) => return not_started(error.to_string()),
+            Err(error) => {
+                if directory.is_some() {
+                    Group::not_started();
+                }
+                return not_started(error.to_string());
+            }
         };
         let mut group = None;
         if directory.is_some() {
@@ -261,7 +266,7 @@ struct Group {
 
 #[cfg(unix)]
 mod signals {
-    use std::sync::atomic::{AtomicI32, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
     use std::sync::Once;
 
     // of the C library that the standard library is built on: the tester needs no crate for them
@@ -278,8 +283,24 @@ mod signals {
     /// The group that is running, if one is: there is one at a time. It is set back to 0 when
     /// the program of the group has ended, see `Group::drop`: the number is not the group's then.
     pub static RUNNING: AtomicI32 = AtomicI32::new(0);
+    /// A program is being started in a group of its own, and the group is not in `RUNNING` yet: a
+    /// signal that comes now is kept in `PENDING` and acted on when the group is known, see
+    /// `started`. So the tester is never stopped with a group it has started and does not know.
+    static STARTING: AtomicBool = AtomicBool::new(false);
+    static PENDING: AtomicI32 = AtomicI32::new(0);
 
     extern "C" fn stop_group(number: i32) {
+        // In this order, and `started` in the other one (first `STARTING`, then `PENDING`): one of
+        // the two sees what the other wrote, whichever thread the signal comes to.
+        PENDING.store(number, Ordering::SeqCst);
+        if STARTING.load(Ordering::SeqCst) {
+            return;
+        }
+        stop(number);
+    }
+
+    /// Stops the group that is running and ends the tester the way the signal would have.
+    fn stop(number: i32) {
         let group = RUNNING.load(Ordering::SeqCst);
         // SAFETY: the three are async-signal-safe functions of the C library
         unsafe {
@@ -291,8 +312,26 @@ mod signals {
         }
     }
 
+    /// A program is about to be started in a group of its own: from here to `started` a signal
+    /// that stops the tester waits.
+    pub fn starting() {
+        watch();
+        STARTING.store(true, Ordering::SeqCst);
+    }
+
+    /// The program was started, its group being that one, or could not be (0). A signal that came
+    /// meanwhile stops the group and the tester now.
+    pub fn started(group: i32) {
+        RUNNING.store(group, Ordering::SeqCst);
+        STARTING.store(false, Ordering::SeqCst);
+        let number = PENDING.load(Ordering::SeqCst);
+        if number != 0 {
+            stop(number);
+        }
+    }
+
     /// A group is not in the foreground of the terminal: Ctrl+C reaches the tester only.
-    pub fn watch() {
+    fn watch() {
         static WATCHED: Once = Once::new();
         WATCHED.call_once(|| {
             let handler = stop_group as extern "C" fn(i32);
@@ -308,16 +347,23 @@ mod signals {
 
 #[cfg(unix)]
 impl Group {
+    /// Called before the program is started; `of` or `not_started` follows. Between the two a
+    /// signal that stops the tester is held back: the group exists as soon as the program is
+    /// started and is known to the one who stops it only after that.
     fn prepare(command: &mut Command) {
         use std::os::unix::process::CommandExt;
         command.process_group(0);
+        signals::starting();
     }
 
     fn of(child: &Child) -> Result<Option<Group>, String> {
         let id = child.id() as i32;
-        signals::watch();
-        signals::RUNNING.store(id, std::sync::atomic::Ordering::SeqCst);
+        signals::started(id);
         Ok(Some(Group { id }))
+    }
+
+    fn not_started() {
+        signals::started(0);
     }
 
     /// Stops every program of the group; `running` is whether the program itself still runs.
@@ -340,8 +386,8 @@ impl Drop for Group {
 }
 
 /// A program and the programs it has started, which are stopped together: a job object, which
-/// also ends when the tester does. The program is put in the job just after it is started, so
-/// what it started in its very first moment could be missed; nothing does that. A program still
+/// also ends when the tester does. The program is started suspended, put in the job and only then
+/// let run, so nothing it starts is outside the job. A program still
 /// running is first stopped with what it started by `taskkill /T`, since not every program leaves
 /// what it starts in its job (the Python of the Microsoft Store does not).
 #[cfg(windows)]
@@ -361,6 +407,73 @@ mod job {
         pub fn AssignProcessToJobObject(job: isize, process: isize) -> i32;
         pub fn TerminateJobObject(job: isize, exit_code: u32) -> i32;
         pub fn CloseHandle(handle: isize) -> i32;
+        pub fn CreateToolhelp32Snapshot(flags: u32, process: u32) -> isize;
+        pub fn Thread32First(snapshot: isize, entry: *mut ThreadEntry) -> i32;
+        pub fn Thread32Next(snapshot: isize, entry: *mut ThreadEntry) -> i32;
+        pub fn OpenThread(access: u32, inherit: i32, thread: u32) -> isize;
+        pub fn ResumeThread(thread: isize) -> u32;
+    }
+
+    /// For `Command::creation_flags`: the program does not run until its thread is resumed.
+    pub const CREATE_SUSPENDED: u32 = 0x4;
+    const SNAPSHOT_OF_THREADS: u32 = 0x4;
+    const THREAD_SUSPEND_RESUME: u32 = 0x2;
+    const INVALID_HANDLE: isize = -1;
+
+    /// THREADENTRY32, as tlhelp32.h has it.
+    #[repr(C)]
+    #[derive(Default)]
+    pub struct ThreadEntry {
+        size: u32,
+        usage: u32,
+        thread: u32,
+        owner: u32,
+        base_priority: i32,
+        delta_priority: i32,
+        flags: u32,
+    }
+
+    /// Lets a program that was started suspended run. The standard library keeps the handle of
+    /// the process and not the one of its thread, so the thread, the only one such a program has,
+    /// is looked for among the threads there are.
+    pub fn resume(process: u32) -> Result<(), String> {
+        let failed = |what: &str| Err(format!("{what}: {}", std::io::Error::last_os_error()));
+        // SAFETY: calls of kernel32 with a structure of the size it is said to have and handles
+        // that are ours
+        unsafe {
+            let snapshot = CreateToolhelp32Snapshot(SNAPSHOT_OF_THREADS, 0);
+            if snapshot == INVALID_HANDLE {
+                return failed("its thread could not be looked for");
+            }
+            let mut entry = ThreadEntry { size: std::mem::size_of::<ThreadEntry>() as u32, ..Default::default() };
+            let mut resumed = 0;
+            let mut result = Ok(());
+            let mut more = Thread32First(snapshot, &mut entry);
+            while more != 0 {
+                if entry.owner == process {
+                    let thread = OpenThread(THREAD_SUSPEND_RESUME, 0, entry.thread);
+                    if thread == 0 {
+                        result = failed("its thread could not be opened");
+                        break;
+                    }
+                    let before = ResumeThread(thread);
+                    if before == u32::MAX {
+                        result = failed("its thread could not be resumed");
+                    }
+                    CloseHandle(thread);
+                    if result.is_err() {
+                        break;
+                    }
+                    resumed += 1;
+                }
+                more = Thread32Next(snapshot, &mut entry);
+            }
+            CloseHandle(snapshot);
+            match result {
+                Ok(()) if resumed == 0 => Err("it has no thread to resume".to_string()),
+                result => result,
+            }
+        }
     }
 
     pub const EXTENDED_LIMIT_INFORMATION: i32 = 9;
@@ -389,9 +502,16 @@ mod job {
 
 #[cfg(windows)]
 impl Group {
-    fn prepare(_command: &mut Command) {}
+    /// The program is started suspended: `of` lets it run once it is in its job.
+    fn prepare(command: &mut Command) {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(job::CREATE_SUSPENDED);
+    }
 
-    /// A program that cannot be put into a job is not one that was started: the error says why.
+    fn not_started() {}
+
+    /// A program that cannot be put into a job, or cannot be let run after that, is not one that
+    /// was started: the error says why.
     fn of(child: &Child) -> Result<Option<Group>, String> {
         use std::os::windows::io::AsRawHandle;
         let limits = job::Limits { limit_flags: job::KILL_ON_JOB_CLOSE, ..Default::default() };
@@ -409,7 +529,10 @@ impl Group {
                 job::CloseHandle(created);
                 return Err(format!("it could not be put into a job: {error}"));
             }
-            Ok(Some(Group { job: created, process: child.id() }))
+            let group = Group { job: created, process: child.id() };
+            // dropping the group closes the job, which ends what is in it
+            job::resume(child.id()).map_err(|why| format!("it could not be let run in its job: {why}"))?;
+            Ok(Some(group))
         }
     }
 
@@ -446,6 +569,8 @@ struct Group;
 #[cfg(not(any(unix, windows)))]
 impl Group {
     fn prepare(_command: &mut Command) {}
+
+    fn not_started() {}
 
     fn of(_child: &Child) -> Result<Option<Group>, String> {
         Ok(None)

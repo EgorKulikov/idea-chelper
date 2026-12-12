@@ -81,6 +81,12 @@ export class Testing implements vscode.Disposable {
      * asks for something else of it waits for that run to end, and has a run of its own then.
      */
     private readonly running = new Map<string, Running>();
+    /**
+     * Whether the runs were stopped for good, as the window goes: nothing is started from then on. A run
+     * that waited for another to end, and a run of several tasks that has more of them to go, would start
+     * a program just when the ones there were have been ended.
+     */
+    private stopped = false;
 
     /**
      * @param workspace the project as it is now, or null
@@ -114,7 +120,8 @@ export class Testing implements vscode.Disposable {
 
     dispose(): void {
         clearTimeout(this.refreshing);
-        // a run is a group of programs of its own, which would go on without the window
+        // a run is a group of programs of its own, which would go on without the window; and none is started after this
+        this.stopped = true;
         this.cancelAll();
         this.disposables.forEach(disposable => disposable.dispose());
     }
@@ -126,11 +133,23 @@ export class Testing implements vscode.Disposable {
         }
     }
 
-    /** Stops every run that is under way, and resolves when they have ended. */
+    /**
+     * Stops every run that is under way, for good: no run is started after this, by who waited for one of
+     * them or by anyone else. Resolves when the runs have ended.
+     */
     async stop(): Promise<void> {
+        // before anything is cancelled: who waits for a run that is cancelled wakes to this
+        this.stopped = true;
         const outcomes = [...this.running.values()].map(running => running.outcome.catch(() => undefined));
         this.cancelAll();
         await Promise.all(outcomes);
+    }
+
+    /** The tests the tree has, each by its name there, `<task>/<test>`. */
+    tests(): string[] {
+        const result: string[] = [];
+        this.controller.items.forEach(task => task.children.forEach(test => result.push(test.id)));
+        return result;
     }
 
     /**
@@ -225,7 +244,7 @@ export class Testing implements vscode.Disposable {
     /** Runs what was asked for: whole tasks, or the chosen stored tests of one. */
     private async run(request: vscode.TestRunRequest, token: vscode.CancellationToken): Promise<void> {
         const workspace = this.workspace();
-        if (workspace === null) {
+        if (workspace === null || this.stopped) {
             return;
         }
         this.refresh();
@@ -266,7 +285,8 @@ export class Testing implements vscode.Disposable {
         this.lastOutput = '';
         try {
             for (const [task, tests] of chosen) {
-                if (token.isCancellationRequested) {
+                // looked at before every task: the one before it may have been ended because the window goes
+                if (token.isCancellationRequested || this.stopped) {
                     break;
                 }
                 if (tasks.interaction(workspace, task).interaction === 'CONSOLE') {
@@ -299,7 +319,7 @@ export class Testing implements vscode.Disposable {
      */
     async start(task: string, stress: boolean): Promise<boolean> {
         const workspace = this.workspace();
-        if (workspace === null) {
+        if (workspace === null || this.stopped) {
             return false;
         }
         const failed: string[] = [];
@@ -349,6 +369,7 @@ export class Testing implements vscode.Disposable {
                           token: vscode.CancellationToken): Promise<Outcome> {
         const id = key(workspace, task);
         const request = requestKey(options);
+        const nothing = (): Outcome => ({ passed: false, failedTests: [], passedTests: [], failures: [], exitCode: null, output: '' });
         let said = false;
         // looked at anew after every wait: another that waited may have started its run by then
         for (let already = this.running.get(id); already !== undefined; already = this.running.get(id)) {
@@ -366,8 +387,8 @@ export class Testing implements vscode.Disposable {
                 said = true;
                 run.appendOutput(`${task} is running already, for something else: this run starts when that one has ended\r\n`);
             }
-            if (token.isCancellationRequested) {
-                return { passed: false, failedTests: [], passedTests: [], failures: [], exitCode: null, output: '' };
+            if (token.isCancellationRequested || this.stopped) {
+                return nothing();
             }
             let stop: vscode.Disposable | undefined;
             const cancelled = new Promise<void>(resolve => stop = token.onCancellationRequested(() => resolve()));
@@ -376,9 +397,14 @@ export class Testing implements vscode.Disposable {
             } finally {
                 stop?.dispose();
             }
-            if (token.isCancellationRequested) {
-                return { passed: false, failedTests: [], passedTests: [], failures: [], exitCode: null, output: '' };
+            // after the wait: the run that was waited for may have been ended because the window goes
+            if (token.isCancellationRequested || this.stopped) {
+                return nothing();
             }
+        }
+        // before a program is started, whoever asks
+        if (this.stopped) {
+            return nothing();
         }
         const source = new vscode.CancellationTokenSource();
         const stop = token.onCancellationRequested(() => source.cancel());
@@ -432,6 +458,10 @@ export class Testing implements vscode.Disposable {
         });
         if (options.tests === undefined && !options.stress) {
             parent.children.forEach(child => run.enqueued(child));
+        }
+        if (this.stopped) {
+            // nothing is started once the runs were stopped for good, see stop()
+            return Promise.resolve(result(false));
         }
         run.appendOutput(`> ${command.join(' ')}\r\n`);
         return new Promise<Outcome>(resolve => {

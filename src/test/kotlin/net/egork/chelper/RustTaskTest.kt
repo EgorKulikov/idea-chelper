@@ -182,9 +182,10 @@ class RustTaskTest : JavaCodeInsightFixtureTestCase() {
         assertTrue("the main for the judge is switched off", test.contains("#[cfg(any())]\nfn main() {\n    #[cfg(debug_assertions)]"))
         assertTrue(test, test.endsWith("#[test]\nfn b_second() {\n    let mut tester = tester();\n    tester.time_limit(3000);\n    assert!(tester.run());\n}\n"))
         assertFalse(test, test.contains("\$"))
-        // the solution is archived with its part next to it, under the name of the task
-        assertEquals(listOf("b_second.json", "b_second.rs", "b_second_checker.rs"),
-            File(root, "archive").walkTopDown().filter { it.isFile }.map { it.name }.sorted().toList())
+        // the solution is archived with its part in the directory of the task, where it was
+        val folder = File(root, "archive").walkTopDown().single { it.name == "b_second.rs" }.parentFile
+        assertEquals(listOf("b_second.json", "b_second.rs", "b_second/src/checker.rs"),
+            folder.walkTopDown().filter { it.isFile }.map { it.relativeTo(folder).path.replace('\\', '/') }.sorted().toList())
         // without the template, or with unit tests switched off in the settings, there is no archiving with tests
         File(root, "templates/library_test.rs").delete()
         assertFalse(RustTasks.canArchiveWithTests(workspace))
@@ -295,6 +296,16 @@ class RustTaskTest : JavaCodeInsightFixtureTestCase() {
         assertEquals("fn main() { /* first */ }", File(root, first).readText())
         assertEquals("fn main() { /* second */ }", File(root, second).readText())
         assertFalse("copies of earlier days are cleaned up", stale.exists())
+        // the file every task writes its submission to is this build's if it was written since the build began
+        val written = File(root, second).toPath()
+        java.nio.file.Files.setLastModifiedTime(written, java.nio.file.attribute.FileTime.fromMillis(1_000_000_123L))
+        assertTrue(RustActions.isWrittenSince(written, 1_000_000_123L))
+        assertFalse(RustActions.isWrittenSince(written, 1_000_000_124L))
+        assertTrue(RustActions.writtenSince(5001, 5001) && !RustActions.writtenSince(5001, 5002))
+        // a time in whole seconds is one of a file system that drops the rest, up to two seconds of it
+        assertTrue(RustActions.writtenSince(4000, 5999) && RustActions.writtenSince(6000, 6001))
+        assertFalse(RustActions.writtenSince(4000, 6000) || RustActions.writtenSince(3000, 5999))
+        assertFalse(RustActions.isWrittenSince(File(root, "no such file").toPath(), 0))
     }
 
     fun testANamesakeGetsACrateOfItsOwn() {
@@ -672,14 +683,9 @@ class RustTaskTest : JavaCodeInsightFixtureTestCase() {
         assertFalse(directory.exists())
         val folder = File(root, "archive").walkTopDown().single { it.name == "$task.rs" }.parentFile
 
-        // a part is not a task
-        try {
-            RustTasks.restore(workspace, File(folder, "${task}_checker.rs").toPath())
-            fail()
-        } catch (e: java.io.IOException) {
-            assertEquals("it is the checker of the task $task: restore $task.rs", e.message)
-        }
-        assertFalse(File(root, "tasks/${task}_checker").exists())
+        // the part is in the directory of the task in the archive, under its path
+        assertEquals(checker, File(folder, "$task/src/checker.rs").readText())
+        assertFalse(File(folder, "${task}_checker.rs").exists())
 
         val restored = RustTasks.restore(workspace, File(folder, "$task.rs").toPath())
         assertEquals(task, restored.task)
@@ -717,6 +723,40 @@ class RustTaskTest : JavaCodeInsightFixtureTestCase() {
         assertTrue(File(root, "Cargo.toml").readText().contains("\"tasks/$task\""))
     }
 
+    /** An archive of an earlier version, with the modules of a task next to its solution, is restored as it was. */
+    fun testRestoreOfAnArchiveOfAnEarlierVersion() {
+        val workspace = RustWorkspace.of(project)!!
+        val task = RustTasks.create(workspace, RustTasks.parse(json("B. Second"))).task
+        val directory = File(root, "tasks/$task")
+        RustTaskSettings.createPart(workspace, task, "checker")
+        File(directory, "src/checker.rs").appendText("// mine\n")
+        val main = File(directory, "src/main.rs").readText()
+        val checker = File(directory, "src/checker.rs").readText()
+        RustTasks.archive(workspace, task, RustTasks.Archive.DELETE)
+        val folder = File(root, "archive/2026/01/2026.01.01 - Probe Round")
+        folder.mkdirs()
+        File(folder, "$task.rs").writeText(main)
+        File(folder, "${task}_checker.rs").writeText(checker)
+        // a part is not a task
+        try {
+            RustTasks.restore(workspace, File(folder, "${task}_checker.rs").toPath())
+            fail()
+        } catch (e: java.io.IOException) {
+            assertEquals("it is the checker of the task $task: restore $task.rs", e.message)
+        }
+        assertFalse(File(root, "tasks/${task}_checker").exists())
+        val restored = RustTasks.restore(workspace, File(folder, "$task.rs").toPath())
+        assertFalse(restored.described)
+        assertEquals(main, File(directory, "src/main.rs").readText())
+        assertEquals(checker, File(directory, "src/checker.rs").readText())
+        assertEquals("Probe Round", RustTaskSettings.read(workspace, task).group)
+        // archived again, the module is not next to the solution any more
+        RustTasks.archive(workspace, task, RustTasks.Archive.SOLUTION)
+        val now = File(root, "archive").walkTopDown().single { it.name == "$task.rs" }.parentFile
+        assertEquals(listOf(task, "$task.json", "$task.rs"), now.list()!!.sorted())
+        assertEquals(checker, File(now, "$task/src/checker.rs").readText())
+    }
+
     fun testPartsOfTheTasksOfAContestDoNotCollide() {
         val workspace = RustWorkspace.of(project)!!
         for (name in listOf("A. First", "B. Second")) {
@@ -725,11 +765,11 @@ class RustTaskTest : JavaCodeInsightFixtureTestCase() {
             File(root, "tasks/$task/src/checker.rs").appendText("// of $task\n")
             RustTasks.archive(workspace, task, RustTasks.Archive.SOLUTION)
         }
-        val archived = File(root, "archive").walkTopDown().filter { it.isFile && it.extension == "rs" }.toList().sortedBy { it.name }
-        assertEquals(listOf("a_first.rs", "a_first_checker.rs", "b_second.rs", "b_second_checker.rs"), archived.map { it.name })
-        assertEquals(1, archived.map { it.parentFile }.toSet().size)
-        assertTrue(archived[1].readText().endsWith("// of a_first\n"))
-        assertTrue(archived[3].readText().endsWith("// of b_second\n"))
+        val folder = File(root, "archive").walkTopDown().single { it.name == "a_first.rs" }.parentFile
+        assertEquals(listOf("a_first.rs", "a_first/src/checker.rs", "b_second.rs", "b_second/src/checker.rs"),
+            folder.walkTopDown().filter { it.isFile && it.extension == "rs" }.map { it.relativeTo(folder).path.replace('\\', '/') }.sorted().toList())
+        assertTrue(File(folder, "a_first/src/checker.rs").readText().endsWith("// of a_first\n"))
+        assertTrue(File(folder, "b_second/src/checker.rs").readText().endsWith("// of b_second\n"))
     }
 
     fun testADescriptionThatCannotBeReadIsNotWrittenOver() {

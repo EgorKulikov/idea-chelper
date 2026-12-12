@@ -290,13 +290,17 @@ class Submissions(private val project: Project) : PersistentStateComponent<Submi
         var announce: Outcome? = null
         var stale = false
         var wait = 0
+        var stop = false
         synchronized(lock) {
             // stopped by the user, or the project is gone: nothing to show and nothing to announce
             if (disposed || running[submission] !== entry) {
                 return
             }
             val output = entry.output
+            val before = output.eventTooLong
             val told = news(output)
+            // a message that is too long to be read: the tool is not followed further, and is stopped
+            stop = output.eventTooLong && !before
             // every time the tool starts to wait, not the first only: what looked like a wait and was
             // taken back says nothing of the wait that comes after it. Looked at whatever the news were:
             // a wait that is taken back is no news of its own.
@@ -316,6 +320,9 @@ class Submissions(private val project: Project) : PersistentStateComponent<Submi
         }
         changed()
         announce?.let { judged(it) }
+        if (stop) {
+            entry.handler.destroyProcess()
+        }
         if (stale) {
             // a submitter that asks through the IDE says so right away; one that does not would wait for ever
             afterPasteWait(Runnable {
@@ -369,6 +376,9 @@ class Submissions(private val project: Project) : PersistentStateComponent<Submi
                     } catch (ignored: java.io.IOException) {
                         // the tool has gone
                     }
+                } else if (reply != null) {
+                    // an answer that was given to a dialog nobody waited behind is not dropped silently
+                    net.egork.chelper.util.Messenger.publishMessage(ANSWER_NOT_USED, com.intellij.notification.NotificationType.WARNING)
                 }
             }
         }, project.disposed)
@@ -389,6 +399,16 @@ class Submissions(private val project: Project) : PersistentStateComponent<Submi
         /** The variable that tells the submitter what it may say and ask on its standard error, and its value. */
         const val EVENTS_VARIABLE = "SUBMITTER_EVENTS"
         const val EVENTS = "ask"
+
+        /** What the user is told of an answer that was given once the submitter was gone. */
+        const val ANSWER_NOT_USED = "the submitter had ended: the answer was not used"
+
+        /**
+         * A text of the submitter as a dialog shows it: the dialogs take a message for HTML, one that starts
+         * as HTML does or any, and what a judge says is text. It is given as HTML that shows the text as it is.
+         */
+        internal fun literal(text: String): String =
+            "<html>" + com.intellij.openapi.util.text.StringUtil.escapeXmlEntities(text).replace("\r", "").replace("\n", "<br>") + "</html>"
 
         /** How long a tool that waits for a paste is given to ask for it through the IDE instead, ms. */
         private const val PASTE_WAIT = 2000L
@@ -420,7 +440,8 @@ class Submissions(private val project: Project) : PersistentStateComponent<Submi
          */
         private fun ask(project: Project, task: String, question: SubmitterOutput.Question, waiting: () -> Boolean): String? {
             val title = if (question.site.isEmpty()) "Submitting $task" else "Submitting $task: ${question.site}"
-            val message = listOf(question.detail, question.text).filter { it.isNotBlank() }.joinToString("\n\n")
+            val text = listOf(question.detail, question.text).filter { it.isNotBlank() }.joinToString("\n\n")
+            val message = literal(text)
             return when (question.kind) {
                 "secret" -> com.intellij.openapi.ui.Messages.showPasswordDialog(project, message, title, null)
                 "choice" -> {
@@ -431,8 +452,8 @@ class Submissions(private val project: Project) : PersistentStateComponent<Submi
                     val chosen = com.intellij.openapi.ui.Messages.showChooseDialog(project, message, title, null, options, options[0])
                     if (chosen < 0) null else chosen.toString()
                 }
-                "paste" -> askForPaste(message, question, waiting) { text ->
-                    com.intellij.openapi.ui.Messages.showMultilineInputDialog(project, text, title, null, null, null)
+                "paste" -> askForPaste(text, question, waiting) { shown ->
+                    com.intellij.openapi.ui.Messages.showMultilineInputDialog(project, literal(shown), title, null, null, null)
                 }
                 else -> com.intellij.openapi.ui.Messages.showInputDialog(project, message, title, null)
             }

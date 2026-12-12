@@ -144,9 +144,39 @@ public class TaskUtilities {
         }
         // the directory is named after the task, with a number added when that name was taken
         String directory = location.substring(location.lastIndexOf('/') + 1);
-        String expected = TaskFiles.directoryName(name);
-        return location.indexOf('/') != -1 && directory.startsWith(expected)
-                && directory.substring(expected.length()).matches("(_\\d+)?");
+        if (location.indexOf('/') == -1) {
+            return false;
+        }
+        // as it is named now, or as it was before a name had a length it could not go over
+        for (String expected : new String[]{directoryName(name), TaskFiles.directoryName(name)}) {
+            if (directory.startsWith(expected) && directory.substring(expected.length()).matches("(_\\d+)?")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** A name from outside is not taken whole: this many characters of it are the name of a directory or a class. */
+    public static final int MAX_NAME = net.egork.chelper.rust.RustTasks.MAX_NAME;
+
+    private static final java.util.Set<String> DEVICES = new java.util.HashSet<String>(java.util.Arrays.asList(
+            "con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8", "com9",
+            "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9"));
+
+    /** Whether Windows keeps the name for a device, with any extension: no file or directory can have it. */
+    public static boolean isDeviceName(String name) {
+        return name != null && DEVICES.contains(name.toLowerCase(java.util.Locale.ROOT));
+    }
+
+    /**
+     * The name of the directory, and of the package, of a new task: what {@link TaskFiles#directoryName}
+     * makes of the name of the task, {@link #MAX_NAME} characters of it at most, and not the name of a
+     * device of Windows, which gets {@code task_} before it. The rules of a task of the other languages.
+     */
+    public static String directoryName(String name) {
+        String whole = TaskFiles.directoryName(name);
+        String cut = whole.length() > MAX_NAME ? whole.substring(0, MAX_NAME) : whole;
+        return isDeviceName(cut) ? "task_" + cut : cut;
     }
 
     public static boolean hasOwnDirectory(Task task) {

@@ -46,8 +46,8 @@ public class UnarchiveTaskAction extends CHelperAction {
         final VirtualFile[] files = dialog.choose(project, FileUtilities.getFile(project, Utilities.getData(project).archiveDirectory));
         ApplicationManager.getApplication().runWriteAction(new Runnable() {
             public void run() {
-                try {
-                    for (VirtualFile taskFile : files) {
+                for (VirtualFile taskFile : files) {
+                    try {
                         if ("task".equals(taskFile.getExtension())) {
                             Task task = Task.loadTask(new InputReader(taskFile.getInputStream()));
                             if (unarchiveTask(taskFile, task, project)) {
@@ -59,18 +59,31 @@ public class UnarchiveTaskAction extends CHelperAction {
                             }
                         } else if ("json".equals(taskFile.getExtension())) {
                             Task task = TaskUtilities.mapper.readValue(FileUtilities.getInputStream(taskFile), Task.class);
+                            if (task == null) {
+                                throw new IOException("it has no task in it");
+                            }
                             if (task.testType != null) {
                                 if (unarchiveTask(taskFile, task, project)) {
                                     return;
                                 }
                             }
                         }
+                    } catch (IOException | RuntimeException e) {
+                        // a file that is not what an archive has in it is said to be, not thrown at the IDE
+                        Messenger.publishMessage(unreadable(taskFile.getName(), e), NotificationType.ERROR);
+                        return;
                     }
-                } catch (IOException e) {
-                    throw new RuntimeException(e);
                 }
             }
         });
+    }
+
+    /** What is said of a file that was chosen to be restored and cannot be read as a task. */
+    public static String unreadable(String fileName, Exception problem) {
+        String message = problem.getMessage() == null ? problem.toString() : problem.getMessage();
+        int line = message.indexOf('\n');
+        return Messenger.escape(fileName) + " cannot be read as an archived task, nothing is restored: " +
+                Messenger.escape(line == -1 ? message : message.substring(0, line));
     }
 
 
@@ -196,43 +209,109 @@ public class UnarchiveTaskAction extends CHelperAction {
                 toCopy.add(testClass);
             }
         }
-        for (String className : toCopy) {
-            String fullClassName = className;
-            int position = className.lastIndexOf('.');
-            if (position != -1) {
-                className = className.substring(position + 1);
-            }
+        // the archived sources of the classes of the task, by the full names of the classes; and the
+        // files of the place that are in the way of them: none is written over, be it of another task
+        java.util.Map<String, VirtualFile> sources = new java.util.LinkedHashMap<String, VirtualFile>();
+        List<String> inTheWay = new ArrayList<String>();
+        for (String fullClassName : toCopy) {
+            String className = fullClassName.substring(fullClassName.lastIndexOf('.') + 1);
             VirtualFile file = null;
             for (String extension : TaskUtilities.SOURCE_EXTENSIONS) {
                 if (file == null) {
                     file = taskFile.getParent().findChild(className + extension);
                 }
             }
-            if (file != null) {
+            if (file != null && !sources.containsKey(fullClassName)) {
+                sources.put(fullClassName, file);
+                if (baseDirectory.findChild(file.getName()) != null && !inTheWay.contains(file.getName())) {
+                    inTheWay.add(file.getName());
+                }
+            }
+        }
+        if (!inTheWay.isEmpty()) {
+            Messenger.publishMessage("Task " + Messenger.escape(task.name) + " is not restored: " +
+                    Messenger.escape(task.location) + " has files that are in the way of its own: " +
+                    Messenger.escape(String.join(", ", inTheWay)), NotificationType.ERROR);
+            return true;
+        }
+        // what is made here, to be taken away again if the task cannot be restored whole
+        List<VirtualFile> made = new ArrayList<VirtualFile>();
+        try {
+            for (java.util.Map.Entry<String, VirtualFile> source : sources.entrySet()) {
+                String fullClassName = source.getKey();
+                VirtualFile file = source.getValue();
+                String className = fullClassName.substring(fullClassName.lastIndexOf('.') + 1);
                 String fileContent = FileUtilities.readTextFile(file);
+                if (fileContent == null) {
+                    throw new IOException(file.getName() + " of the archive cannot be read");
+                }
                 if (aPackage != null && !aPackage.isEmpty()) {
                     fileContent = CodeGenerationUtilities.changePackage(fileContent, aPackage);
                     String fqn = aPackage + "." + className;
                     if (fullClassName.equals(task.taskClass)) {
                         task = task.setTaskClass(fqn);
-                    } else if (fullClassName.equals(task.checkerClass)) {
+                    }
+                    if (fullClassName.equals(task.checkerClass)) {
                         task = task.setCheckerClass(fqn);
-                    } else {
-                        for (int i = 0; i < task.testClasses.length; i++) {
-                            if (task.testClasses[i].equals(fqn)) {
-                                task.testClasses[i] = fqn;
-                                break;
-                            }
+                    }
+                    if (fullClassName.equals(task.generator)) {
+                        task = task.setGenerator(fqn);
+                    }
+                    // a test class moves to the package of the place with the task, as its other classes do
+                    String[] testClasses = task.testClasses.clone();
+                    for (int i = 0; i < testClasses.length; i++) {
+                        if (fullClassName.equals(testClasses[i])) {
+                            testClasses[i] = fqn;
                         }
                     }
+                    task = task.setTestClasses(testClasses);
                 }
-                FileUtilities.writeTextFile(baseDirectory, file.getName(), fileContent);
+                write(baseDirectory, file.getName(), fileContent.getBytes(java.nio.charset.StandardCharsets.UTF_8), made);
             }
+            // the description goes last, as it is now: with the place and the classes the task has here
+            write(baseDirectory, configuration, TaskUtilities.mapper.writeValueAsBytes(task), made);
+        } catch (IOException | RuntimeException e) {
+            List<String> left = new ArrayList<String>();
+            for (VirtualFile file : made) {
+                try {
+                    file.delete(UnarchiveTaskAction.class);
+                } catch (IOException | RuntimeException stays) {
+                    left.add(file.getName());
+                }
+            }
+            Messenger.publishMessage("Task " + Messenger.escape(task.name) + " could not be restored: " +
+                    Messenger.escape(e.getMessage() == null ? e.toString() : e.getMessage()) +
+                    (left.isEmpty() ? "; what was written of it is removed" : "; what was written of it could not be " +
+                            "removed: " + Messenger.escape(String.join(", ", left))), NotificationType.ERROR);
+            return true;
         }
-        // the description goes last, as it is now: with the place and the classes the task has here
-        FileUtilities.saveConfiguration(configuration, task, baseDirectory);
         Utilities.createConfiguration(task, true, project);
         warnOfInteractor(task);
         return false;
+    }
+
+    /**
+     * Writes a new file of a directory. A file of that name that is there is not written over, and what
+     * goes wrong is thrown: a file that was made is in the list by then, written whole or not.
+     */
+    private static void write(VirtualFile directory, String name, byte[] content, List<VirtualFile> made) throws IOException {
+        final IOException[] problem = new IOException[1];
+        ExecuteUtils.executeStrictWriteActionAndWait(new Runnable() {
+            public void run() {
+                try {
+                    if (directory.findChild(name) != null) {
+                        throw new IOException(name + " is there already");
+                    }
+                    VirtualFile file = directory.createChildData(UnarchiveTaskAction.class, name);
+                    made.add(file);
+                    file.setBinaryContent(content);
+                } catch (IOException e) {
+                    problem[0] = e;
+                }
+            }
+        });
+        if (problem[0] != null) {
+            throw problem[0];
+        }
     }
 }

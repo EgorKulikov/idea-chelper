@@ -562,12 +562,75 @@ class TaskLayoutTest : JavaCodeInsightFixtureTestCase() {
         assertEquals("tasks.ASum", restored.taskClass)
         assertEquals("src/tasks", restored.location)
         assertEquals("python3 judge.py <{input}>", restored.externalInteractor)
-        // and nothing is said of a task that runs none
+        // A class of the place that has the name of a class of the archive is not written over, whoever
+        // it is of: the task is not restored, and what is in the way is named
         said.clear()
         runWriteAction { base.findFileByRelativePath("src/tasks/A. Sum.json")!!.delete(this) }
-        assertFalse(restore(archived))
+        File(root, "src/tasks/ASum.java").writeText("package tasks;\n\n// of another task\npublic class ASum {\n}\n")
+        File(root, "archive/contest/ASumChecker.java").writeText("package elsewhere;\n\npublic class ASumChecker {\n}\n")
+        File(root, "archive/contest/ASumTest.java").writeText("package elsewhere;\n\npublic class ASumTest {\n}\n")
+        base.refresh(false, true)
+        val whole = archived.setCheckerClass("elsewhere.ASumChecker").setTestClasses(arrayOf("elsewhere.ASumTest"))
+        assertTrue(restore(whole))
         com.intellij.testFramework.PlatformTestUtil.dispatchAllEventsInIdeEventQueue()
-        assertEquals(emptyList<String>(), said.filter { it.contains("interactor") })
+        assertEquals(listOf("Task A. Sum is not restored: src/tasks has files that are in the way of its own: ASum.java"),
+            said.filter { it.contains("not restored") })
+        assertEquals("nothing of it is written", listOf("ASum.java"), there())
+        assertTrue(File(root, "src/tasks/ASum.java").readText().contains("// of another task"))
+
+        // with nothing in the way all of its classes are back in the package of the place, the test class too,
+        // and nothing is said of a task that runs no program
+        said.clear()
+        runWriteAction { base.findFileByRelativePath("src/tasks/ASum.java")!!.delete(this) }
+        assertFalse(restore(whole))
+        com.intellij.testFramework.PlatformTestUtil.dispatchAllEventsInIdeEventQueue()
+        assertEquals(emptyList<String>(), said.filter { it.contains("interactor") || it.contains("restored") })
+        base.refresh(false, true)
+        assertEquals(listOf("A. Sum.json", "ASum.java", "ASumChecker.java", "ASumTest.java"), there())
+        val back = TaskUtilities.mapper.readValue(File(root, "src/tasks/A. Sum.json"), Task::class.java)
+        assertEquals("tasks.ASum", back.taskClass)
+        assertEquals("tasks.ASumChecker", back.checkerClass)
+        assertEquals(listOf("tasks.ASumTest"), back.testClasses.toList())
+        assertTrue(File(root, "src/tasks/ASumTest.java").readText().startsWith("package tasks;"))
+
+        // a file that is chosen to be restored and is no task is said to be none
+        assertEquals("broken.json cannot be read as an archived task, nothing is restored: Unexpected &lt;character&gt;",
+            net.egork.chelper.actions.UnarchiveTaskAction.unreadable("broken.json", java.io.IOException("Unexpected <character>\n at line 1")))
+    }
+
+    /** The rules of the other languages for what the browser sends: how many tests, how long a name, which names. */
+    fun testATaskFromTheBrowserIsCutToSize() {
+        assertEquals("a".repeat(64), TaskUtilities.directoryName("A".repeat(80)))
+        assertEquals("a_minutes_before_the_new_year", TaskUtilities.directoryName("A. Minutes Before the New Year"))
+        for (device in listOf("con", "PRN", "Aux", "nul", "COM1", "lpt9")) {
+            assertEquals("task_" + device.lowercase(), TaskUtilities.directoryName(device))
+        }
+        assertEquals("com10", TaskUtilities.directoryName("COM10"))
+        assertEquals("a_con", TaskUtilities.directoryName("A. Con"))
+        // a directory is the task's own under the name it has now, and under the one it had before names were cut
+        assertTrue(TaskUtilities.hasOwnDirectory("src/tasks/" + "a".repeat(64), "A".repeat(80)))
+        assertTrue(TaskUtilities.hasOwnDirectory("src/tasks/" + "a".repeat(64) + "_2", "A".repeat(80)))
+        assertTrue(TaskUtilities.hasOwnDirectory("src/tasks/" + "a".repeat(80), "A".repeat(80)))
+        assertTrue(TaskUtilities.hasOwnDirectory("src/tasks/task_con", "Con"))
+        assertFalse(TaskUtilities.hasOwnDirectory("src/tasks/" + "a".repeat(70), "A".repeat(80)))
+
+        fun payload(name: String, taskClass: String, tests: Int) = """{"name":"$name","group":"Codeforces - Round","url":" https://codeforces.com/contest/1/problem/C ",
+            "interactive":false,"memoryLimit":256,"timeLimit":1000,"tests":[${(1..tests).joinToString(",") { "{\"input\":\"$it\\n\",\"output\":\"$it\\n\"}" }}],
+            "testType":"single","input":{"type":"stdin"},"output":{"type":"stdout"},
+            "languages":{"java":{"mainClass":"Main","taskClass":"$taskClass"}},"batch":{"id":"x","size":1}}"""
+        val parser = net.egork.chelper.parser.JSONParser()
+        val long = parser.parse(payload("C. Long", "C" + "x".repeat(99), 100)).single()
+        assertEquals("C" + "x".repeat(63), long.taskClass)
+        assertEquals(100, long.tests.size)
+        assertEquals("the address without the white space around it", "https://codeforces.com/contest/1/problem/C", long.url)
+        assertEquals("TaskCon", parser.parse(payload("Con", "Con", 1)).single().taskClass)
+        assertEquals("Console", parser.parse(payload("Console", "Console", 1)).single().taskClass)
+        try {
+            parser.parse(payload("C. Many", "CMany", 101))
+            fail()
+        } catch (e: net.egork.chelper.parser.JSONParser.Refused) {
+            assertEquals("it has 101 tests: more than 100 is not a task", e.message)
+        }
     }
 
     fun testDirectoryNames() {

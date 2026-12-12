@@ -1,7 +1,7 @@
 //! A task: its programs, its tests, and how the solution is run on a test that is a file.
 
 use crate::json::Json;
-use crate::print::{first_lines, seconds, trimmed};
+use crate::print::{first_lines, say, seconds, trimmed, BLUE, DEF};
 use crate::process::{Process, Stream};
 use crate::settings::Settings;
 use std::cmp::Ordering;
@@ -82,6 +82,9 @@ pub struct Task {
     /// Milliseconds.
     pub time_limit: u64,
     pub interaction: Interaction,
+    /// The names of the tests that are switched off, `disabledTests` of task.json: the IDE says
+    /// which to leave out of a run of the task, and a task kept as a test leaves these out.
+    pub disabled: Vec<String>,
     /// The task has an interactor part that is not used: its run_twice part is.
     pub interactor_unused: bool,
     pub solution: PathBuf,
@@ -112,6 +115,7 @@ impl Task {
             tests: directory.join("tests"),
             time_limit: 2000,
             interaction: Interaction::Classic,
+            disabled: Vec::new(),
             interactor_unused: false,
             solution: programs.get(name)?.clone(),
             checker: part("checker"),
@@ -129,10 +133,25 @@ impl Task {
             input_extension: settings.input_extension.clone(),
             answer_extension: settings.answer_extension.clone(),
         };
-        let described = std::fs::read_to_string(directory.join("task.json")).ok().and_then(|text| Json::parse(&text));
+        // A description that is not there says nothing, and that is no news. One that is there and
+        // cannot be read says nothing either, which is said: the task is not run as it was set up.
+        let described = match std::fs::read_to_string(directory.join("task.json")) {
+            Ok(text) => Json::parse(&text)
+                .filter(|described| matches!(described, Json::Object(_)))
+                .ok_or_else(|| Some("it is not a JSON object".to_string())),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Err(None),
+            Err(error) => Err(Some(error.to_string())),
+        };
+        if let Err(Some(why)) = &described {
+            say(format!(
+                "{BLUE}task.json of {name} could not be read ({why}): its defaults are assumed (a time limit of 2000 ms, no externalInteractor, not interactive, no test switched off){DEF}"
+            ));
+        }
         let mut interactive = false;
         let mut external = Ok(Vec::new());
-        if let Some(described) = described {
+        if let Ok(described) = described {
+            let disabled = described.get("disabledTests").map(Json::as_array).unwrap_or_default();
+            task.disabled = disabled.iter().filter_map(Json::as_str).map(str::to_string).collect();
             if let Some(limit) = described.get("timeLimit").and_then(Json::as_number) {
                 task.time_limit = (limit as u64).max(1);
             }
@@ -231,6 +250,12 @@ impl Drop for Task {
         let _ = std::fs::remove_dir_all(&self.scratch);
     }
 }
+
+/// A run of the solution may print this much, 64 MiB: one that prints more is stopped and is a
+/// Runtime Error. With an interactor it is what the run printed and the interactor has not taken
+/// yet that may be this much, and for a run twice task, where what a run printed is kept, all of it.
+pub const PRINTED_LIMIT: u64 = 64 << 20;
+pub const PRINTED_TOO_MUCH: &str = "the solution printed more than 64 MiB";
 
 /// What stands for the command that runs the solution in the command of a testing tool.
 const SOLUTION: &str = "{solution}";
@@ -434,7 +459,15 @@ pub fn run_classic(task: &Task, input: &Path, answer: &Path, output: &Path) -> V
         Stream::File(output.to_path_buf()),
         task.solution_errors(),
     );
-    let finished = solution.wait_for(Some(task.kill_limit()));
+    // what it prints goes to the file, which is looked at while it runs: a solution that prints
+    // without end is stopped when that is more than a run may print, not when the disk is full
+    let mut finished = false;
+    let mut flooded = false;
+    while !finished && !flooded && (started.elapsed().as_millis() as u64) < task.kill_limit() {
+        let left = task.kill_limit().saturating_sub(started.elapsed().as_millis() as u64);
+        finished = solution.wait_for(Some(left.min(20)));
+        flooded = !finished && std::fs::metadata(output).is_ok_and(|file| file.len() > PRINTED_LIMIT);
+    }
     if !finished {
         solution.stop();
     }
@@ -442,7 +475,15 @@ pub fn run_classic(task: &Task, input: &Path, answer: &Path, output: &Path) -> V
     if !finished || !solution.description.is_empty() {
         task.reset_colours();
     }
-    let mut verdict = if !finished {
+    // one that printed too much and ended by itself is seen here
+    flooded = flooded || std::fs::metadata(output).is_ok_and(|file| file.len() > PRINTED_LIMIT);
+    if flooded {
+        // what is left of it is no more than a run may print
+        let _ = std::fs::OpenOptions::new().write(true).open(output).and_then(|file| file.set_len(PRINTED_LIMIT));
+    }
+    let mut verdict = if flooded {
+        Verdict::new(Kind::RuntimeError, PRINTED_TOO_MUCH)
+    } else if !finished {
         Verdict::new(Kind::TimeLimit, format!("stopped after {}s", seconds(milliseconds)))
     } else if !solution.description.is_empty() {
         Verdict::new(Kind::RuntimeError, solution.description.clone())

@@ -781,11 +781,12 @@ sys.exit(0 if sys.stdin.readline().strip() == open(sys.argv[1][9:]).read().strip
             assertFalse(output, ok)
             assertTrue(output, output.contains("Wrong Answer (interactor: exit code 7)"))
         }
-        // a solution that fails and an interactor that rejects: the interactor has the verdict, and what
-        // the solution threw is shown
+        // a solution that fails, and an interactor that then rejects for having been told nothing: the
+        // solution ended first, and its failure is the verdict (e2e/INTERACTION.md)
         external(CrashTask::class.java, "python3 interactor.py", mapOf("interactor.py" to doubling), Test("21\n", null)) { ok, output, _ ->
             assertFalse(output, ok)
-            assertTrue(output, output.contains("Wrong Answer (expected 42, got)"))
+            assertTrue(output, output.contains("RunTime Error (IllegalStateException)"))
+            assertFalse(output, output.contains("Wrong Answer"))
             assertTrue(output, output.contains("IllegalStateException: boom"))
         }
         // what cannot be run is a failed test that says so
@@ -867,7 +868,8 @@ if got != str(2 * int(n)):
         // a solution that fails in the second run, and an interactor that makes nothing of it
         external(TwiceCrashTask::class.java, "python3 twice.py early {input}", mapOf("twice.py" to twice), Test("5\n", null)) { ok, output, _ ->
             assertFalse(output, ok)
-            assertTrue(output, output.contains("Wrong Answer (expected 5 doubled, got)"))
+            assertTrue(output, output.contains("RunTime Error (run 2: IllegalStateException)"))
+            assertFalse(output, output.contains("Wrong Answer"))
             assertTrue(output, output.contains("IllegalStateException: boom"))
         }
     }
@@ -1276,6 +1278,9 @@ sys.exit(0 if second.strip() == str(2 * int(n)) else "the second run printed " +
         for (element in section.getAsJsonArray("cases")) {
             val case = element.asJsonObject
             val what = case.get("name").asString
+            // a key that is not known is something this walk would not do or not look at
+            assertEquals("$what: keys of the case that are not known", emptySet<String>(),
+                case.keySet() - net.egork.chelper.ScenarioTest.CASE_KEYS)
             if (case.has("create")) {
                 input = first
                 files.clear()

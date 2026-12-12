@@ -1,4 +1,5 @@
 import * as cp from 'child_process';
+import * as fs from 'fs';
 import * as path from 'path';
 import { Workspace } from './workspace';
 import { Description, disabledTests, load, testNames } from './tasks';
@@ -98,7 +99,11 @@ export function runCommand(workspace: Workspace, task: string, description: Desc
     }
 }
 
-/** What writes the submission of a task to the submission file of the project, and checks it where it can. */
+/**
+ * What writes the submission of a task, and checks it where it can: to the submission file of the project,
+ * which every task of it writes, and for C++ and Python to the file CHELPER_SUBMISSION of the environment
+ * names, if it names one, see [submissionPlace].
+ */
 export function submissionCommand(workspace: Workspace, task: string, description: Description | null,
                                   platform: string = process.platform): string[] {
     switch (workspace.language.id) {
@@ -204,6 +209,56 @@ export function builtDirectory(workspace: Workspace): string {
 }
 
 /**
+ * A file of its own for one submission, `<built>/chelper/<time>/main.<ext>`, in a directory that is made
+ * for it: no other task, and no other writing of this one, has the same. The file itself is not made.
+ * The directories of earlier days are removed.
+ */
+export function submissionPlace(workspace: Workspace, now = Date.now()): string {
+    const holder = path.join(builtDirectory(workspace), 'chelper');
+    fs.mkdirSync(holder, { recursive: true });
+    for (const name of fs.readdirSync(holder)) {
+        if (/^\d+$/.test(name) && now - Number(name) > 24 * 60 * 60 * 1000) {
+            fs.rmSync(path.join(holder, name), { recursive: true, force: true });
+        }
+    }
+    for (let time = now; ; time++) {
+        try {
+            // made by this call or not at all: two that ask at one moment get two directories
+            fs.mkdirSync(path.join(holder, String(time)));
+            return path.join(holder, String(time), 'main' + workspace.sourceExtension);
+        } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== 'EEXIST') {
+                throw error;
+            }
+        }
+    }
+}
+
+/** A path of the project as a program that is started in it is given it: from its root, with forward slashes. */
+export function fromRoot(workspace: Workspace, file: string): string {
+    return path.relative(workspace.root, file).split(path.sep).join('/');
+}
+
+/**
+ * Puts the submission into a file of its own under what the build of the project makes, see
+ * [submissionPlace], and returns its path relative to the project.
+ */
+export function submissionCopy(workspace: Workspace, source: string, now = Date.now()): string {
+    const file = submissionPlace(workspace, now);
+    fs.writeFileSync(file, source);
+    return fromRoot(workspace, file);
+}
+
+/**
+ * Whether a file with that modification time was written since the moment, both in milliseconds. A file
+ * system that keeps whole seconds, or every other one, is given that much: a time with no part of a second
+ * in it is compared with the moment less what such a file system drops.
+ */
+export function writtenSince(modified: number, moment: number): boolean {
+    return modified >= (modified % 1000 === 0 ? Math.floor(moment / 2000) * 2000 : moment);
+}
+
+/**
  * What debugging a task takes, as a launch configuration for the debugger of the language: CodeLLDB for
  * Rust, the Python debugger for Python, and for C++ CodeLLDB if it is there, the C++ tools otherwise.
  * The solution reads the test as its input; a Rust task of a project whose tester is a library tests
@@ -271,7 +326,9 @@ export const STOP_GRACE = 2000;
  * and the program itself if that could not be done.
  *
  * A program that has ended may have left some of what it started behind, in its group: the group is
- * signalled whether its leader is still there or not. On Windows there is no tree to end by then.
+ * signalled whether its leader is still there or not. Once the program has ended and nothing of its group
+ * is left, nothing more is sent: the grace period is not waited out to signal a number that may be another
+ * group's by then. On Windows there is no tree to end by then.
  */
 export function kill(process: cp.ChildProcess, grace = STOP_GRACE): void {
     const pid = process.pid;
@@ -310,8 +367,41 @@ export function kill(process: cp.ChildProcess, grace = STOP_GRACE): void {
             }
         }
     };
+    /** Whether the program has ended and nothing of its group is left: there is nobody to signal then. */
+    const gone = () => {
+        if (process.exitCode === null && process.signalCode === null) {
+            return false;
+        }
+        try {
+            globalThis.process.kill(-pid, 0);
+            return false;
+        } catch (error) {
+            // one that may not be signalled is there all the same
+            return (error as NodeJS.ErrnoException).code !== 'EPERM';
+        }
+    };
     signal('SIGTERM');
-    // the group may outlive the program that led it, so it is the group that is looked at, not the program
-    const timer = setTimeout(() => signal('SIGKILL'), grace);
+    // the group may outlive the program that led it, so it is the group that is looked at, not the program.
+    // Once all of it has ended it is not signalled again: its number may be that of another group by then.
+    const forget = () => {
+        clearTimeout(timer);
+        clearInterval(watch);
+        process.removeListener('exit', ended);
+    };
+    const ended = () => {
+        if (gone()) {
+            forget();
+        }
+    };
+    const timer = setTimeout(() => {
+        forget();
+        if (!gone()) {
+            signal('SIGKILL');
+        }
+    }, grace);
+    const watch = setInterval(ended, 50);
     timer.unref();
+    watch.unref();
+    process.once('exit', ended);
+    ended();
 }

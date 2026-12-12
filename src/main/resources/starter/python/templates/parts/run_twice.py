@@ -18,39 +18,54 @@ import sys
 # after "second"
 MULTI_TEST = False
 
+# The test and what the solution prints are bytes here, passed on as they are: only "\n" ends a line,
+# and the "\r" a line may have before it is not of the line.
+solution = sys.stdin.buffer
+out = sys.stdout.buffer
+
+
+def lines(text):
+    found = text.split(b"\n")
+    if not found[-1]:
+        # nothing follows the last line end
+        found.pop()
+    return [line[:-1] if line.endswith(b"\r") else line for line in found]
+
+
+def send(line):
+    out.write(line + b"\n")
+
 
 def main():
     if len(sys.argv) < 2:
         sys.exit("usage: run_twice.py <input> [<output> [<answer>]]")
-    with open(sys.argv[1]) as file:
-        test = file.read().splitlines()
-    if test and test[0].strip() == "first":
+    with open(sys.argv[1], "rb") as file:
+        test = lines(file.read())
+    if test and test[0].strip(b" \t\r\f\v") == b"first":
         # statements show the test with it
         test = test[1:]
-    print("first")
+    send(b"first")
     for line in test:
-        print(line)
-    print("##chelper next", flush=True)
+        send(line)
+    send(b"##chelper next")
+    out.flush()
     printed = []
-    # only "\n" ends a line of what the solution printed, and the "\r" a line may have before it is not of it
-    sys.stdin.reconfigure(newline="\n")
-    for line in sys.stdin:
-        line = line[:-1] if line.endswith("\n") else line
-        line = line[:-1] if line.endswith("\r") else line
-        if line == "##chelper end":
+    for line in solution:
+        line = lines(line)[0]
+        if line == b"##chelper end":
             break
         printed.append(line)
     else:
         # the first run failed or took too long: there is no second one
         sys.exit("the first run was not ended with ##chelper end")
-    print("second")
+    send(b"second")
     # the first token of the test; a test with nothing in it has none, and none is sent
-    count = re.search(r"[^ \t\n\r\f]+", "\n".join(test))
+    count = re.search(rb"[^ \t\n\r\f]+", b"\n".join(test))
     if MULTI_TEST and count:
-        print(count.group())
+        send(count.group())
     for line in printed:
-        print(line)
-    sys.stdout.flush()
+        send(line)
+    out.flush()
 
 
 if __name__ == "__main__":

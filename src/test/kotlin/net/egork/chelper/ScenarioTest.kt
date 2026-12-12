@@ -292,6 +292,8 @@ class ScenarioTest : JavaCodeInsightFixtureTestCase() {
         for (element in section.getAsJsonArray("cases")) {
             val case = element.asJsonObject
             val what = "${language.id}, ${case.get("name").asString}"
+            // a key this walk does not know is something it would not do or not look at: a typo, or a newer scenario
+            assertEquals("$what: keys of the case that are not known", emptySet<String>(), case.keySet() - CASE_KEYS)
             val creates = case.has("create")
             // python3 in a command of the scenario is the Python of this machine
             val needs = case.get("needs")?.let { strings(it.asJsonArray) } ?: emptyList()
@@ -347,6 +349,15 @@ class ScenarioTest : JavaCodeInsightFixtureTestCase() {
                 assertTrue("$what: ${file.path} is the part the task was given", file.isFile)
                 file.writeText(part.get("text").asString)
             }
+            // a part as its template gave it, changed in one place
+            case.getAsJsonObject("partEdits")?.getAsJsonObject(language.id)?.let { edit ->
+                val file = path(edit.get("file").asString)
+                assertTrue("$what: ${file.path} is the part the task was given", file.isFile)
+                val text = file.readText()
+                val find = edit.get("find").asString
+                assertEquals("$what: ${file.name} has $find once", 1, text.split(find).size - 1)
+                file.writeText(text.replace(find, edit.get("replace").asString))
+            }
             for (file in case.getAsJsonArray("files") ?: JsonArray()) {
                 File(path(data.get("taskDirectory").asString), file.asJsonObject.get("file").asString)
                     .writeText(file.asJsonObject.get("text").asString)
@@ -393,7 +404,17 @@ class ScenarioTest : JavaCodeInsightFixtureTestCase() {
             } else {
                 assertTrue("$what fails:\n${ran.output}", failed && (ran.code != 0) == failedRunEndsWithError(language))
             }
-            for (has in case.get("has")?.let { strings(it.asJsonArray) } ?: emptyList()) {
+            // what this language says, where the languages or the systems differ
+            val here = case.getAsJsonObject("hasOn")?.let { by ->
+                assertEquals("$what: hasOn is by language", setOf("rust", "cpp", "python"), by.keySet())
+                val mine = by.get(language.id)
+                if (mine.isJsonArray) strings(mine.asJsonArray) else {
+                    assertEquals("$what: hasOn of a language is a list, or one for each kind of system", setOf("posix", "windows"),
+                        mine.asJsonObject.keySet())
+                    strings(mine.asJsonObject.getAsJsonArray(if (com.intellij.openapi.util.SystemInfo.isWindows) "windows" else "posix"))
+                }
+            } ?: emptyList()
+            for (has in (case.get("has")?.let { strings(it.asJsonArray) } ?: emptyList()) + here) {
                 assertTrue("$what says $has:\n${ran.output}", ran.output.contains(has))
             }
             for (lacks in case.get("lacks")?.let { strings(it.asJsonArray) } ?: emptyList()) {
@@ -428,6 +449,16 @@ class ScenarioTest : JavaCodeInsightFixtureTestCase() {
         project.getService(RustWorkspace.Holder::class.java).forget()
         val testing = RustWorkspace.of(project)!!
         assertTrue(what, RustTasks.canArchiveWithTests(testing))
+        assertEquals("$what: keys that are not known", emptySet<String>(), section.keySet() - setOf("tasks", "languages", "disabled"))
+        // a test that would fail and is switched off, as Edit Tests does it: a kept task is not run on it
+        section.getAsJsonObject("disabled")?.let { disabled ->
+            val task = disabled.get("task").asString
+            val stored = RustTaskSettings.readTests(testing, task)
+            assertTrue("$what: $task has no test ${disabled.get("test").asString} yet", stored.none { it.name == disabled.get("test").asString })
+            RustTaskSettings.writeTests(testing, task, stored +
+                RustTaskSettings.TestData(disabled.get("input").asString, disabled.get("answer").asString, false, disabled.get("test").asString))
+            assertEquals(what, listOf(disabled.get("test").asString), RustTaskSettings.disabledTests(testing, task))
+        }
         for (task in tasks) {
             assertEquals("$what: $task", emptyList<String>(), RustTasks.archive(testing, task, RustTasks.Archive.SOLUTION_AND_TESTS))
         }
@@ -437,6 +468,13 @@ class ScenarioTest : JavaCodeInsightFixtureTestCase() {
         for (has in strings(data.getAsJsonArray("has"))) {
             assertTrue("$what says $has:\n$output", output.contains(has))
         }
+    }
+
+    companion object {
+        /** The keys a case of the interactions can have, see e2e/README.md: a walk fails on any other. */
+        val CASE_KEYS = setOf("name", "create", "interaction", "command", "timeLimit", "parts", "is", "input", "answer", "part",
+            "partEdits", "files", "stale", "outDirectory", "typed", "passes", "has", "hasOn", "jvmHas", "lacks", "out", "gone",
+            "seconds", "needs", "slow", "jvm")
     }
 
     /** The submission built and run by itself, away from the project, on the first test. */

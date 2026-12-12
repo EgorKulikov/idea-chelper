@@ -92,7 +92,7 @@
       "taskDirectory": "tasks/a_sum",
       "tests": "tasks/a_sum/tests",
       "submission": "output/main.cpp",
-      "failedRunEndsWithError": false,
+      "failedRunEndsWithError": true,
       "setup": [
         "chelper.properties",
         "CMakeLists.txt",
@@ -249,7 +249,7 @@
         "edits": [
           {
             "find": "def solve():\n    \n",
-            "replace": "def solve():\n    mode = input()\n    n = int(input())\n    if mode == \"first\" and n == 77:\n        while True:\n            pass\n    if mode != \"first\" and n == 90:\n        sys.exit(3)\n    print(n * 2 if mode == \"first\" else n + 1)\n"
+            "replace": "def solve():\n    mode = input()\n    n = int(input())\n    if mode == \"first\" and n == 77:\n        while True:\n            pass\n    if mode == \"first\" and n == 66:\n        import os\n        os.abort()\n    if mode == \"echo\":\n        for _ in range(n):\n            print(int(input()) + 1, flush=True)\n        return\n    if mode != \"first\" and n == 1:\n        print(int(input()) + 100)\n        return\n    if mode != \"first\" and n == 90:\n        sys.exit(3)\n    print(n * 2 if mode == \"first\" else n + 1)\n"
           }
         ]
       },
@@ -260,7 +260,7 @@
         "edits": [
           {
             "find": "void solve() {\n    \n",
-            "replace": "void solve() {\n    string mode;\n    long long n;\n    cin >> mode >> n;\n    if (mode == \"first\" && n == 77) {\n        volatile long long spin = 0;\n        for (;;) {\n            spin = spin + 1;\n        }\n    }\n    if (mode != \"first\" && n == 90) {\n        exit(3);\n    }\n    cout << (mode == \"first\" ? n * 2 : n + 1) << \"\\n\";\n"
+            "replace": "void solve() {\n    string mode;\n    long long n;\n    cin >> mode >> n;\n    if (mode == \"first\" && n == 77) {\n        volatile long long spin = 0;\n        for (;;) {\n            spin = spin + 1;\n        }\n    }\n    if (mode == \"first\" && n == 66) {\n        abort();\n    }\n    if (mode == \"echo\") {\n        for (long long i = 0; i < n; i++) {\n            long long x;\n            cin >> x;\n            cout << x + 1 << endl;\n        }\n        return;\n    }\n    if (mode != \"first\" && n == 1) {\n        long long m;\n        cin >> m;\n        cout << m + 100 << \"\\n\";\n        return;\n    }\n    if (mode != \"first\" && n == 90) {\n        exit(3);\n    }\n    cout << (mode == \"first\" ? n * 2 : n + 1) << \"\\n\";\n"
           }
         ]
       },
@@ -271,7 +271,7 @@
         "edits": [
           {
             "find": "_data: &mut PreCalc) {\n    \n",
-            "replace": "_data: &mut PreCalc) {\n    let mode: String = input.read();\n    let n: i64 = input.read();\n    if mode == \"first\" && n == 77 {\n        loop {\n            std::thread::sleep(std::time::Duration::from_millis(10));\n        }\n    }\n    if mode != \"first\" && n == 90 {\n        std::process::exit(3);\n    }\n    out.println(if mode == \"first\" { n * 2 } else { n + 1 });\n"
+            "replace": "_data: &mut PreCalc) {\n    let mode: String = input.read();\n    let n: i64 = input.read();\n    if mode == \"first\" && n == 77 {\n        loop {\n            std::thread::sleep(std::time::Duration::from_millis(10));\n        }\n    }\n    if mode == \"first\" && n == 66 {\n        panic!(\"the solution panics\");\n    }\n    if mode == \"echo\" {\n        for _ in 0..n {\n            let x: i64 = input.read();\n            out.println(x + 1);\n            out.flush();\n        }\n        return;\n    }\n    if mode != \"first\" && n == 1 {\n        let m: i64 = input.read();\n        out.println(m + 100);\n        return;\n    }\n    if mode != \"first\" && n == 90 {\n        std::process::exit(3);\n    }\n    out.println(if mode == \"first\" { n * 2 } else { n + 1 });\n"
           }
         ]
       }
@@ -374,19 +374,19 @@
         },
         "interaction": "CUSTOM",
         "command": "",
-        "timeLimit": 2000,
+        "timeLimit": 4000,
         "part": {
           "python": {
             "file": "tasks/{task}/interactor.py",
-            "text": "import sys\nimport time\n\n\ndef main():\n    with open(sys.argv[1]) as file:\n        n = int(file.read())\n    print(\"first\")\n    print(n, flush=True)\n    input()\n    # the solution has ended by now; one time limit later this program is given the end of its input\n    time.sleep(3)\n    try:\n        print(\"##chelper next\", flush=True)\n    except OSError:\n        pass\n\n\nif __name__ == \"__main__\":\n    main()\n"
+            "text": "import sys\nimport time\n\n\ndef main():\n    with open(sys.argv[1]) as file:\n        n = int(file.read())\n    print(\"first\")\n    print(n, flush=True)\n    input()\n    # the solution has ended by now; one time limit later this program is given the end of its input\n    time.sleep(6)\n    try:\n        print(\"##chelper next\", flush=True)\n    except OSError:\n        pass\n\n\nif __name__ == \"__main__\":\n    main()\n"
           },
           "cpp": {
             "file": "tasks/{task}/interactor.cpp",
-            "text": "#include <chrono>\n#include <fstream>\n#include <iostream>\n#include <thread>\n\nusing namespace std;\n\nint main(int argc, char** argv) {\n    if (argc < 2) {\n        return 3;\n    }\n    ifstream input(argv[1]);\n    long long n;\n    input >> n;\n    cout << \"first\\n\" << n << endl;\n    long long doubled;\n    cin >> doubled;\n    // the solution has ended by now; one time limit later this program is given the end of its input\n    this_thread::sleep_for(chrono::milliseconds(3000));\n    cout << \"##chelper next\" << endl;\n    return 0;\n}\n"
+            "text": "#include <chrono>\n#include <fstream>\n#include <iostream>\n#include <thread>\n\nusing namespace std;\n\nint main(int argc, char** argv) {\n    if (argc < 2) {\n        return 3;\n    }\n    ifstream input(argv[1]);\n    long long n;\n    input >> n;\n    cout << \"first\\n\" << n << endl;\n    long long doubled;\n    cin >> doubled;\n    // the solution has ended by now; one time limit later this program is given the end of its input\n    this_thread::sleep_for(chrono::milliseconds(6000));\n    cout << \"##chelper next\" << endl;\n    return 0;\n}\n"
           },
           "rust": {
             "file": "tasks/{task}/src/bin/{task}_interactor.rs",
-            "text": "use std::io::{BufRead, Write};\n\nfn main() {\n    let arguments: Vec<String> = std::env::args().collect();\n    let n: i64 = std::fs::read_to_string(&arguments[1]).unwrap().trim().parse().unwrap();\n    println!(\"first\\n{}\", n);\n    std::io::stdout().flush().unwrap();\n    let mut line = String::new();\n    std::io::stdin().lock().read_line(&mut line).unwrap();\n    // the solution has ended by now; one time limit later this program is given the end of its input\n    std::thread::sleep(std::time::Duration::from_millis(3000));\n    let mut out = std::io::stdout();\n    let _ = writeln!(out, \"##chelper next\");\n    let _ = out.flush();\n}\n"
+            "text": "use std::io::{BufRead, Write};\n\nfn main() {\n    let arguments: Vec<String> = std::env::args().collect();\n    let n: i64 = std::fs::read_to_string(&arguments[1]).unwrap().trim().parse().unwrap();\n    println!(\"first\\n{}\", n);\n    std::io::stdout().flush().unwrap();\n    let mut line = String::new();\n    std::io::stdin().lock().read_line(&mut line).unwrap();\n    // the solution has ended by now; one time limit later this program is given the end of its input\n    std::thread::sleep(std::time::Duration::from_millis(6000));\n    let mut out = std::io::stdout();\n    let _ = writeln!(out, \"##chelper next\");\n    let _ = out.flush();\n}\n"
           }
         },
         "passes": false,
@@ -719,6 +719,63 @@
         "seconds": 300
       },
       {
+        "name": "a testing tool that cannot be started",
+        "interaction": "EXTERNAL",
+        "command": "chelper-no-such-tool {solution}",
+        "timeLimit": 2000,
+        "stale": "left by an earlier run\n",
+        "jvm": true,
+        "passes": false,
+        "has": [
+          "Wrong Answer",
+          "the testing tool could not be started: ",
+          "chelper-no-such-tool"
+        ],
+        "out": null
+      },
+      {
+        "name": "a solution that crashes while it is talked to, and an interactor that then rejects",
+        "interaction": "EXTERNAL",
+        "command": "python3 abrupt.py {input}",
+        "files": [
+          {
+            "file": "abrupt.py",
+            "text": "import sys\n\nprint(\"first\")\nprint(66, flush=True)\nif not sys.stdin.readline():\n    sys.exit(\"the judge was told nothing\")\n"
+          }
+        ],
+        "needs": [
+          "python3"
+        ],
+        "passes": false,
+        "has": [
+          "Runtime Error"
+        ],
+        "hasOn": {
+          "rust": [
+            "exit code 101, a panic"
+          ],
+          "cpp": {
+            "posix": [
+              "signal 6 (aborted)"
+            ],
+            "windows": [
+              "exit code 0x"
+            ]
+          },
+          "python": {
+            "posix": [
+              "signal 6 (aborted)"
+            ],
+            "windows": [
+              "exit code "
+            ]
+          }
+        },
+        "lacks": [
+          "Wrong Answer"
+        ]
+      },
+      {
         "name": "a test whose output cannot be written",
         "create": {
           "name": "F. Plain",
@@ -765,6 +822,164 @@
         "has": [
           "Runtime Error",
           "exit code 3"
+        ]
+      },
+      {
+        "name": "a console task whose solution does not end after its input",
+        "typed": "first\n77\n",
+        "slow": true,
+        "passes": false,
+        "has": [
+          "Runtime Error",
+          "the solution did not end after its input had, and was stopped"
+        ],
+        "seconds": 300
+      },
+      {
+        "name": "a solution that crashes",
+        "create": {
+          "name": "H. Crash",
+          "directory": "h_crash",
+          "interactive": false
+        },
+        "interaction": "NONE",
+        "command": "",
+        "timeLimit": 2000,
+        "input": "first\n66\n",
+        "answer": "132\n",
+        "passes": false,
+        "has": [
+          "Runtime Error"
+        ],
+        "hasOn": {
+          "rust": [
+            "exit code 101, a panic"
+          ],
+          "cpp": {
+            "posix": [
+              "signal 6 (aborted)"
+            ],
+            "windows": [
+              "exit code 0x"
+            ]
+          },
+          "python": {
+            "posix": [
+              "signal 6 (aborted)"
+            ],
+            "windows": [
+              "exit code "
+            ]
+          }
+        }
+      },
+      {
+        "name": "a checker that accepts what is not the answer token by token",
+        "create": {
+          "name": "I. Check",
+          "directory": "i_check",
+          "interactive": false
+        },
+        "interaction": "NONE",
+        "command": "",
+        "timeLimit": 2000,
+        "parts": [
+          "checker"
+        ],
+        "input": "first\n5\n",
+        "answer": "ten\n",
+        "part": {
+          "python": {
+            "file": "tasks/{task}/checker.py",
+            "text": "import sys\n\n\ndef main():\n    with open(sys.argv[2]) as file:\n        found = file.read().split()\n    if found == [\"12\"]:\n        print(\"the checker does not like twelve\")\n        sys.exit(1)\n\n\nif __name__ == \"__main__\":\n    main()\n"
+          },
+          "cpp": {
+            "file": "tasks/{task}/checker.cpp",
+            "text": "#include <fstream>\n#include <iostream>\n#include <string>\n\nusing namespace std;\n\nint main(int argc, char** argv) {\n    if (argc < 4) {\n        return 3;\n    }\n    ifstream output(argv[2]);\n    string found;\n    output >> found;\n    if (found == \"12\") {\n        cout << \"the checker does not like twelve\" << endl;\n        return 1;\n    }\n    return 0;\n}\n"
+          },
+          "rust": {
+            "file": "tasks/{task}/src/bin/{task}_checker.rs",
+            "text": "fn main() {\n    let arguments: Vec<String> = std::env::args().collect();\n    let found = std::fs::read_to_string(&arguments[2]).unwrap();\n    if found.trim() == \"12\" {\n        println!(\"the checker does not like twelve\");\n        std::process::exit(1);\n    }\n}\n"
+          }
+        },
+        "passes": true,
+        "out": "10\n"
+      },
+      {
+        "name": "a checker that rejects what is the answer token by token",
+        "input": "first\n6\n",
+        "answer": "12\n",
+        "passes": false,
+        "has": [
+          "Wrong Answer",
+          "the checker does not like twelve"
+        ]
+      },
+      {
+        "name": "run twice, with the number of test cases given to the second run and a test that starts with first",
+        "create": {
+          "name": "J. Counted",
+          "directory": "j_counted",
+          "interactive": false
+        },
+        "interaction": "RUN_TWICE",
+        "command": "",
+        "timeLimit": 2000,
+        "input": "first\n1\n",
+        "answer": "102\n",
+        "partEdits": {
+          "python": {
+            "file": "tasks/{task}/run_twice.py",
+            "find": "MULTI_TEST = False\n",
+            "replace": "MULTI_TEST = True\n"
+          },
+          "cpp": {
+            "file": "tasks/{task}/run_twice.cpp",
+            "find": "const bool TEST_CASES = false;",
+            "replace": "const bool TEST_CASES = true;"
+          },
+          "rust": {
+            "file": "tasks/{task}/src/bin/{task}_run_twice.rs",
+            "find": "const MULTI_TEST: bool = false;",
+            "replace": "const MULTI_TEST: bool = true;"
+          }
+        },
+        "passes": true,
+        "has": [
+          "--- run 2 ---"
+        ],
+        "out": "102\n"
+      },
+      {
+        "name": "an interactor and a solution that exchange 5000 lines within the time limit",
+        "create": {
+          "name": "K. Rounds",
+          "directory": "k_rounds",
+          "interactive": true
+        },
+        "interaction": "CUSTOM",
+        "command": "",
+        "timeLimit": 2000,
+        "part": {
+          "python": {
+            "file": "tasks/{task}/interactor.py",
+            "text": "import sys\n\n\ndef main():\n    print(\"echo\")\n    print(5000, flush=True)\n    for number in range(5000):\n        print(number, flush=True)\n        if int(input()) != number + 1:\n            sys.exit(\"round %d went wrong\" % number)\n\n\nif __name__ == \"__main__\":\n    main()\n"
+          },
+          "cpp": {
+            "file": "tasks/{task}/interactor.cpp",
+            "text": "#include <iostream>\n\nusing namespace std;\n\nint main() {\n    cout << \"echo\\n\" << 5000 << endl;\n    for (long long number = 0; number < 5000; number++) {\n        cout << number << endl;\n        long long back;\n        if (!(cin >> back) || back != number + 1) {\n            cerr << \"round \" << number << \" went wrong\" << endl;\n            return 1;\n        }\n    }\n    return 0;\n}\n"
+          },
+          "rust": {
+            "file": "tasks/{task}/src/bin/{task}_interactor.rs",
+            "text": "use std::io::{BufRead, Write};\n\nfn main() {\n    let stdin = std::io::stdin();\n    let mut lines = stdin.lock().lines().map(|line| line.unwrap());\n    println!(\"echo\\n5000\");\n    std::io::stdout().flush().unwrap();\n    for number in 0..5000i64 {\n        println!(\"{}\", number);\n        std::io::stdout().flush().unwrap();\n        let back: Option<i64> = lines.next().and_then(|line| line.trim().parse().ok());\n        if back != Some(number + 1) {\n            eprintln!(\"round {} went wrong\", number);\n            std::process::exit(1);\n        }\n    }\n}\n"
+          }
+        },
+        "passes": true,
+        "has": [
+          "> 5000"
+        ],
+        "lacks": [
+          "Time Limit"
         ]
       }
     ],
@@ -816,6 +1031,12 @@
             "All 1 tasks passed, 1 skipped: g_talk"
           ]
         }
+      },
+      "disabled": {
+        "task": "f_plain",
+        "test": "2",
+        "input": "first\n5\n",
+        "answer": "11\n"
       }
     }
   }

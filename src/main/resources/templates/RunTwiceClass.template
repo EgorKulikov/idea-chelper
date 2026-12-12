@@ -18,12 +18,22 @@ public class %InteractorClass% implements Interactor {
 
     @Override
     public Verdict interact(String input, String expected, SolutionRunner runner) throws Exception {
-        // a first line "first", as statements show it, is not sent twice
-        String test = input;
-        int lineEnd = test.indexOf('\n');
-        if ((lineEnd == -1 ? test : test.substring(0, lineEnd)).trim().equals("first")) {
-            test = lineEnd == -1 ? "" : test.substring(lineEnd + 1);
+        // The test as the first run reads it: its lines, split at "\n" only, each without the "\r" it may
+        // end with and followed by "\n". A first line "first", as statements show it, is not sent twice
+        StringBuilder lines = new StringBuilder();
+        String[] pieces = input.split("\n", -1);
+        for (int i = 0; i < pieces.length; i++) {
+            if (i + 1 == pieces.length && pieces[i].isEmpty()) {
+                // what follows the last line end is no line
+                break;
+            }
+            String line = pieces[i].endsWith("\r") ? pieces[i].substring(0, pieces[i].length() - 1) : pieces[i];
+            // the white space around "first": spaces, tabs, "\r", form feeds and vertical tabs
+            if (i > 0 || !line.replaceAll("^[ \\t\\r\\f\\x0B]+|[ \\t\\r\\f\\x0B]+$", "").equals("first")) {
+                lines.append(line).append('\n');
+            }
         }
+        String test = lines.toString();
 
         // the first run reads "first" and the test
         SolutionRunner.Interaction solution = runner.run();

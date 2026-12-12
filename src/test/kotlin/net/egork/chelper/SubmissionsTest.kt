@@ -511,6 +511,103 @@ class SubmissionsTest : BasePlatformTestCase() {
     }
 
     /**
+     * A line that tells or asks something is read whole, however long it is and in however many pieces it
+     * comes: a question that is dropped is waited on for ever. One that is longer than such a line can be
+     * fails the submission.
+     */
+    fun testALongQuestionIsNotLost() {
+        val output = SubmitterOutput()
+        val detail = "d".repeat(20000)
+        val line = "##submitter {\"event\":\"ask\",\"kind\":\"choice\",\"text\":\"Which\",\"detail\":\"$detail\"," +
+            "\"options\":[\"${"o".repeat(5000)}\",\"second\"]}\n"
+        output.standardError("some line\n" + line.substring(0, 10))
+        line.substring(10).chunked(1000).forEach { output.standardError(it) }
+        assertTrue(output.hasQuestion())
+        val question = output.takeQuestion()!!
+        assertEquals(detail, question.detail)
+        assertEquals(listOf(5000, 6), question.options.map { it.length })
+        assertEquals("Waiting for your answer", output.status)
+        // any other line that long is not kept, and what follows it is read
+        "y".repeat(100000).chunked(1000).forEach { output.standardError(it) }
+        output.standardError("\n##submitter {\"event\":\"progress\",\"text\":\"Judging\"}\n")
+        assertEquals("Judging", output.status)
+        assertFalse(output.eventTooLong)
+        // a message of more than 1 MiB is not waited for: in pieces, with no end in sight
+        output.standardError("##submitter {\"event\":\"ask\",\"text\":\"")
+        repeat(SubmitterOutput.EVENT_LIMIT / 4096 - 1) { output.standardError("z".repeat(4096)) }
+        assertFalse(output.eventTooLong)
+        assertTrue(output.standardError("z".repeat(8192)))
+        assertTrue(output.eventTooLong && output.isOver && !output.hasQuestion())
+        assertEquals(Outcome.FAILED, output.outcome)
+        assertEquals(SubmitterOutput.EVENT_TOO_LONG, output.status)
+        // or in one piece, ended
+        val whole = SubmitterOutput()
+        whole.standardError("##submitter {\"event\":\"progress\",\"text\":\"" + "z".repeat(SubmitterOutput.EVENT_LIMIT) + "\"}\n")
+        assertTrue(whole.eventTooLong)
+        assertEquals(SubmitterOutput.EVENT_TOO_LONG, whole.status)
+    }
+
+    /** What a judge says is shown by the dialogs as the text it is. */
+    fun testWhatTheSubmitterSaysIsTextInADialog() {
+        assertEquals("<html>Log in at &lt;b&gt;example.com&lt;/b&gt; &amp; wait<br><br>Login</html>",
+            Submissions.literal("Log in at <b>example.com</b> & wait\r\n\nLogin"))
+    }
+
+    /**
+     * A submitter that sends a message too long to be read is stopped, and an answer that is given once
+     * the submitter is gone is said not to have been used.
+     */
+    fun testASubmitterThatIsStoppedOrGone() {
+        if (missing(test, Tools.noShell())) {
+            return
+        }
+        val submissions = Submissions(project)
+        submissions.sound = false
+        val said = java.util.concurrent.CopyOnWriteArrayList<String>()
+        com.intellij.openapi.application.ApplicationManager.getApplication().messageBus.connect(testRootDisposable)
+            .subscribe(com.intellij.notification.Notifications.TOPIC, object : com.intellij.notification.Notifications {
+                override fun notify(notification: com.intellij.notification.Notification) {
+                    said.add(notification.content)
+                }
+            })
+        try {
+            submissions.submit("E. Long", "", GeneralCommandLine("sh", "-c",
+                "printf '##submitter ' >&2; head -c 1200000 /dev/zero | tr '\\0' x >&2; sleep 60; echo never"))
+            until("it fails") { submissions.submissions.first().outcome().isFinal }
+            assertEquals(Outcome.FAILED, submissions.submissions.first().outcome())
+            assertEquals(SubmitterOutput.EVENT_TOO_LONG, submissions.submissions.first().status)
+            until("it is stopped") { submissions.followed == 0 }
+
+            // the tool asks and goes while the dialog is up: the answer that is typed then is not used, which is said
+            var asked = 0
+            submissions.answerer = { _, _, _ ->
+                val deadline = System.currentTimeMillis() + 30000
+                while (!submissions.submissions.first().outcome().isFinal && System.currentTimeMillis() < deadline) {
+                    Thread.sleep(20)
+                }
+                asked++
+                if (asked == 1) "egor" else null
+            }
+            for (round in 1..2) {
+                submissions.submit("F. Gone $round", "", GeneralCommandLine("sh", "-c",
+                    "echo '##submitter {\"event\":\"ask\",\"kind\":\"text\",\"text\":\"Login\"}' >&2; sleep 1; exit 3"))
+                until("it is asked") { asked == round }
+                assertEquals(Outcome.FAILED, submissions.submissions.first().outcome())
+                if (round == 1) {
+                    until("it is said") { said.contains(Submissions.ANSWER_NOT_USED) }
+                } else {
+                    // no answer is nothing to say anything of
+                    Thread.sleep(300)
+                    PlatformTestUtil.dispatchAllEventsInIdeEventQueue()
+                    assertEquals(1, said.count { it == Submissions.ANSWER_NOT_USED })
+                }
+            }
+        } finally {
+            submissions.dispose()
+        }
+    }
+
+    /**
      * Every wait for a paste has its time: what looked like the question and went on to be another line
      * does not use up the look at the question that comes after it, and the check that was made for it
      * does not give up the wait that began later.

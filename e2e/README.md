@@ -12,11 +12,12 @@ code, so that the plugin and the Visual Studio Code extension cannot drift apart
    built and run by itself (`standalone`, `{source}` and `{exe}` filled in) on the first test it prints `output`
    (to the standard output; the standard error is not looked at);
 6. **wrong answer**: with `wrong.answer` as `1.ans` the run fails, on test `wrong.test`; it ends with an error
-   (an exit status that is not 0) if `failedRunEndsWithError` says so, and with 0 if not: a C++ task is run
-   by a script of cmake, for which a failed test is not a failure of its own. The answer is put back;
+   (an exit status that is not 0) if `failedRunEndsWithError` says so, as it does for every language now,
+   and with 0 if not. The answer is put back;
 7. **stress**: with `stressFiles` written, the stress run fails: it says `stress.says`, ends as a failed run
    does, and keeps the test as `_1.in` / `_1.ans` of `stress`; those and the stress files are removed again;
-8. **archive** the task with its solution: `taskDirectory` is gone and a file named `archived` is in the archive;
+8. **archive** the task with its solution: `taskDirectory` is gone and a file named `archived` is in the archive
+   (the solution; what else the task has is in the directory `<task>/` next to it, under its path in the task);
 9. **restore** it from that file: the task is back, and a run passes.
 
 ## Interactions
@@ -25,10 +26,13 @@ code, so that the plugin and the Visual Studio Code extension cannot drift apart
 every way there is (see `INTERACTION.md` for what the testers do), each set up the way New Task and Edit Task
 set it up and run by the tester of the language. The tasks are made from `interactions.task`, and every one
 gets the same solution, `languages.<language>.edits` applied to its `main`: it reads a word and a number, and
-prints the number doubled if the word is `first`, and the number plus one otherwise. Two numbers make it
-fail, for the cases that are about a failure: given `first` and 77 it never ends, and given another word and
-90 (what a first run prints of 45) it ends with the exit code 3. In the paths of this section `{task}` is the
-directory of the task the case is about.
+prints the number doubled if the word is `first`, and the number plus one otherwise. Some inputs make it
+do something else, for the cases that are about that: given `first` and 77 it never ends; given `first` and
+66 it crashes (`abort()` in C++, `os.abort()` in Python, a panic in Rust); given another word and 90 (what a
+first run prints of 45) it ends with the exit code 3; given another word and 1 it reads one number more and
+prints that plus 100 (a second run that was given the number of test cases, 1, before what the first run
+printed); given `echo` and a number it reads that many numbers and answers each, at once, with the number
+plus one. In the paths of this section `{task}` is the directory of the task the case is about.
 
 The `cases` are walked in order. For each:
 
@@ -42,7 +46,9 @@ The `cases` are walked in order. For each:
    its template, both as Edit Task does it; with `is`, the task then says that it is interacted with that way
    (a part that was added changes it);
 4. `input` is written as test 1 and `answer` as its answer; the text of `part.<language>` is written over the
-   file of the part, which is there by then; the `files` are written into the directory of the task; `stale`
+   file of the part, which is there by then; with `partEdits.<language>` (`file`, `find`, `replace`) the part is
+   kept as its template gave it but for the one place where `find` is, which is there once and becomes
+   `replace`; the `files` are written into the directory of the task; `stale`
    is written as `1.out` of the tests of the task, the output an earlier run left. Nothing else is done about
    `1.out` before the run: taking it away is the tester's. With `outDirectory`, `1.out` is made a directory
    with a file in it, which can be neither written nor taken away, and is removed again after the run;
@@ -50,15 +56,21 @@ The `cases` are walked in order. For each:
    `passes` the run ends with 0 and test 1 is finished and not failed, without it test 1 is failed and the
    run ends as a failed run of the language does (`failedRunEndsWithError` of the first walk); either way
    what is printed has every text of `has` and none of `lacks` (the reasons are the ones `INTERACTION.md`
-   lists under "The words");
+   lists under "The words"), and every text of `hasOn.<language>`, for what the languages or the systems say
+   differently: a list, or `{"posix": [...], "windows": [...]}` with the list of the system the walk runs on;
 6. with `out`, that is `1.out` of the tests of the task; with an `out` that is `null`, there is no `1.out`;
 7. with `gone`, the file of that name in the directory of the task has the id of a process, which is not
    running any more (it is looked for for five seconds); with `seconds`, the run, the build of the task
    included, took no longer than that.
 
 What a case sets stays for the cases after it that are about the same task: its test, its time limit, its
-files. `slow` marks a case that waits a limit out, for a walk that wants to leave such out; `jvm` marks a
-case that the tester of Java and Kotlin tasks takes too, see below.
+files. `slow` marks a case that waits a limit out, for a walk that wants to leave such out (the walks of
+the plugin leave none out); `jvm` marks a case that the tester of Java and Kotlin tasks takes too, see below.
+
+The keys of a case are the ones named here: `name`, `create`, `interaction`, `command`, `timeLimit`, `parts`,
+`is`, `input`, `answer`, `part`, `partEdits`, `files`, `stale`, `outDirectory`, `typed`, `passes`, `has`,
+`hasOn`, `jvmHas`, `lacks`, `out`, `gone`, `seconds`, `needs`, `slow`, `jvm`. A walk fails on a case with any
+other key: a key it does not know is a step it would not take or a text it would not look for.
 
 A case that `needs` a program that is not there (`<program> --version` does not run) is passed over, and
 so are the cases after it that are about the task it was to create. `python3`, as a need and as the first
@@ -79,16 +91,28 @@ and with 127, which is not "could not be started"; one whose reason is cut to 20
 has (half a second and two seconds more); one that rejects a solution that then never ends, whose Wrong
 Answer is the verdict; one that leaves a program behind that holds what it printed to, which is gone when
 the test has its verdict; a testing tool that rejects and prints nothing, and one that does not end and is
-stopped (the time limit is 100 ms, so after about eleven seconds). A classic task whose `1.out` cannot be
-written, and then can; and a task that is talked to in the console, run with what is `typed` and then the
-end of its input: a solution that ends well, and one that ends with the exit code 3.
+stopped (the time limit is 100 ms, so after about eleven seconds); a testing tool that cannot be started; a
+solution that crashes while an external interactor talks to it, which then rejects for having been told
+nothing: the Runtime Error of the solution is the verdict, in the words the language and the system have
+for the crash. A classic task whose `1.out` cannot be written, and then can; and a task that is talked to
+in the console, run with what is `typed` and then the end of its input: a solution that ends well, one
+that ends with the exit code 3, and one that does not end and is stopped. Then a classic task whose
+solution crashes; one with a checker part that accepts an output that is not the answer token by token,
+and rejects, with a reason of its own, one that is; a run twice task whose part has the constant for the
+number of test cases switched on and whose test starts with a line `first`; and an interactor part that
+exchanges 5000 lines with the solution, one at a time, within a time limit of two seconds.
+
+The interactor that asks for the next run too late has a second to spare on either side: the time limit
+is four seconds, so the end of its input comes four seconds after the run ended, and it asks after six.
 
 ### The tasks kept as tests
 
 `interactions.kept` ends the walk: the project is told to keep tasks as tests in
-`languages.<language>.testDirectory` (`enableUnitTests`, `testDirectory`), every task of `tasks`, which the
+`languages.<language>.testDirectory` (`enableUnitTests`, `testDirectory`); the task `disabled.task` is given
+one test more, `disabled.test`, with `disabled.input` and an answer that is wrong, `disabled.answer`, switched
+off as Edit Tests does it (`disabledTests` of its `task.json`); every task of `tasks`, which the
 cases made, is archived with its tests, and `languages.<language>.command` is run in the root of the
-project. It ends with 0, and what it prints, colours apart, has every text of
+project: a kept task is not run on a test it has switched off. It ends with 0, and what it prints, colours apart, has every text of
 `languages.<language>.has`: the line of the task that is talked to in the console and is skipped, in the
 words every tester has, and the summary, which counts and names it. For C++ the tests are run by ctest,
 which shows what a test printed only if it failed: there it is ctest's list of the tests that did not run.
@@ -96,7 +120,7 @@ which shows what a test printed only if it failed: there it is ctest's list of t
 ### Java and Kotlin
 
 The tester of Java and Kotlin tasks has no project of this kind to walk, and is run on the cases that are
-marked `jvm`, the ones about a program of the setters: for each, the `command`, the `files` and the test
+marked `jvm`, ones about a program of the setters: for each, the `command`, the `files` and the test
 the walk has by then are given to it with a solution that does what the solutions of this section do, and
 it `passes` or not, says every text of `has` (of `jvmHas`, where the case has one: this tester has no Time
 Limit) and none of `lacks`, and leaves no process of `gone`. That is `TesterTest.testTheCasesAllTestersShare`.

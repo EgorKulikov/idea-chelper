@@ -128,7 +128,7 @@ public class CreateTaskDialog extends JDialog {
                 // again) is opened as it is: its source, settings and tests are not touched. A directory
                 // taken by another task (names that differ only in characters a directory name drops, the
                 // same letter in another contest) is not that: the new task gets a directory of its own.
-                String base = result.location + "/" + TaskFiles.directoryName(result.name);
+                String base = result.location + "/" + TaskUtilities.directoryName(result.name);
                 String ownDirectory = base;
                 for (int suffix = 2; ; suffix++) {
                     Task existing = FileUtilities.readTask(ownDirectory + "/" + TaskFiles.TASK_FILE, project);

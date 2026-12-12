@@ -4,7 +4,7 @@
 
 use crate::print::{first_lines, say, seconds, trimmed, BLUE, DEF, PRINT_LIMIT};
 use crate::process::{Process, Stream};
-use crate::task::{check, Interaction, Kind, Task, Verdict};
+use crate::task::{check, Interaction, Kind, Task, Verdict, PRINTED_LIMIT, PRINTED_TOO_MUCH};
 use std::ffi::OsStr;
 use std::io::{BufRead, Read, Write};
 use std::path::Path;
@@ -28,6 +28,11 @@ const DRAIN: Duration = Duration::from_secs(1);
 /// An interactor has this long to end after its input has, and this long more than the time
 /// limit to take what a run printed after the solution of the run ended.
 const AFTER_END: Duration = Duration::from_secs(2);
+/// An interactor that will print nothing more has, as a rule, ended. The solution is given the end
+/// of its input when the interactor is seen to have ended, or this long after it fell silent if it
+/// goes on: so a solution that fails at the end of its input is not taken to have failed before
+/// an interactor that rejected it, the tester having seen the one end and not yet the other.
+const LINGER: Duration = Duration::from_millis(100);
 /// At most this much of what a program said is kept to be the reason of a verdict.
 const KEPT_LIMIT: usize = 1 << 16;
 
@@ -86,7 +91,10 @@ enum ToInteractor {
 /// Writes to the interactor what it is told to, in that order, to the end: nothing is left out
 /// because it took long. `done` counts the messages other than `Printed` that were dealt with,
 /// which is how the one who sent them knows that all before them is with the interactor.
-fn tell_interactor(mut to: Option<ChildStdin>, told: Receiver<ToInteractor>, done: Arc<AtomicUsize>) {
+///
+/// `waiting` is how many bytes of what the runs printed were read and are not dealt with here yet:
+/// the one who reads adds to it, see `hear_solution`, and what is written or left out is taken off.
+fn tell_interactor(mut to: Option<ChildStdin>, told: Receiver<ToInteractor>, done: Arc<AtomicUsize>, waiting: Arc<AtomicUsize>) {
     // the run whose output is passed on, and whether it has ended in the middle of a line
     let mut current = 0;
     let mut in_line = false;
@@ -103,6 +111,7 @@ fn tell_interactor(mut to: Option<ChildStdin>, told: Receiver<ToInteractor>, don
                     in_line = data[data.len() - 1] != b'\n';
                     write(&mut to, &data);
                 }
+                waiting.fetch_sub(data.len(), Ordering::SeqCst);
                 continue;
             }
             ToInteractor::Read(run) => current = run + 1,
@@ -123,12 +132,17 @@ fn tell_interactor(mut to: Option<ChildStdin>, told: Receiver<ToInteractor>, don
 /// Reads what a run of the solution prints, showing it, keeping it if that is asked for, and
 /// handing it to the thread that writes to the interactor, if there is one. It ends at the end
 /// of what the run prints, or when it is told to stop and something still comes.
+///
+/// Nothing is read beyond what a run may print, `PRINTED_LIMIT`: of what is kept, or of what waits
+/// for an interactor that is slow to take it (`waiting`, see `tell_interactor`). `flooded` is set
+/// then, and the reading ends: the one who started the run stops it.
 fn hear_solution(
     from: Option<ChildStdout>,
-    to: Option<(usize, Sender<ToInteractor>)>,
+    to: Option<(usize, Sender<ToInteractor>, Arc<AtomicUsize>)>,
     quiet: bool,
     kept: Option<Arc<Mutex<Vec<u8>>>>,
     stop: Arc<AtomicBool>,
+    flooded: Arc<AtomicBool>,
 ) {
     let mut echo = Echo { mark: "> ", quiet, line: Vec::new(), printed: 0 };
     let mut buffer = [0; 4096];
@@ -138,11 +152,21 @@ fn hear_solution(
                 break;
             }
             echo.add(&buffer[..size]);
+            let mut much = 0;
             if let Some(kept) = &kept {
-                kept.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).extend_from_slice(&buffer[..size]);
+                let mut kept = kept.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                kept.extend_from_slice(&buffer[..size]);
+                much = kept.len();
             }
-            if let Some((run, to)) = &to {
-                let _ = to.send(ToInteractor::Printed(*run, buffer[..size].to_vec()));
+            if let Some((run, to, waiting)) = &to {
+                much = much.max(waiting.fetch_add(size, Ordering::SeqCst) + size);
+                if to.send(ToInteractor::Printed(*run, buffer[..size].to_vec())).is_err() {
+                    waiting.fetch_sub(size, Ordering::SeqCst);
+                }
+            }
+            if much as u64 > PRINTED_LIMIT {
+                flooded.store(true, Ordering::SeqCst);
+                break;
             }
         }
     }
@@ -355,10 +379,22 @@ fn run_with_console(task: &Task) -> Verdict {
     let mut solution = Process::start(&task.solution, &[], Stream::Pipe, Stream::Pipe, task.solution_errors());
     say(format!("{BLUE}The task has no interactor: type what the solution is to read; @@@ ends it{DEF}"));
     let from_solution = solution.take_output();
-    let mut to_solution = solution.take_input();
+    // A thread of its own writes to the solution: one that does not read what was typed, a lot of
+    // it pasted at once, holds up that thread and not the look-out for @@@ and the end of the input.
+    let mut input = solution.take_input();
+    let (to_solution, typed) = std::sync::mpsc::channel::<String>();
+    std::thread::spawn(move || {
+        for line in typed {
+            if input.as_mut().is_some_and(|input| writeln!(input, "{line}").and_then(|_| input.flush()).is_err()) {
+                // the solution has ended, or reads no more: the rest is for nobody
+                break;
+            }
+        }
+        // the end of the input of the solution, after all that was typed
+    });
     let stop = Arc::new(AtomicBool::new(false));
     let told = stop.clone();
-    let shown = std::thread::spawn(move || hear_solution(from_solution, None, quiet, None, told));
+    let shown = std::thread::spawn(move || hear_solution(from_solution, None, quiet, None, told, Default::default()));
     while !solution.wait_for(Some(0)) {
         let line = match Console::line(Duration::from_millis(20)) {
             Typed::Line(line) => line,
@@ -369,11 +405,11 @@ fn run_with_console(task: &Task) -> Verdict {
         if line == "@@@" {
             break;
         }
-        let sent = to_solution.as_mut().is_some_and(|to| writeln!(to, "{line}").and_then(|_| to.flush()).is_ok());
-        if !sent {
+        if to_solution.send(line.to_string()).is_err() {
             break;
         }
     }
+    // from now the solution has two seconds, whether or not it has taken all that was typed
     drop(to_solution);
     let ended = solution.wait_for(Some(2000));
     if !ended {
@@ -409,13 +445,15 @@ struct Run {
     printed: Arc<Mutex<Vec<u8>>>,
     /// Tells the thread that reads what it prints that nothing more is wanted of it.
     stop: Arc<AtomicBool>,
+    /// Set by that thread when the run printed more than a run may, see `hear_solution`.
+    flooded: Arc<AtomicBool>,
     started: Instant,
 }
 
 impl Run {
     /// Starts the solution anew; what it prints goes to the interactor, as the output of the run
     /// of that number.
-    fn start(task: &Task, number: usize, to_interactor: Sender<ToInteractor>, keep: bool) -> Run {
+    fn start(task: &Task, number: usize, to_interactor: Sender<ToInteractor>, waiting: Arc<AtomicUsize>, keep: bool) -> Run {
         let mut solution = Process::start(&task.solution, &[], Stream::Pipe, Stream::Pipe, task.solution_errors());
         let (from_solution, mut input) = (solution.take_output(), solution.take_input());
         let quiet = task.quiet;
@@ -430,14 +468,16 @@ impl Run {
         });
         let printed = Arc::new(Mutex::new(Vec::new()));
         let stop = Arc::new(AtomicBool::new(false));
-        let (kept, told) = (keep.then(|| printed.clone()), stop.clone());
-        let to = Some((number, to_interactor));
+        let flooded = Arc::new(AtomicBool::new(false));
+        let (kept, told, full) = (keep.then(|| printed.clone()), stop.clone(), flooded.clone());
+        let to = Some((number, to_interactor, waiting));
         Run {
             solution,
             to_solution: Some(to_solution),
-            heard: Some(std::thread::spawn(move || hear_solution(from_solution, to, quiet, kept, told))),
+            heard: Some(std::thread::spawn(move || hear_solution(from_solution, to, quiet, kept, told, full))),
             printed,
             stop,
+            flooded,
             started: Instant::now(),
         }
     }
@@ -517,8 +557,10 @@ fn run_with_interactor(task: &Task, input: &Path, answer: &Path, output: &Path) 
     // interactor that was to be
     let (to_interactor, told) = std::sync::mpsc::channel();
     let done = Arc::new(AtomicUsize::new(0));
-    let (to, dealt) = (interactor.take_input(), done.clone());
-    std::thread::spawn(move || tell_interactor(to, told, dealt));
+    // how much of what the runs printed is on its way to the interactor
+    let waiting = Arc::new(AtomicUsize::new(0));
+    let (to, dealt, queued) = (interactor.take_input(), done.clone(), waiting.clone());
+    std::thread::spawn(move || tell_interactor(to, told, dealt, queued));
     let mut sent = 0;
     let mut tell = |message: ToInteractor| {
         sent += 1;
@@ -527,7 +569,7 @@ fn run_with_interactor(task: &Task, input: &Path, answer: &Path, output: &Path) 
     };
 
     let mut number = 1;
-    let mut run = Run::start(task, number, to_interactor.clone(), twice);
+    let mut run = Run::start(task, number, to_interactor.clone(), waiting.clone(), twice);
     // the runs are told apart if there are to be several, or once there are
     let named = |number: usize| twice || number > 1;
     let mut echo = Echo { mark: "< ", quiet, line: Vec::new(), printed: 0 };
@@ -549,6 +591,7 @@ fn run_with_interactor(task: &Task, input: &Path, answer: &Path, output: &Path) 
     // the line that ends the run is on its way to the interactor: the number of that message
     let mut ending: Option<usize> = None;
     let mut silent = false;
+    let mut silent_since: Option<Instant> = None;
     // when the input of the interactor was ended, and when the interactor itself did
     let mut closed: Option<Instant> = None;
     let mut gone: Option<Instant> = None;
@@ -589,10 +632,21 @@ fn run_with_interactor(task: &Task, input: &Path, answer: &Path, output: &Path) 
                 run.to_solution = None;
             }
             Some(Event::Silent) => {
+                // the end of the input of the solution follows, see `LINGER`
                 silent = true;
-                run.to_solution = None;
+                silent_since = Some(Instant::now());
             }
             None => {}
+        }
+        if !rejected && failed.is_none() && run.flooded.load(Ordering::SeqCst) {
+            // it prints faster than the interactor reads, without end: stopped before it is all the
+            // memory there is
+            if exited.is_none() {
+                run.solution.stop();
+                milliseconds += run.started.elapsed().as_millis() as u64;
+            }
+            verdict = Some(Verdict::new(Kind::RuntimeError, of_run(named(number), number, PRINTED_TOO_MUCH)));
+            break;
         }
         if exited.is_none() && run.solution.wait_for(Some(0)) {
             let took = run.started.elapsed().as_millis() as u64;
@@ -629,6 +683,9 @@ fn run_with_interactor(task: &Task, input: &Path, answer: &Path, output: &Path) 
         }
         // known from here on: a run that is seen to end after this has ended after the interactor
         rejected = interactor_ended && !interactor.description.is_empty();
+        if silent && run.to_solution.is_some() && (interactor_ended || silent_since.is_some_and(|since| since.elapsed() > LINGER)) {
+            run.to_solution = None;
+        }
         // all that the run printed and was read is with the interactor, or with nobody if the
         // interactor has ended
         let dealt = done.load(Ordering::SeqCst);
@@ -644,7 +701,7 @@ fn run_with_interactor(task: &Task, input: &Path, answer: &Path, output: &Path) 
                     if !quiet {
                         say(format!("--- run {number} ---"));
                     }
-                    run = Run::start(task, number, to_interactor.clone(), twice);
+                    run = Run::start(task, number, to_interactor.clone(), waiting.clone(), twice);
                     next_asked = false;
                     ending = None;
                     exited = None;
@@ -722,13 +779,18 @@ fn run_with_interactor(task: &Task, input: &Path, answer: &Path, output: &Path) 
     }
     let mut verdict = if let Some(verdict) = verdict {
         verdict
+    } else if let Some(kind) = failed {
+        // What counts is which of the two ended first. `failed` is only ever set for a run that was
+        // seen to end before the interactor was seen to have rejected (in the same look, too): an
+        // interactor that then ends with an error, as one does that reads the end of its input
+        // where it wanted an answer, says nothing of a solution that had crashed already.
+        Verdict::new(kind, of_run(named(number), number, &run.solution.description))
     } else if !interactor.description.is_empty() {
-        // the interactor knows best: a solution it has stopped talking to may well have crashed after
+        // it ended while the run was going on, and knows best: how the run ended after that is
+        // nobody's failure
         let said = first_lines(text_of(&reason).trim());
         let said = if said.is_empty() { format!("interactor: {}", interactor.description) } else { said };
         Verdict::new(Kind::WrongAnswer, said)
-    } else if let Some(kind) = failed {
-        Verdict::new(kind, of_run(named(number), number, &run.solution.description))
     } else if twice {
         // what the last run printed is the output of the test, and is kept only now
         match std::fs::write(output, &printed) {

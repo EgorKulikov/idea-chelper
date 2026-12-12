@@ -134,11 +134,11 @@ class SubmitterOutput {
 
     /** @return true if what is shown about the submission changed */
     fun standardError(text: String): Boolean {
-        errorPending.append(text)
-        if (errorPending.length > LINE_LIMIT && errorPending.indexOf("\n") == -1) {
-            // not a line anybody will read; keep the buffer from growing with it
-            errorPending.setLength(0)
+        if (eventTooLong) {
+            // given up: nothing more is read of it
+            return false
         }
+        errorPending.append(text)
         var changed = false
         while (true) {
             val end = errorPending.indexOf("\n")
@@ -148,6 +148,9 @@ class SubmitterOutput {
             val current = errorPending.substring(0, end).trimEnd('\r')
             errorPending.delete(0, end + 1)
             if (current.startsWith(PREFIX)) {
+                if (current.length > EVENT_LIMIT) {
+                    return tooLong()
+                }
                 changed = event(current.substring(PREFIX.length)) || changed
             } else if (current.isNotBlank()) {
                 lastErrorLine = strip(current)
@@ -155,7 +158,32 @@ class SubmitterOutput {
                 changed = true
             }
         }
+        // What is left is a line that is not ended yet. One that tells or asks something is kept whole,
+        // however many pieces it comes in: a question that is dropped is waited on for ever. It has a
+        // length of its own it cannot go over; any other line that long is not one anybody will read,
+        // and the buffer is kept from growing with it.
+        if (errorPending.startsWith(PREFIX)) {
+            if (errorPending.length > EVENT_LIMIT) {
+                return tooLong()
+            }
+        } else if (errorPending.length > LINE_LIMIT) {
+            errorPending.setLength(0)
+        }
         return changed
+    }
+
+    /**
+     * Whether the tool sent a "##submitter" line longer than such a line can be: the submission has failed
+     * then, and the tool is to be stopped, as what it said or asked is not known.
+     */
+    var eventTooLong = false
+        private set
+
+    private fun tooLong(): Boolean {
+        errorPending.setLength(0)
+        eventTooLong = true
+        failed(EVENT_TOO_LONG)
+        return true
     }
 
     private fun event(json: String): Boolean {
@@ -370,6 +398,10 @@ class SubmitterOutput {
             "run `submitter login <address of the problem>` in a terminal"
         private const val LOG_LIMIT = 8000
         private const val LINE_LIMIT = 4000
+
+        /** How long a "##submitter" line can be, in characters: a question has options and a detail in it. */
+        const val EVENT_LIMIT = 1 shl 20
+        const val EVENT_TOO_LONG = "The submitter sent a message of more than 1 MiB, which is not read: it was stopped"
         private const val GREEN = 1
         private const val RED = 2
         private const val DARK_YELLOW = 3

@@ -138,13 +138,14 @@ class PythonTaskTest : JavaCodeInsightFixtureTestCase() {
 
         real(workspace)
 
-        // archived: the solution, its part under its name, the description with the tests
+        // archived: the solution, its part in the directory of the task, the description with the tests
         File(root, "tasks/a_sum/main.py").appendText("# solved\n")
         val solved = File(root, "tasks/a_sum/main.py").readText()
         RustTasks.archive(workspace, "a_sum", RustTasks.Archive.SOLUTION)
         assertFalse(File(root, "tasks/a_sum").exists())
         val archived = File(root, "archive").walkTopDown().filter { it.isFile }.toList().sortedBy { it.name }
-        assertEquals(listOf("a_sum.json", "a_sum.py", "a_sum_stress.py"), archived.map { it.name })
+        assertEquals(listOf("a_sum.json", "a_sum.py", "stress.py"), archived.map { it.name })
+        assertEquals("the part is in the directory of the task", "a_sum", archived[2].parentFile.name)
         // and restored
         val restored = RustTasks.restore(workspace, archived[1].toPath())
         assertTrue(restored.described)
@@ -249,6 +250,18 @@ class PythonTaskTest : JavaCodeInsightFixtureTestCase() {
         val made = run(RustTaskConfiguration.pythonCommand(workspace, "a_sum", "submission"))
         assertTrue(made, made.contains("The submission of a_sum is in"))
         assertEquals(submission, File(root, "output/main.py").readText())
+        // told where to write it, the tool writes this submission there as well: the file every task writes may
+        // be another task's by the time it is read
+        val own = net.egork.chelper.rust.RustActions.ownSubmission(workspace)
+        assertTrue(own, own.matches(Regex("build/chelper/built-[0-9a-f-]+/main\\.py")))
+        File(root, "output/main.py").writeText("# of another task\n")
+        val told = run(RustTaskConfiguration.pythonCommand(workspace, "a_sum", "submission"),
+            environment = mapOf(net.egork.chelper.rust.RustActions.SUBMISSION_VARIABLE to own))
+        assertTrue(told, told.contains("The submission of a_sum is in") && told.contains("built-"))
+        assertEquals(submission, File(root, own).readText())
+        assertEquals(submission, File(root, "output/main.py").readText())
+        File(root, "build/chelper").deleteRecursively()
+        File(root, "output/main.py").writeText(submission)
         // one that lacks what the solution needs is not handed on
         File(root, "library/add.py").writeText(File(root, "library/add.py").readText().replace("return ZERO + a + b",
             "return globals()[\"hid\" + \"den\"]() + a + b") + "\n\ndef hidden():\n    return 0\n")

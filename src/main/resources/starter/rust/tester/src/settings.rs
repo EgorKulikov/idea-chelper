@@ -51,7 +51,8 @@ fn workspace_root() -> PathBuf {
     }
 }
 
-/// What a .properties file says, as far as the IDE writes one.
+/// What a .properties file says, as far as the IDE writes one: `key=value` lines, the value written
+/// the way Java writes it, see `unescaped`.
 fn read_properties(path: &Path) -> HashMap<String, String> {
     let mut result = HashMap::new();
     let text = std::fs::read_to_string(path).unwrap_or_default();
@@ -63,13 +64,44 @@ fn read_properties(path: &Path) -> HashMap<String, String> {
         let Some(at) = line.find(['=', ':']) else {
             continue;
         };
-        // the file escapes a few characters with a backslash
-        let mut value = String::new();
-        let mut characters = line[at + 1..].trim().chars();
-        while let Some(c) = characters.next() {
-            value.push(if c == '\\' { characters.next().unwrap_or(c) } else { c });
-        }
-        result.insert(line[..at].trim().to_string(), value);
+        result.insert(line[..at].trim().to_string(), unescaped(line[at + 1..].trim()));
     }
     result
+}
+
+/// A value of a .properties file as it is meant. Java writes every character that is not an ASCII
+/// one as `\uXXXX`, a UTF-16 unit (a character outside the basic plane is two of them), the tab,
+/// the line ends and the form feed as `\t`, `\n`, `\r`, `\f`, and puts a backslash before a few
+/// others (`\\`, `\:`, `\=`, `\#`, `\!`, a leading space), which stand for themselves. A
+/// backslash that ends the value is dropped.
+fn unescaped(written: &str) -> String {
+    let mut units: Vec<u16> = Vec::new();
+    let mut characters = written.chars();
+    while let Some(c) = characters.next() {
+        let c = match c {
+            '\\' => match characters.next() {
+                None => break,
+                Some('t') => '\t',
+                Some('n') => '\n',
+                Some('r') => '\r',
+                Some('f') => '\u{c}',
+                Some('u') => {
+                    let digits: String = characters.clone().take(4).collect();
+                    match u16::from_str_radix(&digits, 16) {
+                        Ok(unit) if digits.len() == 4 && digits.bytes().all(|digit| digit.is_ascii_hexdigit()) => {
+                            characters.nth(3);
+                            units.push(unit);
+                            continue;
+                        }
+                        // not the four digits of a unit: a `u`, as any other character would be
+                        _ => 'u',
+                    }
+                }
+                Some(other) => other,
+            },
+            c => c,
+        };
+        units.extend_from_slice(c.encode_utf16(&mut [0; 2]));
+    }
+    String::from_utf16_lossy(&units)
 }

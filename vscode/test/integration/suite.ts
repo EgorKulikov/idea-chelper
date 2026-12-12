@@ -5,6 +5,8 @@ import * as http from 'http';
 import * as path from 'path';
 import * as vscode from 'vscode';
 import { defaultPython } from '../../src/commands';
+import { plain } from '../../src/teamcity';
+import { Properties } from '../../src/properties';
 import * as tasks from '../../src/tasks';
 import { Workspace } from '../../src/workspace';
 
@@ -12,7 +14,9 @@ import { Workspace } from '../../src/workspace';
  * The walk of ../../../e2e/scenario.json in the window Visual Studio Code has started with the extension
  * on an empty folder, for the language run.ts names, and after it a debugging session on the task and,
  * for Python, a task that is run twice and the Testing view itself: runs that are started by its own
- * commands and by what its profiles call, of all the tests, of one, and of a task less a test. Then, for
+ * commands and by what its profiles call, of all the tests, of one, and of a task less a test; and the
+ * commands that start a program in a terminal: Submit Solution with a program of the walk for the
+ * submitter, Run Task in Terminal with what is typed there, and Run the Tasks Kept as Tests. Then, for
  * Python, the `interactions` of the scenario, see ../../../e2e/README.md: every case of it is a step, a
  * task that is given an interactor with CHelper: Set Interactor and run with CHelper: Run Task. The
  * extension is driven by its commands and by what the browser would send; what each step came to is
@@ -50,7 +54,7 @@ interface LanguageData {
     archived: string;
 }
 
-/** A case of the interactions. What it may have is in KNOWN below; a case with anything else is not walked. */
+/** A case of the interactions. What it may have is in KNOWN below; a case with anything else fails the walk. */
 interface InteractionCase extends Record<string, unknown> {
     name: string;
     /** That a machine where everything is meant to be there is to have walked it. */
@@ -65,6 +69,8 @@ interface InteractionCase extends Record<string, unknown> {
     input?: string;
     answer?: string;
     part?: Record<string, TextFile | undefined>;
+    /** A part that is kept as its template gave it but for one place: `find`, which is there once, becomes `replace`. */
+    partEdits?: Record<string, { file: string; find: string; replace: string } | undefined>;
     files?: TextFile[];
     stale?: string;
     /** That `1.out` of the test is a directory with a file in it when the task is run: it cannot be written. */
@@ -73,6 +79,8 @@ interface InteractionCase extends Record<string, unknown> {
     typed?: string;
     passes?: boolean;
     has?: string[];
+    /** What the run of a language prints besides: a list, or one for each kind of system, `posix` and `windows`. */
+    hasOn?: Record<string, string[] | Record<string, string[]>>;
     /** What the run does not print. */
     lacks?: string[];
     out?: string | null;
@@ -80,6 +88,8 @@ interface InteractionCase extends Record<string, unknown> {
     gone?: string;
     /** How long the run may take at most. */
     seconds?: number;
+    /** That the case waits a limit out. It is walked as any other here: no run of this walk has a time it is to end by. */
+    slow?: boolean;
 }
 
 /**
@@ -87,7 +97,7 @@ interface InteractionCase extends Record<string, unknown> {
  * Java and Kotlin is told of the case, and nothing for this walk.
  */
 const KNOWN = new Set(['name', 'required', 'create', 'interaction', 'command', 'needs', 'timeLimit', 'parts', 'is', 'input', 'answer',
-    'part', 'files', 'stale', 'outDirectory', 'typed', 'passes', 'has', 'lacks', 'out', 'gone', 'seconds', 'jvm', 'jvmHas']);
+    'part', 'partEdits', 'files', 'stale', 'outDirectory', 'typed', 'passes', 'has', 'hasOn', 'lacks', 'out', 'gone', 'seconds', 'slow', 'jvm', 'jvmHas']);
 
 /** Whether a program of that number is running. */
 function isRunning(pid: number): boolean {
@@ -104,6 +114,13 @@ interface Interactions {
     /** In the paths of these `{task}` is the directory of the task a case is about. */
     languages: Record<string, { main: string; taskDirectory: string; tests: string; edits: { find: string; replace: string }[] } | undefined>;
     cases: InteractionCase[];
+    /** The tasks of the cases that are kept as tests at the end of the walk, see e2e/README.md. */
+    kept?: {
+        tasks: string[];
+        languages: Record<string, { testDirectory: string; command: string[]; has: string[] } | undefined>;
+        /** A test that would fail, which a task is given switched off. */
+        disabled?: { task: string; test: string; input: string; answer: string };
+    } & Record<string, unknown>;
 }
 
 interface Scenario {
@@ -143,6 +160,7 @@ interface Api {
     lastRun(): { exitCode: number | null; output: string };
     finishedRuns(): number;
     runProfile(kind: 'run' | 'debug', include: string[] | undefined, exclude: string[]): Promise<void>;
+    tests(): string[];
 }
 
 const REQUIRE_TOOLS = (process.env.CHELPER_REQUIRE_TOOLS ?? '') !== '';
@@ -316,6 +334,25 @@ export async function run(): Promise<void> {
     const showMain = async () => {
         await vscode.window.showTextDocument(vscode.Uri.file(main));
     };
+    /** The solution of another task of the project, where the one of the walk has its own. */
+    const mainOf = (directory: string) => path.join(root, data.main.split('/').map(part => part === task ? directory : part).join('/'));
+    // the programs that were run in a terminal and have ended, in the order they ended, each with what it ended with
+    const ended: { name: string; exitCode: number | undefined }[] = [];
+    const terminals = vscode.tasks.onDidEndTaskProcess(event => ended.push({ name: event.execution.task.name, exitCode: event.exitCode }));
+    /** Waits for a program of that name that was started in a terminal to end, not counting the first `before` that did. */
+    const terminalEnd = async (name: string, before: number): Promise<number | undefined> => {
+        await until(`the program ${name} that was started in a terminal ends`, () => ended.slice(before).some(one => one.name === name), 5 * MINUTE);
+        return ended.slice(before).find(one => one.name === name)!.exitCode;
+    };
+    /** Changes the settings of the project, as its chelper.properties: the extension reads the file whenever it is asked to do something. */
+    const configure = (values: Record<string, string>) => {
+        const file = path.join(root, 'chelper.properties');
+        const properties = new Properties(fs.readFileSync(file, 'utf8'));
+        for (const [key, value] of Object.entries(values)) {
+            properties.set(key, value);
+        }
+        fs.writeFileSync(file, properties.toString());
+    };
 
     await step('1. set up', async () => {
         const all = await vscode.commands.getCommands(true);
@@ -344,19 +381,29 @@ export async function run(): Promise<void> {
         });
         assert.equal(status, 200);
         await until('the solution is open', () => vscode.window.activeTextEditor?.document.uri.fsPath === main);
-        // a page that is open in the browser can post there too: it is refused, and no task comes of it
-        for (const origin of ['https://evil.example', 'null']) {
-            assert.equal(await post(port, JSON.stringify({ ...scenario.task, name: 'From a page', url: '' }), origin), 403, `a post of ${origin}`);
-        }
-        await new Promise(resolve => setTimeout(resolve, SECOND));
         assert.deepEqual(fs.readdirSync(tasksDirectory), [task], 'the tasks of the project');
-        assert.equal(vscode.window.activeTextEditor?.document.uri.fsPath, main);
         assert.ok(!read(main).includes('$'), `no $ is left in ${data.main}`);
         // the caret is told of a moment after the editor is
         const editor = vscode.window.activeTextEditor!;
         const caret = () => editor.document.lineAt(editor.selection.active.line).text + '|' + editor.selection.active.character;
         await until('the caret is in the solution', () => caret() === '    |4', 5 * SECOND).catch(() => undefined);
         assert.equal(caret(), '    |4', 'the line of the caret and where in it the caret is');
+        // a page that is open in the browser can post there too: it is refused, and no task comes of it
+        for (const origin of ['https://evil.example', 'null']) {
+            assert.equal(await post(port, 'json\n' + JSON.stringify({ ...scenario.task, name: 'From a page', url: '' }), origin), 403, `a post of ${origin}`);
+        }
+        // a task that is posted after them, as the extension of the browser posts, is taken: the posts are
+        // answered in their order and a task is made before its post is, so once this one is there, one of
+        // the refused posts would be there too
+        const after = 'after_the_refused';
+        assert.equal(await post(port, 'json\n' + JSON.stringify({ ...scenario.task, name: 'After the refused', url: '' })), 200);
+        await until('the solution of the task that was posted after the refused ones is open',
+            () => vscode.window.activeTextEditor?.document.uri.fsPath === mainOf(after));
+        assert.deepEqual(fs.readdirSync(tasksDirectory).sort(), [task, after].sort(), 'the tasks of the project: no task came of a refused post');
+        await execute('chelper.archive', [after], 'delete');
+        assert.deepEqual(fs.readdirSync(tasksDirectory), [task], 'the tasks of the project');
+        await showMain();
+        await until('the solution is open again', () => vscode.window.activeTextEditor?.document.uri.fsPath === main);
     });
 
     await step('3. edit', async () => {
@@ -620,7 +667,7 @@ export async function run(): Promise<void> {
             };
             // the view is told of the new test, by the command of its own that asks the extension for its tests
             await execute('testing.refreshTests');
-            await new Promise(resolve => setTimeout(resolve, SECOND));
+            await until(`the Testing view has the test ${two}`, () => api.tests().includes(two));
 
             // Testing: Run All Tests, which calls the Run profile for everything there is
             await ran('testing.runAll', () => execute('testing.runAll'));
@@ -692,6 +739,160 @@ export async function run(): Promise<void> {
         });
     }
 
+    if (id === 'python') {
+        // the Python of the machine, as the extension calls it where the project does not say
+        const python = defaultPython();
+
+        await step('submit', async () => {
+            // a program of the walk for the submitter: it writes down what it was started with, where, and
+            // what is in the file it was given
+            const marker = path.join(work, 'submitted.json');
+            const script = path.join(work, 'submitter.py');
+            fs.writeFileSync(script, [
+                'import json, os, sys',
+                'with open(sys.argv[-1], encoding="utf-8", newline="") as given:',
+                '    source = given.read()',
+                `with open(${JSON.stringify(marker)}, "w", encoding="utf-8", newline="") as marker:`,
+                '    json.dump({"arguments": sys.argv[1:], "directory": os.getcwd(), "source": source}, marker)',
+                '',
+            ].join('\n'));
+            configure({ submitterCommand: `"${python}" "${script}"` });
+            // the address of a site the submitter knows; the one of the scenario is of none
+            const url = 'https://codeforces.com/contest/1/problem/A';
+            const described = path.join(root, data.taskDirectory, 'task.json');
+            fs.writeFileSync(described, JSON.stringify({ ...JSON.parse(fs.readFileSync(described, 'utf8')), url }, null, 2));
+            const workspace = Workspace.detect(root);
+            assert.ok(workspace, 'the folder is a project');
+            const language = workspace.settings.submitLanguage;
+            assert.match(language, /\S/, 'the project says what the language is called where it is submitted');
+            await showMain();
+            const before = ended.length;
+            const command = await execute<string[] | undefined>('chelper.submit');
+            assert.ok(Array.isArray(command), `Submit Solution resolves to the command it started, not to ${JSON.stringify(command)}`);
+            const file = command[command.length - 1];
+            assert.deepEqual(command, [python, script, url, language, file], 'the command of the submitter');
+            assert.match(file, /^build\/chelper\/\d+\/main\.py$/, 'the file that is submitted is one of its own, from the root of the project');
+            assert.equal(await terminalEnd(`submit ${task}`, before), 0, 'what the submitter ended with');
+            const submitted: { arguments: string[]; directory: string; source: string } = JSON.parse(fs.readFileSync(marker, 'utf8'));
+            assert.deepEqual(submitted.arguments, [url, language, file], 'what the submitter was started with');
+            const same = (one: string) => process.platform === 'win32' ? fs.realpathSync(one).toLowerCase() : fs.realpathSync(one);
+            assert.equal(same(submitted.directory), same(root), 'where the submitter was started');
+            // the file it was given is the submission of the task: of its solution as it is, with what it uses put in
+            const source = submitted.source.replace(/\r/g, '');
+            assert.equal(source, read(path.join(root, file)), 'what the submitter read');
+            assert.ok(source.includes(MARKER), `the submission is of the solution as it is now:\n${source}`);
+            for (const text of data.submissionHas) {
+                assert.ok(source.includes(text), `the submission has ${JSON.stringify(text)}:\n${source}`);
+            }
+            for (const text of data.submissionLacks) {
+                assert.ok(!source.includes(text), `the submission has no ${JSON.stringify(text)}:\n${source}`);
+            }
+            await vscode.env.clipboard.writeText('');
+            await execute('chelper.copySubmission');
+            assert.equal((await vscode.env.clipboard.readText()).replace(/\r/g, ''), source, 'it is what Copy Submission copies');
+        });
+
+        await step('run in terminal', async () => {
+            // a task whose solution reads what is typed: it is run in a terminal, and what is typed there reaches it
+            const name = 'typed';
+            const solution = mainOf(name);
+            const marker = path.join(work, 'typed.txt');
+            assert.equal(await post(port, 'json\n' + JSON.stringify({
+                name: 'Typed', group: scenario.task.group, url: '', interactive: true, timeLimit: 2000, testType: 'single',
+                tests: [{ input: '', output: '' }], input: { type: 'stdin' }, output: { type: 'stdout' },
+            })), 200);
+            await until('the solution of the new task is open', () => vscode.window.activeTextEditor?.document.uri.fsPath === solution);
+            const workspace = Workspace.detect(root);
+            assert.ok(workspace, 'the folder is a project');
+            assert.equal(tasks.interaction(workspace, name).interaction, 'CONSOLE', 'how the task says it is interacted with');
+            // the solution writes down what it read, and prints the number doubled
+            const document = await vscode.workspace.openTextDocument(vscode.Uri.file(solution));
+            const change = new vscode.WorkspaceEdit();
+            change.replace(document.uri, new vscode.Range(new vscode.Position(0, 0), document.positionAt(document.getText().length)), [
+                'import sys',
+                'word = sys.stdin.readline().strip()',
+                'number = int(sys.stdin.readline())',
+                `with open(${JSON.stringify(marker)}, "w", encoding="utf-8") as marker:`,
+                '    marker.write(word + "|" + str(number))',
+                'print(number * 2, flush=True)',
+                '',
+            ].join('\n'));
+            assert.ok(await vscode.workspace.applyEdit(change), 'the edit is made');
+            await vscode.window.showTextDocument(document);
+            const before = ended.length;
+            const open = [...vscode.window.terminals];
+            // not saved yet: the command is to do that
+            const command = await execute<string[] | undefined>('chelper.runInTerminal');
+            assert.deepEqual(command, [python, 'tools/chelper.py', 'run', name], 'the command that was started in the terminal');
+            assert.ok(read(solution).includes('number * 2'), 'the solution was saved before the run');
+            const running = () => vscode.tasks.taskExecutions.find(execution => execution.task.name === name);
+            // the terminal of a task is one of the terminals of the window, if the editor shows it to extensions
+            let note: string | undefined;
+            await until('the terminal of the run is there', () => vscode.window.terminals.some(one => !open.includes(one)), 20 * SECOND)
+                .catch(() => undefined);
+            const terminal = vscode.window.terminals.find(one => !open.includes(one));
+            if (terminal === undefined) {
+                note = 'nothing was typed to the run: its terminal is not among the terminals the editor shows to an extension (' +
+                    `${vscode.window.terminals.map(one => one.name).join(', ')}); the run was ended instead`;
+                assert.ok(running() !== undefined || ended.slice(before).some(one => one.name === name), 'the program was started in a terminal');
+                running()?.terminate();
+                await terminalEnd(name, before);
+            } else {
+                terminal.sendText('first');
+                terminal.sendText('21');
+                await until(`the solution has read what was typed in the terminal ${terminal.name}`,
+                    () => fs.existsSync(marker) && fs.readFileSync(marker, 'utf8') !== '', MINUTE);
+                assert.equal(fs.readFileSync(marker, 'utf8'), 'first|21', 'what the solution read');
+                assert.equal(await terminalEnd(name, before), 0, 'what the run ended with: the solution ended well');
+            }
+            // Run Task does the same for such a task, and resolves to nothing: there is no result to give.
+            // Nothing is typed to this one: it is there, waiting, and is ended
+            const again = ended.length;
+            assert.equal(await execute('chelper.run'), undefined, 'Run Task of a task that is typed to');
+            await until('Run Task has started the program in a terminal', () => running() !== undefined || ended.length > again);
+            running()?.terminate();
+            await terminalEnd(name, again);
+            await execute('chelper.archive', [name], 'delete');
+            assert.deepEqual(fs.readdirSync(tasksDirectory), [task], 'the tasks of the project');
+            return note;
+        });
+
+        await step('library tests', async () => {
+            // the task of the walk, which passes, is archived with its tests: it is kept as it is where the tests are
+            configure({ enableUnitTests: 'true', testDirectory: 'library_tests' });
+            await showMain();
+            assert.equal(await execute('chelper.run'), true, 'the task passes before it is archived');
+            await execute('chelper.archive', [task], 'solutionAndTests');
+            assert.ok(!fs.existsSync(path.join(root, data.taskDirectory)), `the directory of the task, ${data.taskDirectory}, is gone`);
+            const kept = path.join(root, 'library_tests', task);
+            for (const file of [path.basename(data.main), 'task.json', 'tests/1.in', 'tests/1.ans']) {
+                assert.ok(fs.statSync(path.join(kept, file), { throwIfNoEntry: false })?.isFile(), `library_tests/${task}/${file} is there`);
+            }
+            const output = path.join(kept, 'tests', '1.out');
+            assert.ok(!fs.existsSync(output), 'what a run left is not kept');
+            // Run the Tasks Kept as Tests: the command, what it ended with, and what the kept task printed for its test
+            let before = ended.length;
+            assert.deepEqual(await execute('chelper.libraryTests'), [python, 'tools/chelper.py', 'tests'], 'the command that was started in the terminal');
+            assert.equal(await terminalEnd('tests', before), 0, 'what the tests ended with');
+            assert.equal(read(output), scenario.output, 'the kept task was run on its test');
+            // and it is the kept task that decides what they end with: with a wrong answer they fail
+            const answer = path.join(kept, 'tests', scenario.wrong.test + '.ans');
+            const right = fs.readFileSync(answer);
+            fs.writeFileSync(answer, scenario.wrong.answer);
+            try {
+                before = ended.length;
+                await execute('chelper.libraryTests');
+                const code = await terminalEnd('tests', before);
+                assert.ok(code !== undefined && code !== 0, `the tests fail when the kept task does; they ended with ${code}`);
+            } finally {
+                fs.writeFileSync(answer, right);
+            }
+            // what is kept at the end of the walk, of the interactions, is counted there: this one goes again
+            fs.rmSync(kept, { recursive: true, force: true });
+            configure({ enableUnitTests: 'false' });
+        });
+    }
+
     // The interactions of the scenario: tasks that are interacted with in every way there is, each case a
     // step. It is walked for Python, whose tester needs nothing built; ScenarioTest of the plugin walks it
     // for every language, with what New Task and Edit Task call, and this does what it does through what
@@ -712,8 +913,8 @@ export async function run(): Promise<void> {
             await step(`interaction ${index + 1}: ${one.name}`, async () => {
                 const what = `${id}, ${one.name}`;
                 const creates = one.create !== undefined;
-                // a case that has what this walk makes nothing of is not walked as if it had not: that is
-                // said, and it is a failure where the case says that it is to be walked
+                // a case that has what this walk makes nothing of is not walked as if it had not, and is not
+                // passed over either: the walk fails, until it is taught what that is
                 const unknown = Object.keys(one).filter(key => !KNOWN.has(key));
                 // and so is a way of interacting that the extension has no name for
                 for (const key of ['interaction', 'is']) {
@@ -722,10 +923,14 @@ export async function run(): Promise<void> {
                     }
                 }
                 const lacking = (one.needs ?? []).find(need => !isThere(need === 'python3' ? defaultPython() : need));
-                let reason: Skipped | LeftOut | null = null;
                 if (unknown.length > 0) {
-                    const text = `the walk does not know what ${unknown.map(key => JSON.stringify(key)).join(', ')} of the case is: the case was not walked`;
-                    reason = one.required === true ? new Skipped(text) : new LeftOut(text);
+                    throw new Error(`the walk does not know what ${unknown.map(key => JSON.stringify(key)).join(', ')} of the case is: ` +
+                        'the case was not walked. KNOWN of suite.ts lists what a case may have');
+                }
+                let reason: Skipped | LeftOut | null = null;
+                if (lacking === undefined && creates && one.interaction === 'CONSOLE') {
+                    // the task is made, as it may be one that is kept as a test at the end; that it is not
+                    // run is said below, once it is there
                 } else if (one.typed !== undefined || one.interaction === 'CONSOLE') {
                     // not for want of a tool: Run Task starts such a task in a terminal, and resolves to nothing
                     reason = new LeftOut('the solution is talked to in the console: Visual Studio Code runs such a task in a terminal, ' +
@@ -807,6 +1012,13 @@ export async function run(): Promise<void> {
                     assert.ok(fs.statSync(where(part.file), { throwIfNoEntry: false })?.isFile(), `${what}: ${part.file} is the part the task was given`);
                     fs.writeFileSync(where(part.file), part.text);
                 }
+                const edit = one.partEdits?.[id];
+                if (edit !== undefined) {
+                    assert.ok(fs.statSync(where(edit.file), { throwIfNoEntry: false })?.isFile(), `${what}: ${edit.file} is the part the task was given`);
+                    const text = fs.readFileSync(where(edit.file), 'utf8');
+                    assert.equal(count(text, edit.find), 1, `${what}: ${edit.file} has ${JSON.stringify(edit.find)} once:\n${text}`);
+                    fs.writeFileSync(where(edit.file), text.replace(edit.find, () => edit.replace));
+                }
                 for (const file of one.files ?? []) {
                     fs.writeFileSync(path.join(where(paths.taskDirectory), file.file), file.text);
                 }
@@ -869,7 +1081,19 @@ export async function run(): Promise<void> {
                     assert.ok(result === false && api.failedTests().includes(test) && (ran.exitCode !== 0) === data.failedRunEndsWithError,
                         `${what} fails, and the run ends as a failed run does:${said}`);
                 }
-                for (const has of one.has ?? []) {
+                // what this language says, where the languages or the systems differ
+                let here: string[] = [];
+                if (one.hasOn !== undefined) {
+                    assert.deepEqual(Object.keys(one.hasOn).sort(), ['cpp', 'python', 'rust'], `${what}: hasOn is by language`);
+                    const mine = one.hasOn[id];
+                    if (Array.isArray(mine)) {
+                        here = mine;
+                    } else {
+                        assert.deepEqual(Object.keys(mine).sort(), ['posix', 'windows'], `${what}: hasOn of a language is a list, or one for each kind of system`);
+                        here = mine[process.platform === 'win32' ? 'windows' : 'posix'];
+                    }
+                }
+                for (const has of [...(one.has ?? []), ...here]) {
                     assert.ok(ran.output.includes(has), `${what} says ${JSON.stringify(has)}:${said}`);
                 }
                 for (const lacks of one.lacks ?? []) {
@@ -884,6 +1108,53 @@ export async function run(): Promise<void> {
         }
     }
 
+    // The tasks of the interactions that are kept as tests, and the `tests` action of the project, which runs
+    // them: a kept task is not run on a test it has switched off, and the one that is talked to in the console
+    // is not run at all, which is said.
+    const kept = section?.kept;
+    const keptData = kept?.languages[id];
+    if (id === 'python' && section !== undefined && paths !== undefined && kept !== undefined && keptData !== undefined) {
+        await step('the tasks kept as tests', async () => {
+            const what = `${id}, the tasks kept as tests`;
+            assert.deepEqual(Object.keys(kept).filter(key => !['tasks', 'languages', 'disabled'].includes(key)), [], `${what}: keys that are not known`);
+            const where = (text: string, name: string) => path.join(root, text.split('{task}').join(name));
+            const absent = kept.tasks.find(name => !fs.existsSync(where(paths.main, name)));
+            if (absent !== undefined) {
+                throw new Skipped(`the case that makes ${absent} was passed over`);
+            }
+            configure({ enableUnitTests: 'true', testDirectory: keptData.testDirectory });
+            const workspace = Workspace.detect(root);
+            assert.ok(workspace !== null && tasks.canArchiveWithTests(workspace), `${what}: the project keeps tasks as tests`);
+            // a test that would fail and is switched off, as the description of the task says it
+            const disabled = kept.disabled;
+            if (disabled !== undefined) {
+                assert.ok(!tasks.testNames(workspace, disabled.task).includes(disabled.test), `${what}: ${disabled.task} has no test ${disabled.test} yet`);
+                const tests = where(paths.tests, disabled.task);
+                fs.writeFileSync(path.join(tests, disabled.test + workspace.settings.inputExtension), disabled.input);
+                fs.writeFileSync(path.join(tests, disabled.test + workspace.settings.answerExtension), disabled.answer);
+                const description = tasks.loadToChange(workspace, disabled.task) ?? {};
+                tasks.save(workspace, disabled.task, { ...description, disabledTests: [disabled.test] });
+                assert.deepEqual(tasks.disabledTests(workspace, disabled.task), [disabled.test], what);
+            }
+            await execute('chelper.archive', kept.tasks, 'solutionAndTests');
+            for (const name of kept.tasks) {
+                assert.ok(!fs.existsSync(where(paths.taskDirectory, name)), `${what}: ${name} is archived`);
+                assert.ok(fs.statSync(path.join(root, keptData.testDirectory, name, 'task.json'), { throwIfNoEntry: false })?.isFile(),
+                    `${what}: ${name} is kept in ${keptData.testDirectory}`);
+            }
+            // the command of the scenario, in the root of the project; python3 there is the Python of this machine
+            const [command, ...given] = keptData.command[0] === 'python3' ? [defaultPython(), ...keptData.command.slice(1)] : keptData.command;
+            const environment = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('CHELPER_')));
+            const ran = cp.spawnSync(command, given, { cwd: root, encoding: 'utf8', env: environment, timeout: 5 * MINUTE });
+            const output = plain((ran.stdout ?? '') + (ran.stderr ?? '')).replace(/\r/g, '');
+            assert.equal(ran.status, 0, `${what}: ${command} ${given.join(' ')} ended with ${ran.status}${ran.error === undefined ? '' : ', ' + ran.error.message}:\n${output}`);
+            for (const has of keptData.has) {
+                assert.ok(output.includes(has), `${what} says ${JSON.stringify(has)}:\n${output}`);
+            }
+        });
+    }
+
+    terminals.dispose();
     const failed = steps.filter(result => result.status === 'failed');
     if (failed.length > 0) {
         throw new Error(`${id}: ${failed.map(result => `${result.step}: ${result.note}`).join('\n')}`);

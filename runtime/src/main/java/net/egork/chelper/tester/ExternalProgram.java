@@ -22,6 +22,8 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * A program of the problem setters run against the solution: what {@link SolutionRunner#externalInteractor}
@@ -39,7 +41,15 @@ import java.util.concurrent.LinkedBlockingQueue;
  * not end", a RunTime Error, there being no Time Limit among the verdicts here;</li>
  * <li>once the interactor has ended without accepting, its wrong answer is the verdict: a run that still goes
  * on is waited for for {@link SolutionRunner#PUMP_TIMEOUT} and no longer, also one that was given the end of
- * its input because the next run was asked for, and what a run throws after that is no failure of its own;</li>
+ * its input because the next run was asked for, and what a run throws after that is no failure of its own.
+ * A run that threw before the interactor ended is the other way round, a RunTime Error whatever the
+ * interactor makes of the end of its input: what counts is which ended first, the moment the solution threw
+ * against the moment the interactor was first seen to be gone (what it printed ended, or it exited);</li>
+ * <li>an interactor that accepts while the run still goes on, {@link SolutionRunner#PUMP_TIMEOUT} after the
+ * end of its input, does not have the test accepted: "the solution did not end after its input had", a
+ * RunTime Error, and the thread, which cannot be stopped, is left behind;</li>
+ * <li>what a run printed and the interactor has not taken may be {@link #BACKLOG_LIMIT} and no more: "the
+ * solution printed more than 64 MiB", a RunTime Error, and what the run prints from then on is dropped;</li>
  * <li>an interactor that asks for the next run and ends while the run it ended is still finishing has that
  * run started all the same, within the same wait: it reads what the interactor printed after the line, and
  * is itself waited for that long;</li>
@@ -75,6 +85,13 @@ final class ExternalProgram {
      */
     static final long TOOL_LIMIT = Math.max(1, Long.getLong("chelper.tester.toolLimit", 10 * TIME_LIMIT + 10000));
     private static final int REASON_LIMIT = 2000;
+    /** How much of what a run printed may wait for the interactor to take it, bytes: 64 MiB. */
+    static final long BACKLOG_LIMIT = 64L << 20;
+    /**
+     * How long an interactor whose output had ended when a run threw is given to be seen to have exited,
+     * ms: the system says that a program is gone a moment after what it printed has ended.
+     */
+    static final long EXIT_GRACE = 250;
     private static final String[] FILES = {"{input}", "{output}", "{answer}"};
     private static final String SOLUTION = "{solution}";
 
@@ -379,7 +396,10 @@ final class ExternalProgram {
             for (ProcessHandle handle : seen) {
                 handle.destroyForcibly();
             }
-            process.destroyForcibly();
+            // By its handle: Process.destroyForcibly also closes what the program reads, and waits to do so
+            // for as long as a thread is writing there, which is for ever if something the program started
+            // and that was not seen holds that pipe and does not read. The program itself is killed either way
+            process.toHandle().destroyForcibly();
         }
     }
 
@@ -477,6 +497,11 @@ final class ExternalProgram {
         private volatile long closedAt;
         /** When the interactor was first seen to have ended without accepting; 0 if it was not. */
         private volatile long rejectedAt;
+        /** Whether the interactor was seen to be gone, what it printed having ended or it having exited, and when first. */
+        private volatile boolean gone;
+        private volatile long goneAt;
+        /** How much of what the runs printed is still on its way to the interactor, bytes. */
+        private final AtomicLong backlog = new AtomicLong();
         private final Thread talker;
         private final Thread reader;
         private final Thread writer;
@@ -548,10 +573,17 @@ final class ExternalProgram {
          */
         private void hear(Run run) {
             byte[] buffer = new byte[8192];
+            // whether it printed more than is kept: the test is over, and the rest is read and dropped
+            boolean flooded = false;
             try {
                 int read;
                 while ((read = run.interaction.fromSolution.read(buffer)) != -1) {
-                    if (read > 0) {
+                    if (read > 0 && !flooded) {
+                        if (backlog.addAndGet(read) > BACKLOG_LIMIT) {
+                            flooded = true;
+                            fail(Verdict.VerdictType.RTE, name(run, "the solution printed more than 64 MiB"));
+                            continue;
+                        }
                         run.inLine = buffer[read - 1] != '\n';
                         outbox.add(new Message(Message.DATA, run, Arrays.copyOf(buffer, read)));
                     }
@@ -560,7 +592,7 @@ final class ExternalProgram {
             }
             // the solution has ended: the end of what it prints comes after it has thrown, if it has. What
             // it does once the interactor has rejected is not its failure: that wrong answer is the verdict
-            run.afterRejection = rejected();
+            run.afterRejection = runner.thrown() == null ? rejected() : rejectedBefore(runner.thrownAt());
             run.failed = runner.thrown() != null && !run.afterRejection;
             run.endedAt = System.nanoTime();
             run.ended = true;
@@ -587,6 +619,7 @@ final class ExternalProgram {
                 }
                 if (message.kind == Message.DATA) {
                     taking = taking && write(message.data);
+                    backlog.addAndGet(-message.data.length);
                 } else if (message.kind == Message.READ) {
                     message.run.delivered = true;
                 } else if (message.kind == Message.END) {
@@ -631,6 +664,35 @@ final class ExternalProgram {
         /** Whether the interactor has ended and did not accept: that is the verdict, whatever comes after. */
         private boolean rejected() {
             return !process.isAlive() && process.exitValue() != 0;
+        }
+
+        /** The interactor is seen to be gone: what it printed has ended, or it has exited. */
+        private void seenGone() {
+            synchronized (lock) {
+                if (!gone) {
+                    goneAt = System.nanoTime();
+                    gone = true;
+                }
+            }
+        }
+
+        /**
+         * Whether the interactor had ended without accepting when the solution threw, at that moment: what
+         * counts is which ended first. A solution that threw before the interactor was seen to be gone
+         * failed by itself, whatever the interactor did then; one that threw after it, at the end of its
+         * input as a rule, did not if the interactor rejected, and an interactor whose output has ended is
+         * given {@link #EXIT_GRACE} to be seen to have exited.
+         */
+        private boolean rejectedBefore(long thrownAt) {
+            if (!gone || goneAt - thrownAt > 0) {
+                return false;
+            }
+            try {
+                process.waitFor(EXIT_GRACE, TimeUnit.MILLISECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            return rejected();
         }
 
         /**
@@ -685,6 +747,7 @@ final class ExternalProgram {
             } catch (IOException ignored) {
                 // the interactor was stopped
             }
+            seenGone();
             inbox.add(NOTHING_MORE);
         }
 
@@ -798,9 +861,22 @@ final class ExternalProgram {
             // the interactor, so that one that does not read it is seen not to, see overdue. An interactor
             // that has ended does not take it
             outbox.add(new Message(Message.END, run, null));
+            boolean left = false;
+            long leftAt = 0;
             while (!run.endSent) {
                 if (failure != null) {
                     return false;
+                }
+                if (!process.isAlive()) {
+                    // An interactor that has exited takes nothing. Something it started may hold its input
+                    // and not read: that is stopped, and the line is not waited for any longer than this
+                    if (!left) {
+                        left = true;
+                        leftAt = System.nanoTime();
+                        family.stop();
+                    } else if (since(leftAt) > SolutionRunner.PUMP_TIMEOUT) {
+                        break;
+                    }
                 }
                 try {
                     Thread.sleep(1);
@@ -859,10 +935,17 @@ final class ExternalProgram {
         /** Sees the interaction through. Returns the verdict. */
         Verdict see() throws InterruptedException {
             SolutionRunner.Collector said = new SolutionRunner.Collector(process.getErrorStream());
+            Run last;
             try {
                 synchronized (lock) {
                     startRun();
                 }
+                process.onExit().thenRun(new Runnable() {
+                    @Override
+                    public void run() {
+                        seenGone();
+                    }
+                });
                 writer.start();
                 reader.start();
                 talker.start();
@@ -874,6 +957,12 @@ final class ExternalProgram {
                         break;
                     }
                     Thread.sleep(1);
+                }
+                if (!process.isAlive()) {
+                    // what it started goes with it, at once: nothing of it is left holding a pipe that a
+                    // thread here writes to or reads from
+                    seenGone();
+                    family.stop();
                 }
                 // what the interactor printed last is passed on; something it started that still holds
                 // what it printed to is not waited for. A next run that was asked for before the interactor
@@ -890,7 +979,7 @@ final class ExternalProgram {
                 if (talker.isAlive()) {
                     close(current.interaction.toSolution);
                 }
-                Run last = current;
+                last = current;
                 if (last.queued && failure == null && !rejected()) {
                     // it was started when the interactor had ended, and has what the interactor left it to
                     // read: it is given the time a run has to end
@@ -916,12 +1005,22 @@ final class ExternalProgram {
                 }
                 return failed;
             }
+            if (last.failed) {
+                // it threw before the interactor ended: what the interactor made of the end of its input,
+                // a wrong answer as a rule, is not the verdict. The tester says what was thrown
+                return new Verdict(Verdict.VerdictType.RTE, name(last, "the solution failed"));
+            }
             if (status != 0) {
                 settle();
                 return new Verdict(Verdict.VerdictType.WA, reason.isEmpty() ? "interactor: " + exitCode(status) : cut(reason));
             }
             if (!reason.isEmpty()) {
                 log.println("interactor: " + reason);
+            }
+            if (last.thread.isAlive()) {
+                // the interactor accepted, and the solution goes on after the end of its input: it has not
+                // passed, and a thread cannot be stopped
+                return new Verdict(Verdict.VerdictType.RTE, name(last, "the solution did not end after its input had"));
             }
             return Verdict.OK;
         }

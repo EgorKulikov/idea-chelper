@@ -69,11 +69,42 @@ object RustActions {
         ApplicationManager.getApplication().executeOnPooledThread { RustSupport.createAndOpen(workspace, task, interaction, command) }
     }
 
+    /** The variable that tells the tool of a C++ or Python project where to write the submission it is asked for. */
+    const val SUBMISSION_VARIABLE = "CHELPER_SUBMISSION"
+
     /**
-     * Builds the task, which makes its build script write the submission to main/src/main.rs, and hands
-     * that submission on. Every task writes to the same file, so building and reading it happen under one
-     * lock, and what is handed on is the text itself: a later build cannot change what gets submitted.
-     * The continuation runs on a background thread.
+     * A file for the submission of one build, from the root of the project: in a directory of its own next
+     * to where [submissionCopy] puts its copies. Every task of a project writes its submission to the one
+     * file of the project, a run of another task too; what is asked for here is written where nothing else is.
+     */
+    internal fun ownSubmission(workspace: RustWorkspace): String =
+        "build/chelper/built-${System.currentTimeMillis()}-${java.util.UUID.randomUUID()}/main${workspace.sourceExtension}"
+
+    /**
+     * Whether a file was written since the moment given, by its modification time. A file system that
+     * keeps whole seconds, or every other one, is given that much: a time with no part of a second in it
+     * is compared with the moment less what such a file system drops. A file that is not there was not written.
+     */
+    internal fun isWrittenSince(file: java.nio.file.Path, started: Long): Boolean = try {
+        writtenSince(Files.getLastModifiedTime(file).toMillis(), started)
+    } catch (e: Exception) {
+        false
+    }
+
+    internal fun writtenSince(modified: Long, moment: Long): Boolean =
+        modified >= (if (modified % 1000 == 0L) moment / 2000 * 2000 else moment)
+
+    /**
+     * Builds the task and hands its submission on, as text: a later build cannot change what gets
+     * submitted. The continuation runs on a background thread.
+     *
+     * The tool of a C++ or Python project is told to write the submission to a file of this build alone,
+     * [ownSubmission]; one that does not know of that, a project made by an earlier version, writes the
+     * file of the project, which is read then as it was before. The build script of a Rust task writes
+     * the file of the project, as every task does: building and reading happen under one lock, and the
+     * file has to have been written by this build. Cargo does not run the build script of a task nothing
+     * of which has changed, so a file that was not written is asked for once more, with the build script
+     * of the task marked as changed (its time, not its text).
      */
     private fun build(workspace: RustWorkspace, task: String, then: (source: String) -> Unit) {
         val project = workspace.project
@@ -87,39 +118,78 @@ object RustActions {
                         return
                     }
                 }
+                val rust = workspace.language == Language.RUST
+                val own = if (rust) null else ownSubmission(workspace)
                 val source = try {
                     indicator.text = "Building $task"
-                    val output = try {
-                        val command = when (workspace.language) {
-                            Language.CPP -> RustTaskConfiguration.cmakeCommand(workspace, task, "submission",
-                                RustTaskSettings.isRelease(workspace, task))
-                            Language.PYTHON -> RustTaskConfiguration.pythonCommand(workspace, task, "submission")
-                            Language.RUST -> listOf("cargo", "build", "--package", task)
+                    /** Whether the task was built: what went wrong is told here. */
+                    fun built(): Boolean {
+                        val output = try {
+                            val command = when (workspace.language) {
+                                Language.CPP -> RustTaskConfiguration.cmakeCommand(workspace, task, "submission",
+                                    RustTaskSettings.isRelease(workspace, task))
+                                Language.PYTHON -> RustTaskConfiguration.pythonCommand(workspace, task, "submission")
+                                Language.RUST -> listOf("cargo", "build", "--package", task)
+                            }
+                            val environment = if (own == null) emptyMap() else mapOf(SUBMISSION_VARIABLE to own)
+                            CapturingProcessHandler(workspace.commandLine(command, environment)).runProcessWithProgressIndicator(indicator)
+                        } catch (e: Exception) {
+                            val tool = when (workspace.language) {
+                                Language.CPP -> "cmake"
+                                Language.PYTHON -> workspace.pythonCommand()[0]
+                                Language.RUST -> "cargo"
+                            }
+                            Messenger.publishMessage("Could not run $tool: " +
+                                Messenger.escape(e.message), NotificationType.ERROR)
+                            return false
                         }
-                        CapturingProcessHandler(workspace.commandLine(command)).runProcessWithProgressIndicator(indicator)
-                    } catch (e: Exception) {
-                        val tool = when (workspace.language) {
-                            Language.CPP -> "cmake"
-                            Language.PYTHON -> workspace.pythonCommand()[0]
-                            Language.RUST -> "cargo"
+                        if (output.isCancelled) {
+                            return false
                         }
-                        Messenger.publishMessage("Could not run $tool: " +
-                            Messenger.escape(e.message), NotificationType.ERROR)
+                        if (output.exitCode != 0) {
+                            // without the colours the tools print in
+                            val tail = StringUtil.escapeXmlEntities((output.stdout.trim().lines().takeLast(5) +
+                                output.stderr.trim().lines().takeLast(15)).filter { it.isNotBlank() }.joinToString("\n")
+                                .replace(Regex("\u001B\\[[0-9;]*m"), ""))
+                            Messenger.publishMessage("Building $task failed:<br>" + tail.replace("\n", "<br>"),
+                                NotificationType.ERROR)
+                            return false
+                        }
+                        return true
+                    }
+                    var started = System.currentTimeMillis()
+                    if (!built()) {
                         return
                     }
-                    if (output.isCancelled) {
-                        return
+                    if (own != null) {
+                        val file = workspace.root.resolve(own)
+                        val text = RustWorkspace.readOrNull(file)
+                        try {
+                            Files.deleteIfExists(file)
+                            Files.deleteIfExists(file.parent)
+                        } catch (ignored: Exception) {
+                        }
+                        text ?: RustWorkspace.readOrNull(workspace.submissionFile)
+                    } else {
+                        if (!isWrittenSince(workspace.submissionFile, started)) {
+                            // cargo found nothing to do: the build script is to run all the same
+                            try {
+                                Files.setLastModifiedTime(workspace.taskDirectory(task).resolve("build.rs"),
+                                    java.nio.file.attribute.FileTime.fromMillis(System.currentTimeMillis()))
+                            } catch (ignored: Exception) {
+                            }
+                            started = System.currentTimeMillis()
+                            if (!built()) {
+                                return
+                            }
+                            if (!isWrittenSince(workspace.submissionFile, started)) {
+                                Messenger.publishMessage("the submission of $task was not written by its build: build it again",
+                                    NotificationType.ERROR)
+                                return
+                            }
+                        }
+                        RustWorkspace.readOrNull(workspace.submissionFile)
                     }
-                    if (output.exitCode != 0) {
-                        // without the colours the tools print in
-                        val tail = StringUtil.escapeXmlEntities((output.stdout.trim().lines().takeLast(5) +
-                            output.stderr.trim().lines().takeLast(15)).filter { it.isNotBlank() }.joinToString("\n")
-                            .replace(Regex("\u001B\\[[0-9;]*m"), ""))
-                        Messenger.publishMessage("Building $task failed:<br>" + tail.replace("\n", "<br>"),
-                            NotificationType.ERROR)
-                        return
-                    }
-                    RustWorkspace.readOrNull(workspace.submissionFile)
                 } finally {
                     workspace.buildLock.unlock()
                 }
@@ -190,17 +260,19 @@ object RustActions {
             val stored = description?.get("url")?.takeIf { it.isJsonPrimitive }?.asString ?: ""
             val name = description?.get("name")?.takeIf { it.isJsonPrimitive }?.asString ?: ""
             application.invokeLater({
-                if (Web.isWebAddress(stored)) {
-                    submit(workspace, task, name, stored)
+                // an address is handed on without the white space a description that was edited may have around it
+                Web.address(stored)?.let {
+                    submit(workspace, task, name, it)
                     return@invokeLater
                 }
-                val url = Messages.showInputDialog(project, "The task has no URL yet. Problem page:", "Submit Solution", null)
+                val typed = Messages.showInputDialog(project, "The task has no URL yet. Problem page:", "Submit Solution", null)
                     ?.trim() ?: ""
-                if (url.isEmpty()) {
+                if (typed.isEmpty()) {
                     return@invokeLater
                 }
-                if (!Web.isWebAddress(url)) {
-                    Messenger.publishMessage("Not a web address: ${Messenger.escape(url)}", NotificationType.ERROR)
+                val url = Web.address(typed)
+                if (url == null) {
+                    Messenger.publishMessage("Not a web address: ${Messenger.escape(typed)}", NotificationType.ERROR)
                     return@invokeLater
                 }
                 if (description == null) {
@@ -405,7 +477,8 @@ object RustActions {
                     val tests = dialog.result()
                     application.executeOnPooledThread {
                         try {
-                            RustTaskSettings.writeTests(workspace, task, tests)
+                            // what got to the disk while the dialog was open is not what it was about
+                            RustTaskSettings.writeTests(workspace, task, tests, stored.mapNotNull { it.name })
                         } catch (e: Exception) {
                             Messenger.publishMessage("Could not save the tests of $task: ${Messenger.escape(e.message)}", NotificationType.ERROR)
                         }

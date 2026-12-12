@@ -19,8 +19,19 @@ import java.util.Collections;
  * Reads a task as Competitive Companion (https://github.com/jmerle/competitive-companion) sends it.
  */
 public class JSONParser {
+    /** More tests than this in a description is not a task: something else was sent to the port. */
+    public static final int MAX_TESTS = net.egork.chelper.rust.RustTasks.MAX_TESTS;
+
+    /** What was sent is a task description, and one that is not made a task of: the message says why. */
+    public static class Refused extends RuntimeException {
+        public Refused(String message) {
+            super(message);
+        }
+    }
+
     /**
      * @return the task, or nothing if the text is not a task description
+     * @throws Refused if it is one that is not made a task of
      */
     public Collection<Task> parse(String html) {
         try {
@@ -40,6 +51,14 @@ public class JSONParser {
             String taskClass = TaskUtilities.replaceCyrillics(java.optString("taskClass", ""));
             if (!FileUtilities.isValidClassName(taskClass)) {
                 taskClass = null;
+            } else {
+                // the name of the class is the name of a file: not all of a long one, and not a device of Windows
+                if (taskClass.length() > TaskUtilities.MAX_NAME) {
+                    taskClass = taskClass.substring(0, TaskUtilities.MAX_NAME);
+                }
+                if (TaskUtilities.isDeviceName(taskClass)) {
+                    taskClass = "Task" + taskClass;
+                }
             }
 
             int memoryLimit = obj.getInt("memoryLimit");
@@ -49,6 +68,9 @@ public class JSONParser {
             StreamConfiguration outputConfig = parseStreamConfiguration(obj.getJSONObject("output"));
 
             JSONArray testsArr = obj.getJSONArray("tests");
+            if (testsArr.length() > MAX_TESTS) {
+                throw new Refused("it has " + testsArr.length() + " tests: more than " + MAX_TESTS + " is not a task");
+            }
             Test[] tests = new Test[testsArr.length()];
 
             for (int i = 0, iMax = testsArr.length(); i < iMax; i++) {
@@ -70,8 +92,9 @@ public class JSONParser {
                     obj.optBoolean("interactive", false) ? StdinInteractor.class.getCanonicalName() : null);
 
             String url = obj.optString("url", null);
-            if (TaskUtilities.isWebAddress(url)) {
-                task = task.setUrl(url.trim());
+            String address = net.egork.chelper.submit.Web.address(url);
+            if (address != null) {
+                task = task.setUrl(address);
             }
 
             return Collections.singleton(task);

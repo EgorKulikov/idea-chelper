@@ -45,7 +45,14 @@ public class ChromeParser {
                     "Competitive Companion sends.", NotificationType.WARNING);
             return;
         }
-        Collection<Task> tasks = PARSER.parse(page);
+        Collection<Task> tasks;
+        try {
+            tasks = PARSER.parse(page);
+        } catch (JSONParser.Refused e) {
+            Messenger.publishMessage("The task sent by the browser was not created: " + Messenger.escape(e.getMessage()),
+                    NotificationType.WARNING);
+            return;
+        }
         if (tasks.isEmpty()) {
             Messenger.publishMessage("Unable to parse the task sent by the browser", NotificationType.WARNING);
             return;

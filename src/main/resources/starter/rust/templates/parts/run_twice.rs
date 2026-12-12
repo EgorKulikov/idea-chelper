@@ -27,6 +27,14 @@ fn without_end(line: &[u8]) -> &[u8] {
     line.strip_suffix(b"\r").unwrap_or(line)
 }
 
+/// Whether the line is "first" with nothing but white space around it: spaces, tabs, `\r`, form
+/// feeds and vertical tabs.
+fn is_first(line: &[u8]) -> bool {
+    let blank = |c: &u8| matches!(c, b' ' | b'\t' | b'\r' | 0x0C | 0x0B);
+    let line = &line[line.iter().take_while(|c| blank(c)).count()..];
+    &line[..line.len() - line.iter().rev().take_while(|c| blank(c)).count()] == b"first"
+}
+
 fn main() {
     let arguments: Vec<String> = std::env::args().collect();
     if arguments.len() < 2 {
@@ -41,10 +49,11 @@ fn main() {
         let _ = out.write_all(line).and_then(|_| out.write_all(b"\n")).and_then(|_| out.flush());
     };
 
-    // the test, line by line as it is; a test copied from the statement may start with the line "first"
+    // The test, its bytes as they are, line by line: only "\n" ends a line, and the "\r" a line may
+    // have before it is not of it. A test copied from the statement may start with the line "first".
     let text = std::fs::read(&arguments[1]).unwrap();
     let mut test: Vec<&[u8]> = text.split_inclusive(|&c| c == b'\n').map(without_end).collect();
-    if test.first().is_some_and(|line| line.trim_ascii() == b"first") {
+    if test.first().is_some_and(|line| is_first(line)) {
         test.remove(0);
     }
 

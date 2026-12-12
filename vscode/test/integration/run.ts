@@ -14,7 +14,8 @@ import { defaultPython } from '../../src/commands';
  * as where everything is meant to be there, all of that fails the run instead, and so does a window that
  * reported nothing.
  *
- * CHELPER_E2E_LANGUAGES=python,cpp runs only those. CHELPER_E2E_CPP_DEBUGGER=cpptools debugs C++ with the
+ * CHELPER_E2E_LANGUAGES=python,cpp runs only those; a list that names none, or one that is not of these, fails
+ * the run before anything is started. CHELPER_E2E_CPP_DEBUGGER=cpptools debugs C++ with the
  * C/C++ extension, in an editor that has no CodeLLDB, which is what the extension takes when it is there.
  */
 const CACHE = path.join(os.homedir(), '.cache', 'chelper-vscode-test');
@@ -68,6 +69,15 @@ async function main(): Promise<void> {
     const extension = path.resolve(__dirname, '..', '..', '..');
     const scenario = path.resolve(extension, '..', 'e2e', 'scenario.json');
     const asked = (process.env.CHELPER_E2E_LANGUAGES ?? LANGUAGES.join(',')).split(',').map(name => name.trim()).filter(name => name !== '');
+    // a list that names nothing, or something that is no language of the walk, would run nothing and end well
+    const unknown = asked.filter(name => !LANGUAGES.includes(name));
+    if (asked.length === 0 || unknown.length > 0) {
+        console.log(`[chelper e2e] CHELPER_E2E_LANGUAGES is ${JSON.stringify(process.env.CHELPER_E2E_LANGUAGES)}: ` +
+            (asked.length === 0 ? 'it names no language' : `${unknown.join(', ')} is no language of the walk`) +
+            `. It is a list of ${LANGUAGES.join(', ')}, with commas between them`);
+        console.log('[chelper e2e] FAILED');
+        process.exit(1);
+    }
     const executable = await downloadAndUnzipVSCode({ cachePath: CACHE });
     const cpptools = process.env.CHELPER_E2E_CPP_DEBUGGER === 'cpptools';
     const results = new Map<string, Step[]>();

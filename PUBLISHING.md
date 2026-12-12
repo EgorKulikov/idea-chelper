@@ -20,7 +20,8 @@ first new release are 5.1.x and the first stable one is 5.2.0 (5.0.0 is skipped)
 The workflow:
 
 1. runs the tests (`tests.yml`);
-2. `./gradlew publishPlugin -PchelperVersion=<version> [-PchelperChannel=beta]`;
+2. builds the plugin in a job that cannot publish, then `./gradlew publishPlugin -PchelperVersion=<version>
+   [-PchelperChannel=beta]` in one that has the token;
 3. packages the extension with that version in a job that cannot publish, then `vsce publish --oidc` and
    `ovsx publish` (with `--pre-release` for a beta) from jobs that only take the package;
 4. creates a GitHub release with the plugin zip and the vsix.
@@ -55,7 +56,8 @@ cannot be uploaded twice. Updates reach users after JetBrains has verified them.
 - [ ] Create a publisher at <https://marketplace.visualstudio.com/manage>.
 - [ ] Put its id into `vscode/package.json` as `publisher` (it is the placeholder `egork` now).
 - [ ] In the publisher, Trusted Publishing → Create: repository owner `EgorKulikov`, repository
-      `idea-chelper`, workflow `publish.yml`, environment empty.
+      `idea-chelper`, workflow `publish.yml`, environment `release` (the job that publishes runs in the
+      environment of that name, see "Who may publish", and the Marketplace checks it).
 - [ ] Set the repository variable `VSCODE_MARKETPLACE` to `true`.
 
 No token is involved: the workflow proves who it is (`id-token: write`, `vsce publish --oidc`). That option
@@ -85,7 +87,7 @@ and that flag has to go.
 
 ## Who may publish
 
-The three publishing jobs run in the GitHub environment `release`. As it comes, an environment asks for
+The three publishing jobs (`jetbrains`, `marketplace`, `openvsx`) run in the GitHub environment `release`. As it comes, an environment asks for
 nothing, and any pushed version tag publishes. To have a person approve each release:
 
 - [ ] Settings → Environments → `release` → Required reviewers: yourself; and, if wanted, "Deployment
@@ -103,6 +105,14 @@ and CLion need a licence where they run. So, on a machine that has one:
 - [ ] New Task and Edit Task were opened once in an IDE: the Interactor choice and its command field show
       as they should (no test opens these dialogs);
 - [ ] one submission was made through the plugin with a submitter that asks for its login here.
+
+## If a release fails half way
+
+The GitHub release is made from the built files whatever the stores did, and the workflow can be run again
+for the same tag (Actions → the run → Re-run failed jobs): the release is kept and its files replaced, the
+Visual Studio Marketplace and Open VSX take the same version again or say that they have it. JetBrains
+Marketplace does not take one version twice: if that upload went through and something after it failed,
+re-run only the jobs that failed.
 
 ## Trying it
 

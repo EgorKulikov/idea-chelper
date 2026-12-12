@@ -48,7 +48,8 @@
 //     CHELPER_SKIP_TESTS  the names of the tests that are switched off
 //     CHELPER_STRESS      generate tests until one fails, and keep that one as a test
 //     CHELPER_KEPT        the task is run as a test of the project, by ctest: nobody types, so a
-//                         task that is talked to in the console is skipped (the tester ends with 77)
+//                         task that is talked to in the console is skipped (the tester ends with 77),
+//                         and the tests that "disabledTests" of its task.json names are not run
 //
 // This file belongs to the project: change it as you like.
 
@@ -62,6 +63,7 @@
 #include <deque>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iostream>
 #include <memory>
 #include <mutex>
@@ -478,17 +480,40 @@ static bool write_handle(Handle handle, const char* data, size_t size, const std
 }
 
 /// The group of programs that is stopped if the tester itself is, see Process: 0 once the program
-/// it is the group of has ended, when its number may be the number of something else.
-static volatile sig_atomic_t running_group = 0;
+/// it is the group of has ended, when its number may be the number of something else. Looked at
+/// and changed under group_mutex only: a program is started in its group and written down here in
+/// one step, and so is it waited for, its group stopped and forgotten. The tester is never stopped
+/// in between, with a group that nothing knows of or one whose number is no longer its own.
+static pid_t running_group = 0;
+static std::mutex group_mutex;
+
+/// The signals that stop the tester, and the signals that were blocked when the tester was started:
+/// what a program it starts is given back.
+static sigset_t stop_signals, inherited_signals;
 
 extern char** environ;
 
-static void stop_group(int number) {
-    if (running_group > 0) {
-        ::kill(-(pid_t) running_group, SIGKILL);
+/// The signals that stop the tester are blocked in every thread of it and taken by a thread that
+/// does nothing else, see main: that one can wait for a program that is being started to be
+/// written down, which a signal handler, run in whatever thread at whatever moment, cannot.
+static void await_stop() {
+    int number = 0;
+    while (sigwait(&stop_signals, &number) != 0) {
     }
+    {
+        std::lock_guard<std::mutex> lock(group_mutex);
+        if (running_group > 0) {
+            ::kill(-running_group, SIGKILL);
+        }
+    }
+    // and the tester ends the way the signal ends a program
     signal(number, SIG_DFL);
+    sigset_t one;
+    sigemptyset(&one);
+    sigaddset(&one, number);
+    pthread_sigmask(SIG_UNBLOCK, &one, nullptr);
     raise(number);
+    _exit(128 + number);
 }
 
 class Process {
@@ -572,9 +597,16 @@ public:
         }
         std::fflush(stdout);
         std::fflush(stderr);
+        // a group is written down before the tester can be stopped, see running_group
+        std::unique_lock<std::mutex> registering(group_mutex, std::defer_lock);
+        if (group) {
+            registering.lock();
+        }
         process = fork();
         int fork_error = errno;
         if (process == 0) {
+            // the tester keeps the signals that stop it from its threads: its programs get them as ever
+            sigprocmask(SIG_SETMASK, &inherited_signals, nullptr);
             if (child_in != -1) {
                 dup2(child_in, 0);
             }
@@ -610,6 +642,9 @@ public:
             setpgid(process, process);
             running_group = process;
         }
+        if (group) {
+            registering.unlock();
+        }
         for (int descriptor : {child_in, child_out, child_err, failure[1]}) {
             if (descriptor != -1) {
                 close(descriptor);
@@ -633,6 +668,10 @@ public:
         if (failed) {
             if (process > 0) {
                 int status = 0;
+                std::unique_lock<std::mutex> forgetting(group_mutex, std::defer_lock);
+                if (group) {
+                    forgetting.lock();
+                }
                 while (waitpid(process, &status, 0) < 0 && errno == EINTR) {
                 }
                 forget_group();
@@ -669,7 +708,19 @@ public:
         long long pause = 50;
         while (true) {
             int status = 0;
-            pid_t result = waitpid(process, &status, milliseconds < 0 ? 0 : WNOHANG);
+            // The status of a group is taken, the group stopped and forgotten in one step, see
+            // running_group. So it is not waited for with the lock held: it is waited for without
+            // its status being taken, and that is taken then
+            std::unique_lock<std::mutex> taking(group_mutex, std::defer_lock);
+            if (group) {
+                if (milliseconds < 0) {
+                    siginfo_t information{};
+                    while (waitid(P_PID, (id_t) process, &information, WEXITED | WNOWAIT) < 0 && errno == EINTR) {
+                    }
+                }
+                taking.lock();
+            }
+            pid_t result = waitpid(process, &status, milliseconds < 0 && !group ? 0 : WNOHANG);
             if (result == process) {
                 finished = true;
                 if (group) {
@@ -701,6 +752,9 @@ public:
                 description = "it was lost";
                 return true;
             }
+            if (taking.owns_lock()) {
+                taking.unlock();
+            }
             if (milliseconds < 0) {
                 continue;
             }
@@ -731,6 +785,7 @@ private:
     bool group = false;
 
     /// The program has ended: there is no group to stop any more, here or when the tester is stopped.
+    /// Called with group_mutex held, if it is a group.
     void forget_group() {
         if (group && running_group == process) {
             running_group = 0;
@@ -861,106 +916,262 @@ static std::string write_file(const fs::path& path, const std::string& content) 
     return "";
 }
 
-/// Where the value of a key of task.json starts: of a key of the object that task.json is, not of
-/// one that is inside a value of it. npos if there is none.
-static size_t json_root(const std::string& json, const std::string& key) {
-    const char* blank = " \t\r\n";
-    // the end of the string that starts at `at`, past its closing quote
-    auto string_end = [&](size_t at) {
-        for (at++; at < json.size() && json[at] != '"'; at++) {
-            if (json[at] == '\\') {
-                at++;
-            }
-        }
-        return std::min(json.size(), at + 1);
-    };
-    size_t at = json.find_first_not_of(blank);
-    if (at == std::string::npos || json[at] != '{') {
-        return std::string::npos;
+/// A code point as UTF-8.
+static void append_utf8(std::string& to, unsigned long code) {
+    if (code < 0x80) {
+        to += (char) code;
+    } else if (code < 0x800) {
+        to += (char) (0xC0 | (code >> 6));
+        to += (char) (0x80 | (code & 0x3F));
+    } else if (code < 0x10000) {
+        to += (char) (0xE0 | (code >> 12));
+        to += (char) (0x80 | ((code >> 6) & 0x3F));
+        to += (char) (0x80 | (code & 0x3F));
+    } else {
+        to += (char) (0xF0 | (code >> 18));
+        to += (char) (0x80 | ((code >> 12) & 0x3F));
+        to += (char) (0x80 | ((code >> 6) & 0x3F));
+        to += (char) (0x80 | (code & 0x3F));
     }
-    at++;
-    while (true) {
-        at = json.find_first_not_of(blank, at);
-        if (at == std::string::npos || json[at] != '"') {
-            return std::string::npos;
+}
+
+/// The four hexadecimal digits at `at` of a text as a number; false if they are not there.
+static bool hex4(const std::string& text, size_t at, unsigned long& code) {
+    if (at + 4 > text.size()) {
+        return false;
+    }
+    code = 0;
+    for (size_t i = at; i < at + 4; i++) {
+        char c = text[i];
+        int digit = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10
+                    : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
+        if (digit < 0) {
+            return false;
         }
-        size_t end = string_end(at);
-        bool found = json.compare(at + 1, end - at - 2, key) == 0;
-        at = json.find_first_not_of(blank, end);
-        if (at == std::string::npos || json[at] != ':') {
-            return std::string::npos;
-        }
-        at = json.find_first_not_of(blank, at + 1);
-        if (found || at == std::string::npos) {
-            return at;
-        }
-        // past the value, whatever is in it, to the comma after it
-        for (int depth = 0; at < json.size() && !(depth == 0 && (json[at] == ',' || json[at] == '}'));) {
-            char c = json[at];
-            if (c == '"') {
-                at = string_end(at);
-                continue;
+        code = code * 16 + (unsigned long) digit;
+    }
+    return true;
+}
+
+/// A \uXXXX whose u is at `at`, as UTF-8, the two halves of a pair put together; `at` is left on
+/// the last character that was read. False if it is none.
+static bool unicode_escape(const std::string& text, size_t& at, std::string& to) {
+    unsigned long code = 0, low = 0;
+    if (!hex4(text, at + 1, code)) {
+        return false;
+    }
+    at += 4;
+    if (code >= 0xD800 && code < 0xDC00 && text.compare(at + 1, 2, "\\u") == 0 && hex4(text, at + 3, low) &&
+        low >= 0xDC00 && low < 0xE000) {
+        code = 0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00);
+        at += 6;
+    }
+    append_utf8(to, code);
+    return true;
+}
+
+/// As much of JSON as the tester reads: task.json, the description of a task.
+struct Json {
+    enum Kind { OTHER, BOOLEAN, NUMBER, STRING, ARRAY, OBJECT } kind = OTHER;
+    bool boolean = false;
+    double number = 0;
+    std::string text;
+    std::vector<Json> items;
+    std::vector<std::pair<std::string, Json>> members;
+
+    /// The value of a key of an object, the first if there are several; null if there is none.
+    const Json* get(const std::string& key) const {
+        for (const auto& [name, value] : members) {
+            if (name == key) {
+                return &value;
             }
-            depth += c == '{' || c == '[' ? 1 : c == '}' || c == ']' ? -1 : 0;
+        }
+        return nullptr;
+    }
+
+    /// The value a text is, if it is one and nothing else.
+    static std::optional<Json> parse(const std::string& text) {
+        size_t at = text.compare(0, 3, "\xEF\xBB\xBF") == 0 ? 3 : 0;
+        Json result;
+        if (!value(text, at, result, 0)) {
+            return std::nullopt;
+        }
+        blank(text, at);
+        return at == text.size() ? std::optional<Json>(result) : std::nullopt;
+    }
+
+private:
+    static void blank(const std::string& text, size_t& at) {
+        while (at < text.size() && (text[at] == ' ' || text[at] == '\t' || text[at] == '\r' || text[at] == '\n')) {
             at++;
         }
-        if (at >= json.size() || json[at] != ',') {
-            return std::string::npos;
+    }
+
+    static bool string(const std::string& text, size_t& at, std::string& result) {
+        if (at >= text.size() || text[at] != '"') {
+            return false;
         }
-        at++;
+        for (at++; at < text.size() && text[at] != '"'; at++) {
+            if ((unsigned char) text[at] < 0x20) {
+                return false;
+            }
+            if (text[at] != '\\') {
+                result += text[at];
+                continue;
+            }
+            if (++at == text.size()) {
+                return false;
+            }
+            switch (text[at]) {
+                case 'n': result += '\n'; break;
+                case 't': result += '\t'; break;
+                case 'r': result += '\r'; break;
+                case 'b': result += '\b'; break;
+                case 'f': result += '\f'; break;
+                case '"': case '\\': case '/': result += text[at]; break;
+                case 'u':
+                    if (!unicode_escape(text, at, result)) {
+                        return false;
+                    }
+                    break;
+                default: return false;
+            }
+        }
+        return at++ < text.size();
     }
+
+    static bool value(const std::string& text, size_t& at, Json& result, int depth) {
+        blank(text, at);
+        if (at >= text.size() || depth > 200) {
+            return false;
+        }
+        char c = text[at];
+        if (c == '"') {
+            result.kind = STRING;
+            return string(text, at, result.text);
+        }
+        if (c == '{' || c == '[') {
+            result.kind = c == '{' ? OBJECT : ARRAY;
+            char close = c == '{' ? '}' : ']';
+            at++;
+            blank(text, at);
+            if (at < text.size() && text[at] == close) {
+                at++;
+                return true;
+            }
+            while (true) {
+                Json item;
+                std::string key;
+                if (c == '{') {
+                    blank(text, at);
+                    if (!string(text, at, key)) {
+                        return false;
+                    }
+                    blank(text, at);
+                    if (at >= text.size() || text[at++] != ':') {
+                        return false;
+                    }
+                }
+                if (!value(text, at, item, depth + 1)) {
+                    return false;
+                }
+                if (c == '{') {
+                    result.members.emplace_back(std::move(key), std::move(item));
+                } else {
+                    result.items.push_back(std::move(item));
+                }
+                blank(text, at);
+                if (at < text.size() && text[at] == close) {
+                    at++;
+                    return true;
+                }
+                if (at >= text.size() || text[at++] != ',') {
+                    return false;
+                }
+            }
+        }
+        for (const char* word : {"true", "false", "null"}) {
+            if (text.compare(at, std::strlen(word), word) == 0) {
+                at += std::strlen(word);
+                result.kind = word[0] == 'n' ? OTHER : BOOLEAN;
+                result.boolean = word[0] == 't';
+                return true;
+            }
+        }
+        size_t end = text.find_first_not_of("+-0123456789.eE", at);
+        std::string digits = text.substr(at, end == std::string::npos ? end : end - at);
+        char* stopped = nullptr;
+        result.number = std::strtod(digits.c_str(), &stopped);
+        if (digits.empty() || !(c == '-' || (c >= '0' && c <= '9')) || *stopped != 0) {
+            return false;
+        }
+        result.kind = NUMBER;
+        at += digits.size();
+        return true;
+    }
+};
+
+/// A text of a file of the project, which is UTF-8, as the names of files are here: on Windows the
+/// tester has them in the code page of the system, as it is given them.
+static std::string native(const std::string& text) {
+#ifdef _WIN32
+    if (GetACP() != CP_UTF8 && !text.empty()) {
+        std::wstring wide(text.size(), L'\0');
+        int length = MultiByteToWideChar(CP_UTF8, 0, text.data(), (int) text.size(), wide.data(), (int) wide.size());
+        std::string result((size_t) length * 4 + 1, '\0');
+        int size = WideCharToMultiByte(CP_ACP, 0, wide.data(), length, result.data(), (int) result.size(), nullptr,
+                                       nullptr);
+        if (length > 0 && size > 0) {
+            result.resize((size_t) size);
+            return result;
+        }
+    }
+#endif
+    return text;
 }
 
-/// The value of a key of task.json that is a number or true/false, as it is written there.
-static std::string json_value(const std::string& json, const std::string& key) {
-    size_t at = json_root(json, key);
-    if (at == std::string::npos) {
+/// The value of a line of a .properties file, as Java writes one and reads it: the white space
+/// before it is not of it, nor is the white space after it that no backslash stands before; then
+/// \uXXXX is the character with that number (two of them a pair, if they are the halves of one),
+/// \t, \n, \r and \f are what they are in Java, and a backslash before anything else is dropped.
+static std::string properties_value(std::string raw) {
+    // the end of a line that ends with \r\n is not of the value, whatever stands before it
+    if (!raw.empty() && raw.back() == '\r') {
+        raw.pop_back();
+    }
+    const char* blank = " \t\r\f";
+    size_t from = raw.find_first_not_of(blank), to = raw.find_last_not_of(blank);
+    if (from == std::string::npos) {
         return "";
     }
-    size_t end = json.find_first_of(",}\r\n \t", at);
-    return json.substr(at, end == std::string::npos ? end : end - at);
-}
-
-/// The value of a key of task.json that is a string; empty if it is not there or is not one.
-static std::string json_string(const std::string& json, const std::string& key) {
-    size_t at = json_root(json, key);
-    if (at == std::string::npos || json[at] != '"') {
-        return "";
+    // a blank that a backslash stands before, one that is not itself escaped, is of the value
+    size_t backslashes = 0;
+    while (to + 1 - backslashes > from && raw[to - backslashes] == '\\') {
+        backslashes++;
     }
-    std::string result;
-    for (at++; at < json.size() && json[at] != '"'; at++) {
-        if (json[at] != '\\' || at + 1 == json.size()) {
-            result += json[at];
+    if (backslashes % 2 == 1 && to + 1 < raw.size()) {
+        to++;
+    }
+    std::string text = raw.substr(from, to - from + 1), result;
+    for (size_t at = 0; at < text.size(); at++) {
+        if (text[at] != '\\') {
+            result += text[at];
             continue;
         }
-        char escaped = json[++at];
-        switch (escaped) {
-            case 'n': result += '\n'; break;
+        if (++at == text.size()) {
+            break;
+        }
+        switch (text[at]) {
             case 't': result += '\t'; break;
+            case 'n': result += '\n'; break;
             case 'r': result += '\r'; break;
-            case 'b': result += '\b'; break;
             case 'f': result += '\f'; break;
-            case 'u': {
-                unsigned code = 0;
-                try {
-                    code = (unsigned) std::stoul(json.substr(at + 1, 4), nullptr, 16);
-                } catch (...) {
+            case 'u':
+                if (unicode_escape(text, at, result)) {
+                    break;
                 }
-                at = std::min(json.size() - 1, at + 4);
-                // as UTF-8; the halves of a pair are not put together, no command has them
-                if (code < 0x80) {
-                    result += (char) code;
-                } else if (code < 0x800) {
-                    result += (char) (0xC0 | (code >> 6));
-                    result += (char) (0x80 | (code & 0x3F));
-                } else {
-                    result += (char) (0xE0 | (code >> 12));
-                    result += (char) (0x80 | ((code >> 6) & 0x3F));
-                    result += (char) (0x80 | (code & 0x3F));
-                }
-                break;
-            }
-            default: result += escaped;
+                [[fallthrough]];
+            default: result += text[at];
         }
     }
     return result;
@@ -1042,7 +1253,7 @@ struct Layout {
                         return from == std::string::npos ? std::string() : text.substr(from, to - from + 1);
                     };
                     std::string key = strip(line.substr(0, at));
-                    std::string value = strip(line.substr(at + 1));
+                    std::string value = native(properties_value(line.substr(at + 1)));
                     if (value.empty()) {
                         continue;
                     }
@@ -1120,6 +1331,11 @@ struct Task {
     std::vector<std::string> external;
     /// For BROKEN, an externalInteractor that is no command: what every test says, a wrong answer.
     std::string external_problem;
+    /// The tests task.json says are switched off, "disabledTests": what a task that is kept as a
+    /// test of the project goes by, see run_stored.
+    std::vector<std::string> disabled;
+    /// Why task.json could not be read, if it is there and could not: nothing of it is used then.
+    std::string description_problem;
     fs::path scratch;
 
     Task(const fs::path& programs, const fs::path& directory, const std::string& program_name)
@@ -1147,15 +1363,44 @@ struct Task {
         stress = program("stress", false);
         extra_tests = program("extra_tests", false);
         brute = program("brute", false);
-        std::string json = read_file(directory / "task.json").value_or("");
-        std::string limit = json_value(json, "timeLimit");
-        if (!limit.empty()) {
-            try {
-                time_limit = std::max(1LL, (long long) std::stod(limit));
-            } catch (...) {
+        // The description of the task. One that is not there says nothing; one that is there and
+        // cannot be read says nothing either, none of it, and that is said, see main
+        Json described;
+        described.kind = Json::OBJECT;
+        std::error_code missing;
+        if (fs::symlink_status(directory / "task.json", missing).type() != fs::file_type::not_found && !missing) {
+            errno = 0;
+            std::ifstream stream(directory / "task.json", std::ios::binary);
+            int error = errno;
+            std::stringstream content;
+            if (stream) {
+                content << stream.rdbuf();
+            }
+            std::optional<Json> parsed = stream ? Json::parse(content.str()) : std::nullopt;
+            if (!stream) {
+                description_problem = error != 0 ? std::strerror(error) : "it cannot be opened";
+            } else if (!parsed || parsed->kind != Json::OBJECT) {
+                description_problem = "it is not a JSON object";
+            } else {
+                described = *parsed;
             }
         }
-        if (!split_command(json_string(json, "externalInteractor"), external, external_problem)) {
+        const Json* limit = described.get("timeLimit");
+        if (limit != nullptr && limit->kind == Json::NUMBER && limit->number < 1e15) {
+            time_limit = std::max(1LL, (long long) limit->number);
+        }
+        const Json* off = described.get("disabledTests");
+        if (off != nullptr && off->kind == Json::ARRAY) {
+            for (const Json& test : off->items) {
+                if (test.kind == Json::STRING) {
+                    disabled.push_back(native(test.text));
+                }
+            }
+        }
+        const Json* command = described.get("externalInteractor");
+        const Json* console = described.get("interactive");
+        if (!split_command(command != nullptr && command->kind == Json::STRING ? command->text : "", external,
+                           external_problem)) {
             interaction = BROKEN;
             external_problem = "externalInteractor of task.json is not a command: " + external_problem;
         } else if (!external.empty()) {
@@ -1169,7 +1414,7 @@ struct Task {
             interaction = RUN_TWICE;
         } else if (!interactor.empty()) {
             interaction = INTERACTOR;
-        } else if (json_value(json, "interactive") == "true") {
+        } else if (console != nullptr && console->kind == Json::BOOLEAN && console->boolean) {
             interaction = CONSOLE;
         }
         scratch = fs::temp_directory_path() / ("chelper_" + name + "_" + std::to_string(
@@ -1332,6 +1577,11 @@ static Verdict check(const Task& task, const fs::path& input, const fs::path& an
     return verdict;
 }
 
+/// A solution may print this much that nobody has taken yet, or that is all kept, see Run and
+/// run_classic: one that prints for ever is stopped before the memory or the disk is full.
+static const size_t OUTPUT_LIMIT = 64u << 20;
+static const char* OUTPUT_OVER = "the solution printed more than 64 MiB";
+
 /// Runs the solution on a test that is a file, its output going to a file.
 static Verdict run_classic(const Task& task, const fs::path& input, const fs::path& answer, const fs::path& output) {
     Verdict verdict;
@@ -1345,13 +1595,31 @@ static Verdict run_classic(const Task& task, const fs::path& input, const fs::pa
     auto started = std::chrono::steady_clock::now();
     Process solution({task.solution}, Stream::file(input), Stream::file(output),
                      quiet ? Stream::file(task.scratch / "solution.err") : Stream::inherit());
-    bool finished = solution.wait_for(task.kill_limit());
+    // it is looked at every now and then while it runs: one that prints for ever is stopped before
+    // the disk is full
+    bool finished = false, flooded = false;
+    while (!finished && !flooded) {
+        long long left = task.kill_limit() - std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - started).count();
+        if (left <= 0) {
+            break;
+        }
+        finished = solution.wait_for(std::min(left, 20LL));
+        std::error_code unknown;
+        std::uintmax_t size = fs::file_size(output, unknown);
+        flooded = !unknown && size > OUTPUT_LIMIT;
+    }
     if (!finished) {
         solution.kill();
         solution.wait_for(-1);
     }
     verdict.milliseconds = std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::steady_clock::now() - started).count();
+    if (flooded) {
+        verdict.kind = Verdict::RUNTIME_ERROR;
+        verdict.message = OUTPUT_OVER;
+        return verdict;
+    }
     if (!finished) {
         verdict.kind = Verdict::TIME_LIMIT;
         verdict.message = "stopped after " + seconds(verdict.milliseconds) + "s";
@@ -1421,6 +1689,12 @@ public:
         return *console;
     }
 
+    /// Whether anything was read from the console: a thread is waiting for a line then, see main.
+    static std::atomic<bool>& used() {
+        static std::atomic<bool> value{false};
+        return value;
+    }
+
     /// The next line, or nothing if there is none after that many milliseconds or ever.
     std::optional<std::string> line(long long milliseconds) {
         std::unique_lock<std::mutex> lock(mutex);
@@ -1440,6 +1714,7 @@ public:
 
 private:
     Console() {
+        used() = true;
         std::thread([this] {
             std::string text;
             while (std::getline(std::cin, text)) {
@@ -1471,6 +1746,8 @@ struct Pump {
     std::thread thread;
     std::atomic<bool> stop{false};
     std::atomic<bool> done{false};
+    /// Wakes the thread where it waits for something other than a pipe, if it does.
+    std::function<void()> wake;
 
     template <class Work>
     void start(Work work) {
@@ -1501,6 +1778,9 @@ struct Pump {
 #else
             (void) pipes;
 #endif
+            if (wake) {
+                wake();
+            }
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
         thread.join();
@@ -1534,8 +1814,46 @@ static Verdict run_console(const Task& task) {
     }
     Pump shown;
     shown.start([&](const std::atomic<bool>* stop) { show(solution.from_output, "> ", stop); });
+    // What is typed is written to the solution by a thread of its own: a solution that has stopped
+    // reading holds up that thread and nothing else, so @@@ and the end of what is typed are seen
+    // when they come, and the solution has its two seconds from then
+    struct {
+        std::mutex mutex;
+        std::condition_variable changed;
+        std::deque<std::string> lines;
+        bool all = false;
+        std::atomic<bool> refused{false};
+    } typed;
+    Handle to = solution.to_input;
+    Pump writer;
+    writer.wake = [&] {
+        std::lock_guard<std::mutex> lock(typed.mutex);
+        typed.changed.notify_all();
+    };
+    writer.start([&](const std::atomic<bool>* stop) {
+        while (true) {
+            std::string line;
+            {
+                std::unique_lock<std::mutex> lock(typed.mutex);
+                typed.changed.wait(lock, [&] { return !typed.lines.empty() || typed.all || *stop; });
+                if (typed.lines.empty() || *stop) {
+                    break;
+                }
+                line = std::move(typed.lines.front());
+                typed.lines.pop_front();
+            }
+            if (!write_handle(to, line.data(), line.size(), stop)) {
+                typed.refused = true;
+                break;
+            }
+        }
+        // the end of the input, once all that was typed is written; at once if it is not taken
+        if (!*stop) {
+            close_handle(solution.to_input);
+        }
+    });
     Console& console = Console::instance();
-    while (!solution.wait_for(0)) {
+    while (!solution.wait_for(0) && !typed.refused) {
         std::optional<std::string> line = console.line(20);
         if (!line) {
             if (console.at_end()) {
@@ -1550,16 +1868,23 @@ static Verdict run_console(const Task& task) {
             break;
         }
         *line += "\n";
-        if (!write_handle(solution.to_input, line->data(), line->size())) {
-            break;
-        }
+        std::lock_guard<std::mutex> lock(typed.mutex);
+        typed.lines.push_back(std::move(*line));
+        typed.changed.notify_all();
     }
-    close_handle(solution.to_input);
+    {
+        std::lock_guard<std::mutex> lock(typed.mutex);
+        typed.all = true;
+        typed.changed.notify_all();
+    }
     bool ended = solution.wait_for(2000);
     if (!ended) {
         solution.kill();
         solution.wait_for(-1);
     }
+    // it is not waited for: what it has not written by now nobody reads
+    writer.finish(0, {to});
+    close_handle(solution.to_input);
     shown.finish(DRAIN, {solution.from_output});
     verdict.milliseconds = std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::steady_clock::now() - started).count();
@@ -1579,16 +1904,65 @@ static Verdict run_console(const Task& task) {
 static const std::string NEXT_RUN = "##chelper next";
 static const std::string END_OF_RUN = "##chelper end";
 
-/// What a program says is kept for the verdict: the start of the errors of an interactor, the end
-/// of what a testing tool prints.
+/// How much of what an interactor says on the standard error is kept for the verdict: its start.
 static const size_t KEPT = 1 << 16;
 
 /// An interactor that has been shown the end of its input has this many milliseconds to end.
 static const long long AFTER_END = 2000;
 
-/// Reads what a program says to its end, keeping it. The errors of an interactor go on to the
-/// errors of the tester as they come, what a testing tool prints is shown line by line.
-static void collect(Handle from, std::string* kept, bool errors, const std::atomic<bool>* stop) {
+/// The last lines of what a program prints that are not empty, each cut to PRINT_LIMIT characters:
+/// kept as it comes, so that a line of any length takes the place of no other.
+class LastLines {
+public:
+    void add(const char* data, size_t size) {
+        for (size_t i = 0; i < size; i++) {
+            char c = data[i];
+            if (c == '\n') {
+                end_line();
+            } else if (c == '\r' || c == ' ' || c == '\t') {
+                // of the line only if something follows it
+                if (blanks.size() < ROOM) {
+                    blanks += c;
+                }
+            } else {
+                if (line.size() < ROOM) {
+                    line.append(blanks, 0, ROOM - line.size());
+                    line += c;
+                }
+                blanks.clear();
+            }
+        }
+    }
+
+    /// The lines, the one that no line end followed too.
+    std::vector<std::string> lines() {
+        end_line();
+        return std::vector<std::string>(last.begin(), last.end());
+    }
+
+private:
+    /// More bytes than PRINT_LIMIT characters take, and one more: what is cut is seen to be cut.
+    static const size_t ROOM = 4 * PRINT_LIMIT + 8;
+    static const size_t COUNT = 3;
+    std::deque<std::string> last;
+    std::string line, blanks;
+
+    void end_line() {
+        if (!line.empty()) {
+            last.push_back(trimmed(line));
+            if (last.size() > COUNT) {
+                last.pop_front();
+            }
+        }
+        line.clear();
+        blanks.clear();
+    }
+};
+
+/// Reads what a program says to its end. The errors of an interactor go on to the errors of the
+/// tester as they come, and their start is kept; what a testing tool prints is shown line by line,
+/// and its last lines are kept.
+static void collect(Handle from, std::string* kept, LastLines* last, const std::atomic<bool>* stop) {
     Echo echo("");
     char buffer[4096];
     while (true) {
@@ -1596,18 +1970,18 @@ static void collect(Handle from, std::string* kept, bool errors, const std::atom
         if (size <= 0) {
             break;
         }
-        if (!errors) {
+        if (last != nullptr) {
             echo.add(buffer, (size_t) size);
-        } else if (!quiet) {
+            last->add(buffer, (size_t) size);
+            continue;
+        }
+        if (!quiet) {
             std::lock_guard<std::mutex> lock(print_mutex);
             std::cerr.write(buffer, size);
             std::cerr.flush();
         }
-        if (!errors || kept->size() < KEPT) {
+        if (kept->size() < KEPT) {
             kept->append(buffer, (size_t) size);
-        }
-        if (kept->size() > 2 * KEPT) {
-            kept->erase(0, kept->size() - KEPT);
         }
     }
     echo.finish();
@@ -1623,14 +1997,18 @@ struct Dialogue {
     bool next_asked = false;
     /// The interactor has nothing more to say.
     bool interactor_silent = false;
+    /// The interactor was seen to have ended.
+    bool interactor_exited = false;
     /// The test is over, whatever the interactor waits for.
     bool stopped = false;
     /// What the interactor printed and nobody has looked at yet, and whether that is all it will
     /// print: it is read as it comes, always, whatever is being done with what came before.
     std::mutex heard_mutex;
+    std::condition_variable heard_changed;
     std::deque<std::string> heard;
     bool heard_all = false;
 };
+
 
 /// One run of the solution. What it prints is read by one thread and delivered to the interactor
 /// by another: the solution is never kept waiting by an interactor that is slow to read, the
@@ -1638,8 +2016,22 @@ struct Dialogue {
 /// while what was read still goes to the interactor, all of it, however long that takes it.
 struct Run {
     std::mutex mutex;
-    /// What was read: all the run printed once the reader is done.
+    /// Told when more was read, and when the reader is done.
+    std::condition_variable changed;
+    /// What was read: all the run printed once the reader is done, if all of it is kept (the output
+    /// of a run twice task); otherwise what the interactor has yet to take, and maybe some of what
+    /// it has taken, `dropped` bytes before it being gone.
     std::string printed;
+    bool keep = false;
+    size_t dropped = 0;
+    /// How much of what was read went to the interactor, or was not taken by it.
+    size_t taken = 0;
+    /// The reader has read all it will.
+    bool read = false;
+    /// The last character that was read; 0 if nothing was.
+    char last = 0;
+    /// More than OUTPUT_LIMIT is waiting or kept: nothing more is read, and the run is over.
+    std::atomic<bool> flooded{false};
     Pump reader;
     Pump deliverer;
     /// All that was read is with the interactor, or the interactor does not take any more.
@@ -1658,34 +2050,51 @@ static void from_solution(Handle from, Run* run, const std::atomic<bool>* stop) 
         echo.add(buffer, (size_t) size);
         std::lock_guard<std::mutex> lock(run->mutex);
         run->printed.append(buffer, (size_t) size);
+        run->last = buffer[size - 1];
+        run->changed.notify_all();
+        if (run->printed.size() - (run->keep ? 0 : run->taken - run->dropped) > OUTPUT_LIMIT) {
+            run->flooded = true;
+            break;
+        }
     }
     echo.finish();
+    std::lock_guard<std::mutex> lock(run->mutex);
+    run->read = true;
+    run->changed.notify_all();
 }
 
 /// Writes what was read of a run to the interactor, until the reader is done and all of it is
 /// written. The input of the interactor stays open: there may be another run.
 static void to_interactor(Handle to, Run* run, const std::atomic<bool>* stop) {
-    size_t at = 0;
     // an interactor that has ended takes nothing: what the solution prints is read all the same
     bool taken = to != NO_HANDLE;
     while (!*stop) {
-        // asked first: what is there once the reader is done is all there will be
-        bool read = run->reader.done;
         std::string piece;
         {
-            std::lock_guard<std::mutex> lock(run->mutex);
-            piece = run->printed.substr(at, 1 << 16);
-        }
-        if (piece.empty()) {
-            if (read) {
+            std::unique_lock<std::mutex> lock(run->mutex);
+            // woken by the reader, and by the one that has this thread end, see Pump::wake
+            run->changed.wait(lock, [&] {
+                return run->taken - run->dropped < run->printed.size() || run->read || *stop;
+            });
+            if (*stop) {
+                return;
+            }
+            piece = run->printed.substr(run->taken - run->dropped, 1 << 16);
+            if (piece.empty()) {
+                // the reader is done: what was there is all there will be
                 run->delivered = true;
                 return;
             }
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
-            continue;
         }
         taken = taken && write_handle(to, piece.data(), piece.size(), stop);
-        at += piece.size();
+        std::lock_guard<std::mutex> lock(run->mutex);
+        run->taken += piece.size();
+        if (!run->keep && run->taken - run->dropped >= (1u << 20) &&
+            run->taken - run->dropped >= run->printed.size() / 2) {
+            // what the interactor has is not kept, a good piece at a time
+            run->printed.erase(0, run->taken - run->dropped);
+            run->dropped = run->taken;
+        }
     }
 }
 
@@ -1700,10 +2109,16 @@ static void hear_interactor(Handle from, Dialogue* dialogue, const std::atomic<b
         }
         std::lock_guard<std::mutex> lock(dialogue->heard_mutex);
         dialogue->heard.emplace_back(buffer, (size_t) size);
+        dialogue->heard_changed.notify_all();
     }
     std::lock_guard<std::mutex> lock(dialogue->heard_mutex);
     dialogue->heard_all = true;
+    dialogue->heard_changed.notify_all();
 }
+
+/// How long the end of the input of the solution waits for the interactor, whose output has ended,
+/// to be seen ended too, milliseconds.
+static const long long END_LINGER = 100;
 
 /// Copies what the interactor printed to the solution that is running, showing it, and asks for the
 /// next run of the solution when the interactor does: what the interactor printed after that waits
@@ -1731,19 +2146,16 @@ static void from_interactor(Dialogue* dialogue, const std::atomic<bool>* stop) {
     };
     while (true) {
         std::string buffer;
-        bool all = false;
-        while (buffer.empty() && !all && !*stop) {
-            {
-                std::lock_guard<std::mutex> lock(dialogue->heard_mutex);
-                if (!dialogue->heard.empty()) {
-                    buffer = std::move(dialogue->heard.front());
-                    dialogue->heard.pop_front();
-                } else {
-                    all = dialogue->heard_all;
-                }
-            }
-            if (buffer.empty() && !all) {
-                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        {
+            // woken by the one that listens to the interactor, and by the one that has this thread
+            // end, see Pump::wake
+            std::unique_lock<std::mutex> lock(dialogue->heard_mutex);
+            dialogue->heard_changed.wait(lock, [&] {
+                return !dialogue->heard.empty() || dialogue->heard_all || *stop;
+            });
+            if (!*stop && !dialogue->heard.empty()) {
+                buffer = std::move(dialogue->heard.front());
+                dialogue->heard.pop_front();
             }
         }
         if (buffer.empty()) {
@@ -1797,7 +2209,14 @@ static void from_interactor(Dialogue* dialogue, const std::atomic<bool>* stop) {
     sent += held;
     send();
     echo.finish();
-    std::lock_guard<std::mutex> lock(dialogue->mutex);
+    // The interactor has nothing more to say, and the solution is given the end of its input: once
+    // the interactor is seen to have ended, or a little later if it has not. An interactor that
+    // says no closes its output a moment before it is gone; a solution that fails on the end of its
+    // input then is not to be seen ended in the same look as the interactor, which would be taken
+    // for a solution that failed first
+    std::unique_lock<std::mutex> lock(dialogue->mutex);
+    dialogue->changed.wait_for(lock, std::chrono::milliseconds(END_LINGER),
+                               [&] { return dialogue->interactor_exited || dialogue->stopped; });
     close_handle(dialogue->solution->to_input);
     dialogue->interactor_silent = true;
     dialogue->changed.notify_all();
@@ -1831,7 +2250,7 @@ static Verdict run_interactor(const Task& task, const fs::path& input, const fs:
     }
     std::string said;
     Pump errors;
-    errors.start([&](const std::atomic<bool>* stop) { collect(interactor.from_error, &said, true, stop); });
+    errors.start([&](const std::atomic<bool>* stop) { collect(interactor.from_error, &said, nullptr, stop); });
 
     Dialogue dialogue;
     std::unique_ptr<Process> solution;
@@ -1850,8 +2269,14 @@ static Verdict run_interactor(const Task& task, const fs::path& input, const fs:
             std::vector<std::string>{task.solution}, Stream::pipe(), Stream::pipe(),
             quiet ? Stream::file(task.scratch / "solution.err") : Stream::inherit());
         run = std::make_unique<Run>();
+        // what the last run printed is the output of the test of a run twice task: all of it is kept
+        run->keep = task.interaction == Task::RUN_TWICE;
         Handle from = solution->from_output, to = interactor.to_input;
         Run* reading = run.get();
+        run->deliverer.wake = [reading] {
+            std::lock_guard<std::mutex> lock(reading->mutex);
+            reading->changed.notify_all();
+        };
         run->reader.start([=](const std::atomic<bool>* stop) { from_solution(from, reading, stop); });
         run->deliverer.start([=](const std::atomic<bool>* stop) { to_interactor(to, reading, stop); });
         run_started = Clock::now();
@@ -1860,6 +2285,10 @@ static Verdict run_interactor(const Task& task, const fs::path& input, const fs:
     start();
     dialogue.solution = solution.get();
     Pump listening, to_solution;
+    to_solution.wake = [&] {
+        std::lock_guard<std::mutex> lock(dialogue.heard_mutex);
+        dialogue.heard_changed.notify_all();
+    };
     listening.start([&](const std::atomic<bool>* stop) { hear_interactor(interactor.from_output, &dialogue, stop); });
     to_solution.start([&](const std::atomic<bool>* stop) { from_interactor(&dialogue, stop); });
     // The line that ends a run is written to the interactor by a thread of its own: an interactor
@@ -1873,7 +2302,7 @@ static Verdict run_interactor(const Task& task, const fs::path& input, const fs:
     int number = 1;
     long long run_time = 0, earlier = 0;
     bool solution_ended = false, interactor_ended = false, interactor_at_end = false;
-    enum { NOTHING, NOT_ENDED, SLOW, FAILED, LATE, INTERACTOR_NOT_ENDED } problem = NOTHING;
+    enum { NOTHING, NOT_ENDED, SLOW, FAILED, LATE, INTERACTOR_NOT_ENDED, FLOODED } problem = NOTHING;
     {
         std::unique_lock<std::mutex> lock(dialogue.mutex);
         while (true) {
@@ -1889,10 +2318,20 @@ static Verdict run_interactor(const Task& task, const fs::path& input, const fs:
             if (!interactor_ended && interactor.wait_for(0)) {
                 interactor_ended = true;
                 interactor_gone = Clock::now();
+                dialogue.interactor_exited = true;
+                dialogue.changed.notify_all();
             }
             if (solution_ended && !run->reader.done && since(run_ended) > DRAIN) {
                 // a program the solution started still holds its output: what there is, is all
                 run->reader.finish(0, {solution->from_output});
+            }
+            if (run->flooded && !rejected) {
+                // it prints and prints, and nothing more of it is read
+                if (!solution_ended) {
+                    run_time = since(run_started);
+                }
+                problem = FLOODED;
+                break;
             }
             bool failed = solution_ended && !solution->description.empty() && !after_rejection;
             bool over = solution_ended && run->reader.done && (run->delivered || interactor_ended);
@@ -1927,7 +2366,7 @@ static Verdict run_interactor(const Task& task, const fs::path& input, const fs:
                 run->reader.finish(0, {});
                 run->deliverer.finish(0, {interactor.to_input});
                 std::string end = END_OF_RUN + "\n";
-                if (!run->printed.empty() && run->printed.back() != '\n') {
+                if (run->last != 0 && run->last != '\n') {
                     end = "\n" + end;
                 }
                 Handle to = interactor.to_input;
@@ -2023,7 +2462,10 @@ static Verdict run_interactor(const Task& task, const fs::path& input, const fs:
     } else if (problem == INTERACTOR_NOT_ENDED && run_time > task.time_limit) {
         problem = SLOW;
     }
-    if (problem == NOT_ENDED) {
+    if (problem == FLOODED) {
+        verdict.kind = Verdict::RUNTIME_ERROR;
+        verdict.message = of_run(OUTPUT_OVER);
+    } else if (problem == NOT_ENDED) {
         verdict.kind = Verdict::TIME_LIMIT;
         verdict.message = of_run("stopped after " + seconds(run_time) + "s");
     } else if (problem == SLOW) {
@@ -2039,19 +2481,26 @@ static Verdict run_interactor(const Task& task, const fs::path& input, const fs:
     } else if (problem == INTERACTOR_NOT_ENDED) {
         verdict.kind = Verdict::WRONG_ANSWER;
         verdict.message = "the interactor did not end after the solution had";
+    } else if (failed) {
+        // What counts is which of the two ended first. A solution that had ended with an error, or
+        // had taken too long, when the interactor ended: the interactor that then says no, to an
+        // input that ended on it, says nothing of the answer (`failed` and the time are of a run
+        // that was not seen to end after the interactor had said no, see after_rejection)
+        verdict.kind = Verdict::RUNTIME_ERROR;
+        verdict.message = of_run(solution->description);
+    } else if (solution_ended && !after_rejection && run_time > task.time_limit) {
+        verdict.kind = Verdict::TIME_LIMIT;
+        verdict.message = of_run("");
     } else if (interactor.exit_code != 0) {
-        // the interactor knows best: a solution it has stopped talking to may well have crashed after
+        // the interactor said no while the run was going on: a solution it has stopped talking to
+        // may well have crashed after
         verdict.kind = Verdict::WRONG_ANSWER;
-        verdict.message = first_lines(said);
+        // what it said, and how it ended if that is nothing or blank
+        size_t from = said.find_first_not_of(" \t\r\n\f\v"), to = said.find_last_not_of(" \t\r\n\f\v");
+        verdict.message = from == std::string::npos ? "" : trimmed(said.substr(from, to - from + 1));
         if (verdict.message.empty()) {
             verdict.message = "interactor: " + interactor.description;
         }
-    } else if (failed) {
-        verdict.kind = Verdict::RUNTIME_ERROR;
-        verdict.message = of_run(solution->description);
-    } else if (run_time > task.time_limit) {
-        verdict.kind = Verdict::TIME_LIMIT;
-        verdict.message = of_run("");
     } else if (task.interaction == Task::RUN_TWICE) {
         // what the last run printed is the output of the test, and is kept only now
         std::string unwritten = write_file(output, run->printed);
@@ -2083,9 +2532,9 @@ static Verdict run_tool(const Task& task, const fs::path& input, const fs::path&
         verdict.message = "the testing tool could not be started: " + written + " (" + tool.not_started + ")";
         return verdict;
     }
-    std::string printed;
+    LastLines printed;
     Pump shown;
-    shown.start([&](const std::atomic<bool>* stop) { collect(tool.from_output, &printed, false, stop); });
+    shown.start([&](const std::atomic<bool>* stop) { collect(tool.from_output, nullptr, &printed, stop); });
     long long limit = 10 * task.time_limit + 10000;
     bool finished = tool.wait_for(limit);
     if (!finished) {
@@ -2103,19 +2552,9 @@ static Verdict run_tool(const Task& task, const fs::path& input, const fs::path&
     } else if (tool.exit_code != 0) {
         // the end of what it printed is the reason: its last three lines that say something
         verdict.kind = Verdict::WRONG_ANSWER;
-        std::vector<std::string> last;
-        std::stringstream lines(printed);
-        std::string line;
-        while (std::getline(lines, line)) {
-            while (!line.empty() && (line.back() == '\r' || line.back() == ' ' || line.back() == '\t')) {
-                line.pop_back();
-            }
-            if (!line.empty()) {
-                last.push_back(line);
-            }
-        }
-        for (size_t i = last.size() > 3 ? last.size() - 3 : 0; i < last.size(); i++) {
-            verdict.message += (verdict.message.empty() ? "" : "\n") + trimmed(last[i]);
+        std::vector<std::string> last = printed.lines();
+        for (const std::string& line : last) {
+            verdict.message += (verdict.message.empty() ? "" : "\n") + line;
         }
         if (last.empty()) {
             verdict.message = "testing tool: " + tool.description;
@@ -2128,8 +2567,11 @@ static Verdict run_tool(const Task& task, const fs::path& input, const fs::path&
 static Verdict run_test(const Task& task, const fs::path& input, const fs::path& answer, const fs::path& output) {
     // The output of an earlier run of the test is gone, whatever the task is. A new one is left by a
     // classic task, and by a run twice task whose interactor accepted.
+    // A file is: a directory in its place stays, and is why the output cannot be written.
     std::error_code ignored;
-    fs::remove(output, ignored);
+    if (!fs::is_directory(output, ignored)) {
+        fs::remove(output, ignored);
+    }
     switch (task.interaction) {
         case Task::CLASSIC: {
             Verdict verdict = run_classic(task, input, answer, output);
@@ -2190,6 +2632,11 @@ static bool run_stored(const Task& task) {
     std::vector<std::string> selected = names_from("CHELPER_TESTS");
     bool all = !has_environment("CHELPER_TESTS");
     std::vector<std::string> skipped = names_from("CHELPER_SKIP_TESTS");
+    if (has_environment("CHELPER_KEPT")) {
+        // a task kept as a test is run with nobody there to say which tests are switched off: its
+        // description says it
+        skipped.insert(skipped.end(), task.disabled.begin(), task.disabled.end());
+    }
     {
         std::lock_guard<std::mutex> lock(print_mutex);
         std::cout << LINE << "\n" << BLUE << "Test set: " << set << DEF << std::endl;
@@ -2427,7 +2874,23 @@ static bool run_extra(const Task& task) {
 /// is told that this is a test that was skipped, and counts it as one.
 static const int SKIPPED = 77;
 
+static int run(int argc, char** argv);
+
 int main(int argc, char** argv) {
+    int result = run(argc, argv);
+    if (Console::used()) {
+        // The thread that reads the console waits for a line that nobody may type, and has the
+        // standard input while it does: ending the usual way would wait for it
+        std::cout.flush();
+        std::cerr.flush();
+        std::fflush(stdout);
+        std::fflush(stderr);
+        std::_Exit(result);
+    }
+    return result;
+}
+
+static int run(int argc, char** argv) {
     if (argc != 3 && argc != 4) {
         std::cerr << "usage: chelper_tester <directory of the built programs> <directory of the task> [<program>]"
                   << std::endl;
@@ -2436,10 +2899,15 @@ int main(int argc, char** argv) {
 #ifndef _WIN32
     // a program that has ended does not read what is written to it
     signal(SIGPIPE, SIG_IGN);
-    // a testing tool and what it has started are not left behind
-    signal(SIGINT, stop_group);
-    signal(SIGTERM, stop_group);
-    signal(SIGHUP, stop_group);
+    // A testing tool and what it has started are not left behind when the tester is stopped. The
+    // signals that stop it are blocked here, before there is another thread, so in every thread,
+    // and waited for by one, see await_stop
+    sigemptyset(&stop_signals);
+    sigaddset(&stop_signals, SIGINT);
+    sigaddset(&stop_signals, SIGTERM);
+    sigaddset(&stop_signals, SIGHUP);
+    pthread_sigmask(SIG_BLOCK, &stop_signals, &inherited_signals);
+    std::thread(await_stop).detach();
 #endif
     Task task(argv[1], argv[2], argc > 3 ? argv[3] : "");
     if (task.solution.empty()) {
@@ -2451,6 +2919,12 @@ int main(int argc, char** argv) {
         std::cout << BLUE << "skipped" << DEF << " " << task.name
                   << ": the solution is talked to in the console, and nobody types here" << std::endl;
         return SKIPPED;
+    }
+    if (!task.description_problem.empty()) {
+        std::lock_guard<std::mutex> lock(print_mutex);
+        std::cout << BLUE << "task.json of " << task.name << " could not be read (" << task.description_problem
+                  << "): its defaults are assumed (a time limit of 2000 ms, no externalInteractor, not interactive, "
+                  << "no test switched off)" << DEF << std::endl;
     }
     if (task.interaction == Task::RUN_TWICE && !task.interactor.empty()) {
         std::lock_guard<std::mutex> lock(print_mutex);

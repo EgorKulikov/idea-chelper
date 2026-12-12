@@ -56,6 +56,11 @@ What the IDE asks for comes through the environment:
     CHELPER_TESTS       the names of the tests to run, comma separated; all without it
     CHELPER_SKIP_TESTS  the names of the tests that are switched off
     CHELPER_STRESS      generate tests until one fails, and keep that one as a test
+    CHELPER_SUBMISSION  a file `submission` writes the submission to as well as to the one of the
+                        project; a path that is not absolute is from the root of the project
+A task that is kept as a test (`tests`, `check`) is asked itself: the tests that "disabledTests" of
+its task.json names are not run. (CHELPER_KEPT is what `tests` gives the runs it starts: what it has
+said of a task.json that could not be read is not said again.)
 
 It needs Python 3.8 or later, and nothing but the standard library. This file belongs to the
 project: change it as you like.
@@ -88,18 +93,49 @@ def read_properties(path):
     """What a .properties file says, as far as the IDE writes one."""
     result = {}
     try:
-        text = path.read_text(encoding="utf-8")
+        text = path.read_bytes().decode("utf-8", "replace")
     except OSError:
         return result
-    for line in text.splitlines():
-        line = line.strip()
+    for line in text.split("\n"):
+        line = line.strip(" \t\r\f")
         if not line or line[0] in "#!":
             continue
-        match = re.match(r"([^=:]*?)\s*[=:]\s*(.*)", line)
+        match = re.match(r"([^=:]*?)[ \t\f]*[=:][ \t\f]*(.*)", line, re.DOTALL)
         if match:
-            # the file escapes a few characters with a backslash
-            result[match.group(1)] = re.sub(r"\\(.)", r"\1", match.group(2)).strip()
+            result[match.group(1)] = unescaped(match.group(2))
     return result
+
+
+def unescaped(value):
+    """A value of a .properties file as it is meant: the file is written the way Java writes one, with
+    \\uXXXX for every character that is not ASCII (two of them for one beyond U+FFFF), \\t, \\n, \\r and
+    \\f, and a backslash before any other character that is to be taken as it is. The white space at
+    its end is not of it, unless it is escaped."""
+    escapes = {"t": "\t", "n": "\n", "r": "\r", "f": "\f"}
+    result = []
+    kept = position = 0
+    while position < len(value):
+        character = value[position]
+        position += 1
+        if character != "\\":
+            result.append(character)
+            if character not in " \t\f":
+                kept = len(result)
+            continue
+        if position == len(value):
+            # a backslash with nothing after it
+            break
+        character = value[position]
+        position += 1
+        code = value[position:position + 4]
+        if character == "u" and re.fullmatch(r"[0-9a-fA-F]{4}", code):
+            result.append(chr(int(code, 16)))
+            position += 4
+        else:
+            result.append(escapes.get(character, character))
+        kept = len(result)
+    # the two halves of a character beyond U+FFFF become that character
+    return "".join(result[:kept]).encode("utf-16", "surrogatepass").decode("utf-16", "replace")
 
 
 class Settings:
@@ -238,18 +274,36 @@ class Task:
         # arguments, the placeholders still in them; or what is wrong with it, if it is no command
         self.external = []
         self.external_problem = None
+        # the tests that are switched off, which is looked at when the task is run as one kept as a test
+        self.disabled = []
+        # why task.json, which is there, says nothing: it could not be read, or is not what it should be
+        self.undescribed = None
+        described = {}
         try:
-            described = json.loads((self.directory / "task.json").read_text(encoding="utf-8"))
-            self.interactive = described.get("interactive") is True
-            external = described.get("externalInteractor")
-            if isinstance(external, str) and external.strip():
-                try:
-                    self.external = split_command(external)
-                except ValueError as error:
-                    self.external_problem = str(error)
-            self.time_limit = max(1, int(float(described.get("timeLimit", 2000))))
-        except (OSError, ValueError, TypeError, AttributeError):
+            described = json.loads((self.directory / "task.json").read_bytes().decode("utf-8"))
+            if not isinstance(described, dict):
+                raise ValueError
+        except FileNotFoundError:
             pass
+        except OSError as error:
+            self.undescribed = error.strerror or str(error)
+        except (ValueError, RecursionError):
+            described = {}
+            self.undescribed = "it is not a JSON object"
+        self.interactive = described.get("interactive") is True
+        external = described.get("externalInteractor")
+        if isinstance(external, str) and external.strip():
+            try:
+                self.external = split_command(external)
+            except ValueError as error:
+                self.external_problem = str(error)
+        try:
+            self.time_limit = max(1, int(float(described.get("timeLimit", 2000))))
+        except (ValueError, TypeError, OverflowError):
+            pass
+        disabled = described.get("disabledTests")
+        if isinstance(disabled, list):
+            self.disabled = [name for name in disabled if isinstance(name, str)]
         for part in Task.PARTS:
             file = self.directory / (part + ".py")
             setattr(self, part, file if file.is_file() else None)
@@ -266,6 +320,8 @@ class Task:
         self.scratch = Path(tempfile.mkdtemp(prefix="chelper_" + self.name + "_"))
         # what is not shown of what the solution says on the way: set while generated tests are run
         self.quiet = False
+        # whether it is run as a task that is kept as a test: the tests its task.json switches off are not run
+        self.kept = False
         self.environment = dict(os.environ)
         path = [str(settings.root)] + ([os.environ["PYTHONPATH"]] if os.environ.get("PYTHONPATH") else [])
         self.environment["PYTHONPATH"] = os.pathsep.join(path)
@@ -308,19 +364,43 @@ class Task:
         order it was printed."""
         return dict(self.environment, PYTHONUNBUFFERED="1")
 
+    def say_undescribed(self):
+        """Says, if task.json is there and says nothing, that it is so and what the task is taken to be."""
+        if self.undescribed:
+            say(RED, "task.json of ", self.name, " could not be read (", self.undescribed, "): its defaults are "
+                "assumed (a time limit of 2000 ms, no externalInteractor, not interactive, no test switched off)", DEF)
+
     def solution_errors(self):
         """Where what the solution says to you goes: to the console, or to a file while that is not shown."""
         return open(self.scratch / "solution.err", "wb") if self.quiet else None
 
 
-def finish(process, limit):
-    """Waits for a program for so many milliseconds, and stops it then. Returns whether it ended itself."""
+def finish(process, limit, stopped=None):
+    """Waits for a program for so many milliseconds, and stops it then; it is also stopped once `stopped`,
+    which is asked now and then, says so. Returns whether it ended itself."""
     try:
-        process.wait(None if limit is None else limit / 1000.0)
-        return True
+        if stopped is None:
+            process.wait(None if limit is None else limit / 1000.0)
+            return True
+        started = time.monotonic()
+        while True:
+            try:
+                process.wait(min(0.05, max(0.0, limit / 1000.0 - (time.monotonic() - started))))
+                return True
+            except subprocess.TimeoutExpired:
+                if since(started) >= limit or stopped():
+                    raise
     except subprocess.TimeoutExpired:
         process.kill()
         process.wait()
+        return False
+
+
+def too_long(output):
+    """Whether what the solution printed to a file is more than a solution may print."""
+    try:
+        return os.path.getsize(output) > OUTPUT_LIMIT
+    except OSError:
         return False
 
 
@@ -376,11 +456,14 @@ def run_classic(task, input, answer, output, program=None):
         with open(input, "rb") as stdin, written as stdout:
             started = time.monotonic()
             solution = task.start(task.command(program or task.main), stdin=stdin, stdout=stdout, stderr=errors)
-            finished = finish(solution, task.kill_limit())
+            finished = finish(solution, task.kill_limit(), lambda: too_long(output))
             elapsed = int((time.monotonic() - started) * 1000)
     finally:
         if errors:
             errors.close()
+    if too_long(output):
+        # stopped for it, or ended by itself: it is not checked, and not shown
+        return Verdict(Verdict.RUNTIME_ERROR, TOO_MUCH, elapsed)
     if not finished:
         return Verdict(Verdict.TIME_LIMIT, "stopped after " + seconds(elapsed) + "s", elapsed)
     if solution.returncode != 0:
@@ -408,6 +491,9 @@ def run_classic(task, input, answer, output, program=None):
 # ends at once after one that did not.
 
 NEXT = b"##chelper next"
+# a solution may print this much, bytes: what the tool keeps of it at a time is no more than that
+OUTPUT_LIMIT = 64 * 1024 * 1024
+TOO_MUCH = "the solution printed more than 64 MiB"
 END = b"##chelper end"
 
 
@@ -471,58 +557,117 @@ DRAIN = 1.0
 # an interactor that was given the end of its input has this many milliseconds to end; and one that is
 # to take what a run printed has them, and a time limit, after the program of the run ended
 AFTER_END = 2000
+# an interactor whose output has ended is given this many milliseconds to be seen to have ended, before
+# the run is given the end of its input
+LINGER = 100
 
 
 def windows_job(process=None):
     """A job, with the program in it if one is given: what the program starts is in it too, and is still
     found there when the program itself has ended. What is in a job ends with this tool, however this
-    tool is ended. None if Windows does not give one."""
+    tool is ended. An OSError if Windows does not give one, or does not put the program into it."""
+    import ctypes
+    from ctypes import wintypes
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateJobObjectW.restype = wintypes.HANDLE
+    kernel.CreateJobObjectW.argtypes = (ctypes.c_void_p, wintypes.LPCWSTR)
+    kernel.SetInformationJobObject.restype = wintypes.BOOL
+    kernel.SetInformationJobObject.argtypes = (wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD)
+    kernel.AssignProcessToJobObject.restype = wintypes.BOOL
+    kernel.AssignProcessToJobObject.argtypes = (wintypes.HANDLE, wintypes.HANDLE)
+    kernel.TerminateJobObject.restype = wintypes.BOOL
+    kernel.TerminateJobObject.argtypes = (wintypes.HANDLE, wintypes.UINT)
+    kernel.CloseHandle.restype = wintypes.BOOL
+    kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
+
+    class Basic(ctypes.Structure):
+        _fields_ = [("PerProcessUserTimeLimit", ctypes.c_longlong), ("PerJobUserTimeLimit", ctypes.c_longlong),
+                    ("LimitFlags", wintypes.DWORD), ("MinimumWorkingSetSize", ctypes.c_size_t),
+                    ("MaximumWorkingSetSize", ctypes.c_size_t), ("ActiveProcessLimit", wintypes.DWORD),
+                    ("Affinity", ctypes.c_size_t), ("PriorityClass", wintypes.DWORD),
+                    ("SchedulingClass", wintypes.DWORD)]
+
+    class Extended(ctypes.Structure):
+        _fields_ = [("BasicLimitInformation", Basic), ("IoInfo", ctypes.c_ulonglong * 6),
+                    ("ProcessMemoryLimit", ctypes.c_size_t), ("JobMemoryLimit", ctypes.c_size_t),
+                    ("PeakProcessMemoryUsed", ctypes.c_size_t), ("PeakJobMemoryUsed", ctypes.c_size_t)]
+
+    job = kernel.CreateJobObjectW(None, None)
+    if not job:
+        raise ctypes.WinError(ctypes.get_last_error())
+    # what is in it is ended when the job is closed, which it is when this tool is no more
+    limits = Extended()
+    limits.BasicLimitInformation.LimitFlags = 0x2000
+    kernel.SetInformationJobObject(job, 9, ctypes.byref(limits), ctypes.sizeof(limits))
+    if process is not None and not kernel.AssignProcessToJobObject(job, int(process._handle)):
+        error = ctypes.WinError(ctypes.get_last_error())
+        kernel.CloseHandle(job)
+        raise error
+    return kernel, job
+
+
+CREATE_SUSPENDED = 0x4
+
+
+def windows_resume(process):
+    """Lets a program that was started suspended run: its one thread is looked for among the threads there
+    are, since nothing else is known of it. An OSError if that cannot be done."""
+    import ctypes
+    from ctypes import wintypes
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+
+    class Entry(ctypes.Structure):
+        _fields_ = [("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD), ("th32ThreadID", wintypes.DWORD),
+                    ("th32OwnerProcessID", wintypes.DWORD), ("tpBasePri", wintypes.LONG),
+                    ("tpDeltaPri", wintypes.LONG), ("dwFlags", wintypes.DWORD)]
+
+    kernel.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    kernel.CreateToolhelp32Snapshot.argtypes = (wintypes.DWORD, wintypes.DWORD)
+    kernel.Thread32First.restype = kernel.Thread32Next.restype = wintypes.BOOL
+    kernel.Thread32First.argtypes = kernel.Thread32Next.argtypes = (wintypes.HANDLE, ctypes.POINTER(Entry))
+    kernel.OpenThread.restype = wintypes.HANDLE
+    kernel.OpenThread.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    kernel.ResumeThread.restype = wintypes.DWORD
+    kernel.ResumeThread.argtypes = (wintypes.HANDLE,)
+    kernel.CloseHandle.restype = wintypes.BOOL
+    kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
+    # TH32CS_SNAPTHREAD: every thread of the system, there is no asking for those of one program
+    snapshot = kernel.CreateToolhelp32Snapshot(0x4, 0)
+    if not snapshot or snapshot == wintypes.HANDLE(-1).value:
+        raise ctypes.WinError(ctypes.get_last_error())
+    resumed = False
     try:
-        import ctypes
-        from ctypes import wintypes
-        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
-        kernel.CreateJobObjectW.restype = wintypes.HANDLE
-        kernel.CreateJobObjectW.argtypes = (ctypes.c_void_p, wintypes.LPCWSTR)
-        kernel.SetInformationJobObject.restype = wintypes.BOOL
-        kernel.SetInformationJobObject.argtypes = (wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD)
-        kernel.AssignProcessToJobObject.restype = wintypes.BOOL
-        kernel.AssignProcessToJobObject.argtypes = (wintypes.HANDLE, wintypes.HANDLE)
-        kernel.TerminateJobObject.restype = wintypes.BOOL
-        kernel.TerminateJobObject.argtypes = (wintypes.HANDLE, wintypes.UINT)
-        kernel.CloseHandle.restype = wintypes.BOOL
-        kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
-
-        class Basic(ctypes.Structure):
-            _fields_ = [("PerProcessUserTimeLimit", ctypes.c_longlong), ("PerJobUserTimeLimit", ctypes.c_longlong),
-                        ("LimitFlags", wintypes.DWORD), ("MinimumWorkingSetSize", ctypes.c_size_t),
-                        ("MaximumWorkingSetSize", ctypes.c_size_t), ("ActiveProcessLimit", wintypes.DWORD),
-                        ("Affinity", ctypes.c_size_t), ("PriorityClass", wintypes.DWORD),
-                        ("SchedulingClass", wintypes.DWORD)]
-
-        class Extended(ctypes.Structure):
-            _fields_ = [("BasicLimitInformation", Basic), ("IoInfo", ctypes.c_ulonglong * 6),
-                        ("ProcessMemoryLimit", ctypes.c_size_t), ("JobMemoryLimit", ctypes.c_size_t),
-                        ("PeakProcessMemoryUsed", ctypes.c_size_t), ("PeakJobMemoryUsed", ctypes.c_size_t)]
-
-        job = kernel.CreateJobObjectW(None, None)
-        if not job:
-            return None
-        # what is in it is ended when the job is closed, which it is when this tool is no more
-        limits = Extended()
-        limits.BasicLimitInformation.LimitFlags = 0x2000
-        kernel.SetInformationJobObject(job, 9, ctypes.byref(limits), ctypes.sizeof(limits))
-        if process is not None and not kernel.AssignProcessToJobObject(job, int(process._handle)):
-            kernel.CloseHandle(job)
-            return None
-        return kernel, job
-    except Exception:
-        return None
+        entry = Entry()
+        entry.dwSize = ctypes.sizeof(Entry)
+        found = kernel.Thread32First(snapshot, ctypes.byref(entry))
+        while found:
+            if entry.th32OwnerProcessID == process.pid:
+                # THREAD_SUSPEND_RESUME
+                thread = kernel.OpenThread(0x2, False, entry.th32ThreadID)
+                if not thread:
+                    raise ctypes.WinError(ctypes.get_last_error())
+                try:
+                    if kernel.ResumeThread(thread) == 0xFFFFFFFF:
+                        raise ctypes.WinError(ctypes.get_last_error())
+                    resumed = True
+                finally:
+                    kernel.CloseHandle(thread)
+            found = kernel.Thread32Next(snapshot, ctypes.byref(entry))
+    finally:
+        kernel.CloseHandle(snapshot)
+    if not resumed:
+        raise OSError("the program was started suspended, and its thread was not found")
 
 
 # the programs this tool has started and has not seen the end of, the ones that were started apart
 # until they were stopped with what they had started: what is ended when the tool itself is
 running = set()
 tree_lock = threading.RLock()
+# held while a program is started and remembered; how many are being started by the thread that holds
+# it; and the signal that told the tool to stop meanwhile, if one did
+spawn_lock = threading.RLock()
+spawning = 0
+stop_asked = []
 # on Windows, the job the programs that are not started apart are in
 shared_job = []
 
@@ -530,24 +675,55 @@ shared_job = []
 def launch(command, apart=False, **options):
     """Starts a program, and remembers it. One that is started apart can be stopped with everything it
     starts, whether it is still there itself or not: it is in a session of its own, on Windows in a job."""
-    process = subprocess.Popen(command, start_new_session=apart and os.name != "nt", **options)
-    process.apart = apart
-    process.job = None
-    if os.name == "nt":
-        if apart:
-            process.job = windows_job(process)
-        else:
+    global spawning
+    # Started and remembered in one piece: told to stop in between, the tool would end and leave a program
+    # it does not know of, in a session of its own. stop_when_told waits for this, see there
+    with spawn_lock:
+        spawning += 1
+        try:
+            if apart and os.name == "nt":
+                # it does not run before it is in its job: nothing it starts gets away
+                options["creationflags"] = options.get("creationflags", 0) | CREATE_SUSPENDED
+            process = subprocess.Popen(command, start_new_session=apart and os.name != "nt", **options)
+            process.apart = apart
+            process.job = None
+            if os.name == "nt":
+                if apart:
+                    try:
+                        process.job = windows_job(process)
+                        windows_resume(process)
+                    except BaseException:
+                        # a program of the setters is not run uncontained: it could not be started
+                        if process.job:
+                            process.job[0].TerminateJobObject(process.job[1], 1)
+                            process.job[0].CloseHandle(process.job[1])
+                            process.job = None
+                        stop(process)
+                        process.wait()
+                        for stream in (process.stdin, process.stdout, process.stderr):
+                            if stream:
+                                close(stream)
+                        raise
+                else:
+                    with tree_lock:
+                        if not shared_job:
+                            try:
+                                shared_job.append(windows_job())
+                            except OSError:
+                                shared_job.append(None)
+                    if shared_job[0]:
+                        kernel, job = shared_job[0]
+                        kernel.AssignProcessToJobObject(job, int(process._handle))
             with tree_lock:
-                if not shared_job:
-                    shared_job.append(windows_job())
-            if shared_job[0]:
-                kernel, job = shared_job[0]
-                kernel.AssignProcessToJobObject(job, int(process._handle))
-    with tree_lock:
-        for other in list(running):
-            if other.returncode is not None and not other.apart:
-                running.discard(other)
-        running.add(process)
+                for other in list(running):
+                    if other.returncode is not None and not other.apart:
+                        running.discard(other)
+                running.add(process)
+        finally:
+            spawning -= 1
+            if stop_asked and not spawning:
+                # the tool was told to stop while this thread was starting the program
+                stop_everything(stop_asked[0])
     return process
 
 
@@ -575,13 +751,25 @@ def stop_everything(number=None, frame=None):
     os._exit(128 + number if number else 1)
 
 
+def told_to_stop(number, frame):
+    """What a signal that stops the tool does. Python runs this in the main thread, between two steps of
+    whatever that thread is doing, so it must not come between the start of a program and the moment the
+    program is remembered: a program that another thread is starting is waited for, and if it is this
+    thread that is starting one, the tool stops as soon as that one is remembered, see launch."""
+    with spawn_lock:
+        if spawning:
+            stop_asked.append(number)
+        else:
+            stop_everything(number)
+
+
 def stop_when_told():
     """A run that is cancelled ends this tool with a signal: SIGTERM, Ctrl+C in a console, on Windows
     Ctrl+Break. (A tool that is ended there with no word leaves nothing either: the jobs see to that.)"""
     for name in ("SIGTERM", "SIGINT", "SIGHUP", "SIGBREAK"):
         if hasattr(signal, name):
             try:
-                signal.signal(getattr(signal, name), stop_everything)
+                signal.signal(getattr(signal, name), told_to_stop)
             except (OSError, ValueError):
                 pass
 
@@ -712,6 +900,8 @@ class Run:
         # the file what it prints is kept in, until all of it is read
         self.capture = capture
         self.started = time.monotonic()
+        # how much it printed, bytes
+        self.printed = 0
         # when the program of the solution ended: that is the time of the run, whatever is still to be
         # read of what it printed and however long the interactor takes to read it
         self.ended = None
@@ -759,6 +949,8 @@ class Dialogue:
         self.said = bytearray()
         # what is to be written to the interactor, in the order it is
         self.outbox = queue.Queue()
+        # how much of it there is, bytes: what the runs printed and the interactor has not taken yet
+        self.waiting = 0
         # the interactor has ended and something still holds what it printed to: it is not listened to
         self.silent = False
         # the next run is being started: the interactor may well have ended meanwhile
@@ -826,6 +1018,15 @@ class Dialogue:
                 if run.sealed:
                     # it was not waited for: what comes now is of no run
                     break
+                run.printed += len(data)
+                self.waiting += len(data)
+                if self.waiting > OUTPUT_LIMIT or run.capture and run.printed > OUTPUT_LIMIT:
+                    # more than is kept: of what the interactor has still to take, or of what is the
+                    # output of the test. No more is read; a run the interactor has rejected is its
+                    # wrong answer all the same, and is stopped as such a run is
+                    if self.interactor.returncode in (None, 0):
+                        self.fail(Verdict.RUNTIME_ERROR, self.name(run, TOO_MUCH))
+                    break
                 run.in_line = not data.endswith(b"\n")
                 if run.capture:
                     run.capture.write(data)
@@ -875,6 +1076,8 @@ class Dialogue:
                 # an interactor that has ended is not listening: the solution prints on all the same
                 if target is not None and not send(target, what):
                     target = None
+                with self.lock:
+                    self.waiting -= len(what)
             elif kind == "read":
                 what.delivered = True
             elif kind == "end":
@@ -964,7 +1167,12 @@ class Dialogue:
         if pending:
             forward(pending)
         echo.finish()
-        # the interactor has no more to say
+        # the interactor has no more to say: the run is given the end of its input once the interactor is
+        # seen to have ended, which it may do a moment after what it printed has (a run that fails on the
+        # end of its input has then failed after the interactor rejected, not before), or LINGER later
+        said_all = time.monotonic()
+        while not has_ended(self.interactor) and since(said_all) < LINGER and not self.over:
+            time.sleep(0.001)
         close(self.runs[-1].solution.stdin)
 
     def next_run(self):
@@ -1077,15 +1285,20 @@ class Dialogue:
         verdict = Verdict(milliseconds=sum(run.milliseconds() for run in self.runs))
         last = self.runs[-1]
         slow = [run for run in self.runs if run.milliseconds() > task.time_limit]
+        # what counts is which ended first: a run that had ended with an error, or later than the time
+        # limit, when the interactor ended is that Runtime Error or Time Limit, whatever the interactor
+        # made of the end of its input; one that was still going on when the interactor ended and did not
+        # accept is no failure (see problem), and the wrong answer of the interactor is the verdict
+        failed = None if self.failure else self.problem(last)
         if self.failure and self.failure[1] is not None:
             verdict.kind, verdict.message = self.failure
+        elif failed:
+            verdict.kind, verdict.message = failed[0], self.name(last, failed[1])
         elif self.failure or self.interactor.returncode != 0:
             # the interactor knows best: a solution it has stopped talking to may well have crashed after
             verdict.kind = Verdict.WRONG_ANSWER
             verdict.message = first_lines(self.said.decode("utf-8", "replace").strip()) or \
                 "interactor: " + description(self.interactor.returncode)
-        elif last.solution.returncode != 0:
-            verdict.kind, verdict.message = Verdict.RUNTIME_ERROR, self.name(last, description(last.solution.returncode))
         elif slow:
             verdict.kind, verdict.message = Verdict.TIME_LIMIT, self.name(slow[0])
         return verdict
@@ -1295,7 +1508,19 @@ def run_console(task):
         say(BLUE, "The task has no interactor: type what the solution is to read; @@@ ends it", DEF)
         shown = threading.Thread(target=show, args=(solution.stdout, "> ", task.quiet), daemon=True)
         shown.start()
-        while solution.poll() is None:
+        # what was typed is written by a thread of its own: a solution that does not read holds up that
+        # thread, and not the look that is kept on what is typed and on the solution
+        typed_lines = queue.Queue()
+
+        def write():
+            for data in iter(typed_lines.get, None):
+                if not send(solution.stdin, data):
+                    break
+            close(solution.stdin)
+
+        writer = threading.Thread(target=write, daemon=True)
+        writer.start()
+        while solution.poll() is None and writer.is_alive():
             line = Console.line(0.02)
             if line is None:
                 break
@@ -1304,9 +1529,9 @@ def run_console(task):
             line = line.rstrip("\r\n ")
             if line == "@@@":
                 break
-            if not send(solution.stdin, (line + "\n").encode("utf-8")):
-                break
-        close(solution.stdin)
+            typed_lines.put((line + "\n").encode("utf-8"))
+        # the end of its input comes after what was typed, and the two seconds are counted from here
+        typed_lines.put(None)
         ended = finish(solution, 2000)
         verdict = Verdict(milliseconds=since(started))
         # something the solution started may hold what it printed to: that is not waited for long
@@ -1387,7 +1612,8 @@ def run_stored(task):
     test_set = "Sample tests"
     selected = names_from("CHELPER_TESTS")
     everything = "CHELPER_TESTS" not in os.environ
-    skipped = names_from("CHELPER_SKIP_TESTS")
+    # a task that is kept as a test says itself which of its tests are switched off: nobody else is asked
+    skipped = names_from("CHELPER_SKIP_TESTS") + (task.disabled if task.kept else [])
     say(LINE, "\n", BLUE, "Test set: ", test_set, DEF)
     ide_message("testSuiteStarted", name=test_set)
     total = failed = max_time = 0
@@ -1547,6 +1773,9 @@ def run_extra(task):
 
 def run_tests(task):
     """What a run of the task is: a stress run if that is asked for, otherwise its tests."""
+    if "CHELPER_KEPT" not in os.environ:
+        # with it, the `tests` action has said so already
+        task.say_undescribed()
     if task.interaction == Task.RUN_TWICE and task.interactor:
         say(BLUE, "The task has run_twice.py, which is what the solution is run against: interactor.py is not used", DEF)
     if "CHELPER_STRESS" in os.environ:
@@ -2126,12 +2355,14 @@ def inlined(main, root=ROOT, remove_unused=True):
 # what can be asked for
 
 
-def write_submission(settings, task):
-    """Writes the submission of the task. Returns its text and how many modules were put into it."""
+def write_submission(settings, task, where=None):
+    """Writes the submission of the task, to the file of the project for it or to the one given. Returns
+    its text and how many modules were put into it."""
     text, modules = inlined(task.main, settings.root, settings.remove_unused)
-    settings.submission.parent.mkdir(parents=True, exist_ok=True)
-    if read_file(settings.submission) != text:
-        settings.submission.write_bytes(text.encode("utf-8"))
+    where = where or settings.submission
+    where.parent.mkdir(parents=True, exist_ok=True)
+    if read_file(where) != text:
+        where.write_bytes(text.encode("utf-8"))
     return text, modules
 
 
@@ -2226,9 +2457,11 @@ def action_debug(settings, name, test):
 
 
 def typed(settings, directory):
-    """Whether the solution of the task in the directory is talked to from the console."""
+    """Whether the solution of the task in the directory is talked to from the console. A task.json that
+    says nothing is said to here, once, for the `tests` action."""
     task = Task(settings, directory)
     task.close()
+    task.say_undescribed()
     return task.interaction == Task.CONSOLE
 
 
@@ -2239,6 +2472,7 @@ def action_check(settings, directory):
     """The tests of a task wherever it is, with no submission written: what a task kept as a test is run by.
     Nothing is typed to such a task: one that is talked to from the console is skipped, and that is said."""
     task = Task(settings, directory)
+    task.kept = True
     try:
         if task.interaction == Task.CONSOLE:
             say(BLUE, "skipped", DEF, " ", task.name, ": ", SKIPPED)
@@ -2252,7 +2486,15 @@ def action_submission(settings, name):
     task = find_task(settings, name)
     try:
         try:
+            # CHELPER_SUBMISSION: a file to write this submission to as well as to the one of the project,
+            # which every task writes and so may be another task's by the time it is read; a path that is
+            # not absolute is from the root of the project
+            where = settings.root / os.environ["CHELPER_SUBMISSION"] if os.environ.get("CHELPER_SUBMISSION") else None
+            # the file of the project is written as ever: it is what one looks at
             text, modules = write_submission(settings, task)
+            if where is not None:
+                where.parent.mkdir(parents=True, exist_ok=True)
+                where.write_bytes(text.encode("utf-8"))
         except InlineError as error:
             say(RED, "The submission of ", task.name, " could not be written: ", error, DEF)
             return False
@@ -2262,7 +2504,7 @@ def action_submission(settings, name):
             say("If something that was left out of it is needed after all, the module it is in takes the line "
                 "# chelper: keep")
             return False
-        say("The submission of ", task.name, " is in ", settings.submission)
+        say("The submission of ", task.name, " is in ", where or settings.submission)
         return True
     finally:
         task.close()
@@ -2279,6 +2521,8 @@ def action_tests(settings):
     failed = []
     skipped = []
     environment = {key: value for key, value in os.environ.items() if not key.startswith("CHELPER_")}
+    # what was said here of a task.json is not said again by the run of the task
+    environment["CHELPER_KEPT"] = "1"
     for directory in tasks:
         why = None
         if not (directory / "main.py").is_file():

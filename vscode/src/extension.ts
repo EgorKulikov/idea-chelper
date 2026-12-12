@@ -6,8 +6,8 @@ import { LANGUAGES, Language, SETTINGS_FILE, Settings, Workspace, isFile, readOr
 import { Properties } from './properties';
 import * as tasks from './tasks';
 import * as starter from './starter';
-import { SUBMITTER_SITES, builtDirectory, debugBuildCommand, debugConfiguration, kill, runCommand, submissionCommand,
-    submitterCommand, testerEnvironment, testsCommand } from './commands';
+import { SUBMITTER_SITES, debugBuildCommand, debugConfiguration, fromRoot, kill, runCommand, submissionCommand, submissionCopy,
+    submissionPlace, submitterCommand, testerEnvironment, testsCommand, writtenSince } from './commands';
 import { Listener } from './listener';
 import { DRAIN, Failure, Testing } from './testing';
 import { plain } from './teamcity';
@@ -446,36 +446,48 @@ async function run(stress: boolean): Promise<boolean | undefined> {
     return await testing?.start(task, stress) ?? false;
 }
 
-/** Runs a command of the project in a terminal, where it can be typed to. */
-function inTerminal(workspace: Workspace, name: string, command: string[], environment: Record<string, string>): Thenable<vscode.TaskExecution> {
+/**
+ * Runs a command of the project in a terminal, where it can be typed to. Resolves to the command, once it
+ * is started: what it ends with is told by the editor, as the end of the process of a task of that name.
+ */
+async function inTerminal(workspace: Workspace, name: string, command: string[], environment: Record<string, string>): Promise<string[]> {
     const task = new vscode.Task({ type: 'chelper' }, vscode.TaskScope.Workspace, name, 'CHelper',
         new vscode.ProcessExecution(command[0], command.slice(1), { cwd: workspace.root, env: environment }), []);
     task.presentationOptions = { reveal: vscode.TaskRevealKind.Always, focus: true, panel: vscode.TaskPanelKind.Dedicated, clear: true };
-    return vscode.tasks.executeTask(task);
+    await vscode.tasks.executeTask(task);
+    return command;
 }
 
-async function runInTerminal(): Promise<void> {
+/**
+ * Runs a task in a terminal, where its solution can be typed to. Resolves to the command that was started
+ * there, as the name of the program and its arguments, or to nothing if none was.
+ */
+async function runInTerminal(): Promise<string[] | undefined> {
     const workspace = requireProject();
     const task = workspace && await requireTask(workspace);
     if (!workspace || !task) {
-        return;
+        return undefined;
     }
     await vscode.workspace.saveAll(false);
-    await terminalRun(workspace, task);
+    return await terminalRun(workspace, task);
 }
 
-function terminalRun(workspace: Workspace, task: string): Thenable<vscode.TaskExecution> {
+function terminalRun(workspace: Workspace, task: string): Promise<string[]> {
     return inTerminal(workspace, task, runCommand(workspace, task, tasks.load(workspace, task)),
         testerEnvironment(workspace, task, { report: false }));
 }
 
-async function libraryTests(): Promise<void> {
+/**
+ * Runs the tasks that are kept as tests, in a terminal. Resolves to the command that was started there, or
+ * to nothing if none was.
+ */
+async function libraryTests(): Promise<string[] | undefined> {
     const workspace = requireProject();
     if (workspace === null) {
-        return;
+        return undefined;
     }
     await vscode.workspace.saveAll(false);
-    await inTerminal(workspace, 'tests', testsCommand(workspace), {});
+    return await inTerminal(workspace, 'tests', testsCommand(workspace), {});
 }
 
 /**
@@ -483,7 +495,8 @@ async function libraryTests(): Promise<void> {
  * program has ended and what it printed is read, which is waited for no longer than [DRAIN]: a program
  * that outlives it, a build server for one, may keep its output open for as long as it likes.
  */
-function execute(workspace: Workspace, title: string, command: string[]): Thenable<{ code: number | null; text: string }> {
+function execute(workspace: Workspace, title: string, command: string[], environment: Record<string, string> = {}):
+    Thenable<{ code: number | null; text: string }> {
     return vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title, cancellable: true }, (_, token) =>
         new Promise(resolve => {
             let text = '';
@@ -491,6 +504,7 @@ function execute(workspace: Workspace, title: string, command: string[]): Thenab
             try {
                 process = cp.spawn(command[0], command.slice(1), {
                     cwd: workspace.root, detached: globalThis.process.platform !== 'win32', windowsHide: true,
+                    env: { ...globalThis.process.env, ...environment },
                 });
             } catch (error) {
                 resolve({ code: null, text: String(error) });
@@ -532,14 +546,84 @@ function execute(workspace: Workspace, title: string, command: string[]): Thenab
         }));
 }
 
-/** Has the project write the submission of a task, and returns it; null if that did not work. */
-async function submission(workspace: Workspace, task: string): Promise<string | null> {
+/** A submission that was written: its text, and the file of its own it is in, from the root of the project, if it has one. */
+interface Submission {
+    source: string;
+    file: string | null;
+}
+
+/** The submissions that are being written, by project: the last of them, which the next one waits for. */
+const writing = new Map<string, Promise<unknown>>();
+
+/**
+ * Does one thing at a time in a project: the submissions of its tasks are written one after another, as
+ * every one of them writes the submission file of the project.
+ */
+function oneAtATime<T>(root: string, action: () => Promise<T>): Promise<T> {
+    const result = (writing.get(root) ?? Promise.resolve()).then(action, action);
+    const over = result.then(() => undefined, () => undefined);
+    writing.set(root, over);
+    over.then(() => {
+        if (writing.get(root) === over) {
+            writing.delete(root);
+        }
+    });
+    return result;
+}
+
+function modified(file: string): number | null {
+    try {
+        return fs.statSync(file).mtimeMs;
+    } catch {
+        return null;
+    }
+}
+
+/**
+ * Has the project write the submission of a task, and returns it; null if that did not work, which is
+ * said. One submission is written at a time in a project.
+ *
+ * Every task writes the submission file of the project, so what is in it after a build may be of another
+ * task that was built since. The tools of a C++ and a Python project are told of a file of their own for
+ * this submission, CHELPER_SUBMISSION of their environment, and that file is the one that is read; a tool
+ * that does not know of it has written the file of the project, which is read then. A Rust task writes
+ * that file from its build script, which cargo does not run for a task nothing of which has changed: the
+ * file is to have been written since the build was started, and if it was not, the task is built once
+ * more with its build script made to run, by a build.rs that looks changed. A file that is not written
+ * then either is not taken for the submission of the task.
+ */
+function submission(workspace: Workspace, task: string): Promise<Submission | null> {
+    return oneAtATime(workspace.root, () => writeSubmission(workspace, task));
+}
+
+async function writeSubmission(workspace: Workspace, task: string): Promise<Submission | null> {
     await vscode.workspace.saveAll(false);
     const command = submissionCommand(workspace, task, tasks.load(workspace, task));
-    const result = await execute(workspace, `Writing the submission of ${task}`, command);
-    output.appendLine(`> ${command.join(' ')}`);
-    output.appendLine(plain(result.text));
-    if (result.code !== 0) {
+    const rust = workspace.language.id === 'rust';
+    let own: string | null = null;
+    if (!rust) {
+        try {
+            own = submissionPlace(workspace);
+        } catch (error) {
+            report(error, `Could not make a file for the submission of ${task}`);
+            return null;
+        }
+    }
+    /** Takes the directory that was made for the submission away again, if nothing was written to it. */
+    const unused = () => {
+        if (own !== null && !isFile(own)) {
+            fs.rmSync(path.dirname(own), { recursive: true, force: true });
+        }
+    };
+    /** Runs the build. Returns when it was started, or null, with that said, if it did not end well. */
+    const build = async (): Promise<number | null> => {
+        const started = Date.now();
+        const result = await execute(workspace, `Writing the submission of ${task}`, command, own === null ? {} : { CHELPER_SUBMISSION: own });
+        output.appendLine(`> ${command.join(' ')}`);
+        output.appendLine(plain(result.text));
+        if (result.code === 0) {
+            return started;
+        }
         if (result.code !== null || result.text !== '') {
             const tail = plain(result.text).trim().split(/\r?\n/).filter(line => line.trim() !== '').slice(-3).join(' | ');
             vscode.window.showErrorMessage(`The submission of ${task} was not made: ${tail}`, 'Show Output').then(choice => {
@@ -549,12 +633,48 @@ async function submission(workspace: Workspace, task: string): Promise<string | 
             });
         }
         return null;
+    };
+    let started = await build();
+    if (started === null) {
+        unused();
+        return null;
     }
+    if (rust) {
+        const written = () => {
+            const time = modified(workspace.submissionFile);
+            return time !== null && started !== null && writtenSince(time, started);
+        };
+        if (!written()) {
+            // cargo had nothing to do for the task: its build script is made to run, and to write the file
+            const script = path.join(workspace.taskDirectory(task), 'build.rs');
+            try {
+                const now = new Date();
+                fs.utimesSync(script, now, now);
+            } catch {
+                // a task with no build script, or one that cannot be touched: the build below says what it comes to
+            }
+            started = await build();
+            if (started === null) {
+                return null;
+            }
+        }
+        if (!written()) {
+            vscode.window.showErrorMessage(`the submission of ${task} was not written by its build: build it again`);
+            return null;
+        }
+    }
+    const mine = own === null ? null : readOrNull(own);
+    if (mine !== null) {
+        return { source: mine, file: fromRoot(workspace, own!) };
+    }
+    // a tool that knows of no file but the one of the project
+    unused();
     const source = readOrNull(workspace.submissionFile);
     if (source === null) {
         vscode.window.showErrorMessage(`${workspace.settings.outputFile} was not written: the build of the task is the one to write it`);
+        return null;
     }
-    return source;
+    return { source, file: null };
 }
 
 async function copySubmission(): Promise<void> {
@@ -563,77 +683,60 @@ async function copySubmission(): Promise<void> {
     if (!workspace || !task) {
         return;
     }
-    const source = await submission(workspace, task);
-    if (source !== null) {
-        await vscode.env.clipboard.writeText(source);
+    const written = await submission(workspace, task);
+    if (written !== null) {
+        await vscode.env.clipboard.writeText(written.source);
         vscode.window.showInformationMessage(`The submission of ${task} is in the clipboard`);
     }
 }
 
 /**
- * Puts the submission into a file of its own under what the build of the project makes, and returns its
- * path relative to the project. Files of earlier days are removed.
+ * Submits the solution of a task: has its submission written, and starts the submitter of the project on
+ * it in a terminal. Resolves to the command that was started there, as the name of the program and its
+ * arguments, or to nothing if none was.
  */
-export function submissionCopy(workspace: Workspace, source: string, now = Date.now()): string {
-    const main = 'main' + workspace.sourceExtension;
-    const holder = path.join(builtDirectory(workspace), 'chelper');
-    fs.mkdirSync(holder, { recursive: true });
-    for (const name of fs.readdirSync(holder)) {
-        if (/^\d+$/.test(name) && now - Number(name) > 24 * 60 * 60 * 1000) {
-            fs.rmSync(path.join(holder, name), { recursive: true, force: true });
-        }
-    }
-    let time = now;
-    while (fs.existsSync(path.join(holder, String(time)))) {
-        time++;
-    }
-    fs.mkdirSync(path.join(holder, String(time)));
-    fs.writeFileSync(path.join(holder, String(time), main), source);
-    return path.relative(workspace.root, path.join(holder, String(time), main)).split(path.sep).join('/');
-}
-
-async function submit(): Promise<void> {
+async function submit(): Promise<string[] | undefined> {
     const workspace = requireProject();
     const task = workspace && await requireTask(workspace);
     if (!workspace || !task) {
-        return;
+        return undefined;
     }
-    const description = tasks.load(workspace, task);
+    const described = tasks.load(workspace, task);
     // the address as an address is written, whatever the description has: it is an argument of a program
-    let url = tasks.webAddress(typeof description?.url === 'string' ? description.url : '');
+    let url = tasks.webAddress(typeof described?.url === 'string' ? described.url : '');
     if (url === '') {
         const entered = (await vscode.window.showInputBox({ prompt: 'The task has no URL yet. Its problem page:' }))?.trim() ?? '';
         if (entered === '') {
-            return;
+            return undefined;
         }
         url = tasks.webAddress(entered);
         if (url === '') {
             vscode.window.showErrorMessage(`Not a web address: ${entered}`);
-            return;
+            return undefined;
         }
-        if (description !== null) {
-            description.url = url;
-            try {
-                tasks.save(workspace, task, description);
-            } catch (error) {
-                report(error, `Could not keep the URL of ${task}`);
-            }
+        try {
+            // the description as it is now: what was changed of it while the address was asked for stays
+            tasks.setUrl(workspace, task, url);
+        } catch (error) {
+            report(error, `Could not keep the URL of ${task}`);
         }
     }
-    const source = await submission(workspace, task);
-    if (source === null) {
-        return;
+    const written = await submission(workspace, task);
+    if (written === null) {
+        return undefined;
     }
     if (!SUBMITTER_SITES.has(tasks.site(url))) {
-        await vscode.env.clipboard.writeText(source);
+        await vscode.env.clipboard.writeText(written.source);
         vscode.window.showWarningMessage(`The submitter tool does not support this site; the submission of ${task} is in the clipboard`);
-        return;
+        return undefined;
     }
     try {
-        const file = submissionCopy(workspace, source);
-        await inTerminal(workspace, `submit ${task}`, submitterCommand(workspace, url, file), {});
+        // a file of its own, which no other task writes while the submitter reads it
+        const file = written.file ?? submissionCopy(workspace, written.source);
+        return await inTerminal(workspace, `submit ${task}`, submitterCommand(workspace, url, file), {});
     } catch (error) {
         report(error, 'Could not submit');
+        return undefined;
     }
 }
 
@@ -839,6 +942,8 @@ export interface Api {
      * (`<task>` or `<task>/<test>`; all without them), leaving the excluded ones out.
      */
     runProfile(kind: 'run' | 'debug', include: string[] | undefined, exclude: string[]): Promise<void>;
+    /** The tests the Testing view has been given, each as `<task>/<test>`. */
+    tests(): string[];
 }
 
 export async function activate(context: vscode.ExtensionContext): Promise<Api> {
@@ -852,7 +957,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<Api> {
         const workspace = project();
         if (workspace !== null) {
             // the description only: how a task is interacted with, a command that is run, is not for a request to say
-            createAndOpen(workspace, task);
+            createAndOpen(workspace, task).catch(error => report(error, 'Could not open the task that came from the browser'));
         }
     });
     testing = new Testing(project, (task, test) => debug(task, test));
@@ -902,6 +1007,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<Api> {
         runProfile: async (kind, include, exclude) => {
             await testing?.runProfile(kind, include, exclude);
         },
+        tests: () => testing?.tests() ?? [],
     };
 }
 

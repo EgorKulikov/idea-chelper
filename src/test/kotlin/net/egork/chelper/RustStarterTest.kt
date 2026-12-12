@@ -141,6 +141,8 @@ class RustStarterTest : JavaCodeInsightFixtureTestCase() {
         // and the archive has the solution with its part, to restore the task from
         val archived = File(root, "archive").walkTopDown().filter { it.isFile }.map { it.name }.sorted().toList()
         assertEquals(listOf("a_sum.json", "a_sum.rs", "a_sum_stress.rs"), archived)
+        assertTrue(File(root, "archive").walkTopDown().single { it.name == "a_sum_stress.rs" }.path.replace('\\', '/')
+            .endsWith("/a_sum/src/bin/a_sum_stress.rs"))
         val restored = RustTasks.restore(testing, File(root, "archive").walkTopDown().single { it.name == "a_sum.rs" }.toPath())
         assertEquals("a_sum", restored.task)
         assertTrue(File(root, "tasks/a_sum/src/bin/a_sum_stress.rs").isFile && !File(root, "tasks/a_sum/src/a_sum_stress.rs").exists())
@@ -294,63 +296,50 @@ class RustStarterTest : JavaCodeInsightFixtureTestCase() {
         assertTrue(File(directory, "task.json").readText().contains("\"externalInteractor\": \"python3 judge.py {input}\""))
         File(directory, "judge.py").writeText("import sys\r\nsys.exit(0)\r\n")
         File(directory, "data.bin").writeBytes(byteArrayOf(0, 13, 10, -1))
-        // a file whose name in the archive is the name of a part: the task is not archived with both
+        // files that were one name of the archive with the part once: each has its own path now
         File(directory, "checker.rs").writeText("// not the checker\n")
         File(directory, "notes").mkdirs()
-        File(directory, "notes/readme.txt").writeText("not kept\n")
+        File(directory, "notes/readme.txt").writeText("kept\n")
+        File(directory, "judge/tools").mkdirs()
+        File(directory, "judge/tools/judge.py").writeText("import sys\n")
+        File(directory, "target/debug").mkdirs()
+        File(directory, "target/debug/a_sum").writeText("built\n")
+        File(directory, "run.out").writeText("left by a run\n")
         RustTaskSettings.createPart(workspace, "a_sum", "checker")
-
-        // a module and a part of one name would be one file of the archive: nothing is written
         val main = File(directory, "src/main.rs")
-        val source = main.readText()
         File(directory, "src/checker.rs").writeText("pub fn check() {}\n")
-        main.writeText("mod checker;\n$source")
-        for (mode in listOf(RustTasks.Archive.SOLUTION, RustTasks.Archive.SOLUTION_AND_TESTS)) {
-            assertEquals("it has both the module src/checker.rs and the part a_sum_checker.rs, which would be archived " +
-                "under one name: rename the module", refused("a module and a part") { RustTasks.archive(workspace, "a_sum", mode) })
-        }
-        assertFalse(File(root, "archive").exists() || File(root, "algo_lib/tests/a_sum").exists())
-        assertTrue(File(root, "Cargo.toml").readText().contains("\"tasks/a_sum\","))
-        File(directory, "src/checker.rs").delete()
-        main.writeText(source)
-        // and so would a file of the task and the part: neither is dropped for the other
-        for (mode in listOf(RustTasks.Archive.SOLUTION, RustTasks.Archive.SOLUTION_AND_TESTS)) {
-            assertEquals("its files src/bin/a_sum_checker.rs and checker.rs would be archived under one name: rename one of them",
-                refused("a file and a part") { RustTasks.archive(workspace, "a_sum", mode) })
-        }
-        assertFalse(File(root, "archive").exists() || File(root, "algo_lib/tests/a_sum").exists())
-        File(directory, "checker.rs").delete()
+        main.writeText("mod checker;\n${main.readText()}")
 
         RustTasks.archive(workspace, "a_sum", RustTasks.Archive.SOLUTION_AND_TESTS)
         assertFalse(directory.exists())
-        val archive = File(root, "archive").walkTopDown().single { it.name == "a_sum.rs" }.parentFile
-        assertEquals(listOf("a_sum.json", "a_sum.rs", "a_sum_checker.rs", "a_sum_data.bin", "a_sum_judge.py"),
-            archive.list()!!.sorted())
-        assertTrue(File(archive, "a_sum_checker.rs").readText().startsWith("// The checker of a_sum"))
-        assertEquals("as it was, byte for byte", "import sys\r\nsys.exit(0)\r\n", File(archive, "a_sum_judge.py").readText())
-        assertTrue(byteArrayOf(0, 13, 10, -1).contentEquals(File(archive, "a_sum_data.bin").readBytes()))
+        val archive = File(root, "archive").walkTopDown().single { it.name == "a_sum.rs" && it.parentFile.name != "examples" }.parentFile
+        fun tree(of: File) = of.walkTopDown().filter { it.isFile }.map { it.relativeTo(of).path.replace('\\', '/') }.sorted().toList()
+        assertEquals(listOf("a_sum", "a_sum.json", "a_sum.rs"), archive.list()!!.sorted())
+        assertEquals(listOf("checker.rs", "data.bin", "judge.py", "judge/tools/judge.py", "notes/readme.txt", "src/bin/a_sum_checker.rs",
+            "src/checker.rs"), tree(File(archive, "a_sum")))
+        assertTrue(File(archive, "a_sum/src/bin/a_sum_checker.rs").readText().startsWith("// The checker of a_sum"))
+        assertEquals("as it was, byte for byte", "import sys\r\nsys.exit(0)\r\n", File(archive, "a_sum/judge.py").readText())
+        assertTrue(byteArrayOf(0, 13, 10, -1).contentEquals(File(archive, "a_sum/data.bin").readBytes()))
         val archived = RustTasks.parse(File(archive, "a_sum.json").readText())
-        assertEquals("[\"data.bin\",\"judge.py\"]", archived.get("files").toString())
-        // the tester runs the command where the task is kept as a test
-        assertEquals(listOf("data.bin", "judge.py", "task.json", "tests"), File(root, "algo_lib/tests/a_sum").list()!!.sorted())
-        assertTrue(File(root, "algo_lib/examples/a_sum.rs").isFile)
+        assertNull(archived.get("files"))
+        // E5: the tester runs the command where the task is kept as a test: the files of the task that
+        // are outside its sources are there, where they were
+        assertEquals(listOf("checker.rs", "data.bin", "judge.py", "judge/tools/judge.py", "notes/readme.txt", "task.json", "tests/1.ans",
+            "tests/1.in"), tree(File(root, "algo_lib/tests/a_sum")))
+        assertTrue(File(root, "algo_lib/examples/a_sum.rs").isFile && File(root, "algo_lib/examples/a_sum_checker.rs").isFile)
 
-        // Restored, the files are back under their names, and the list is not the task's
-        File(archive, "a_sum.json").writeText(File(archive, "a_sum.json").readText().replace("\"data.bin\",",
-            "\"data.bin\", \"../a_sum_judge.py\", \"Cargo.toml\", \"gone.txt\", 7, \".\", \"\","))
-        File(archive, "a_sum_Cargo.toml").writeText("not a manifest\n")
+        // Restored, the files are back where they were
         val restored = RustTasks.restore(workspace, File(archive, "a_sum.rs").toPath())
         assertEquals("a_sum", restored.task)
         assertEquals(listOf("the task runs a program of its own as its interactor: python3 judge.py {input}"), restored.notices)
-        assertEquals(listOf("Cargo.toml", "build.rs", "data.bin", "judge.py", "src", "task.json", "tests"), directory.list()!!.sorted())
+        assertEquals(listOf("Cargo.toml", "build.rs", "checker.rs", "data.bin", "judge.py", "judge/tools/judge.py", "notes/readme.txt",
+            "src/bin/a_sum_checker.rs", "src/checker.rs", "src/main.rs", "task.json", "tests/1.ans", "tests/1.in"), tree(directory))
         assertEquals("import sys\r\nsys.exit(0)\r\n", File(directory, "judge.py").readText())
         assertTrue(byteArrayOf(0, 13, 10, -1).contentEquals(File(directory, "data.bin").readBytes()))
-        assertTrue("nothing of the task is written over", File(directory, "Cargo.toml").readText().contains("name = \"a_sum\""))
-        assertFalse(File(root, "tasks/a_sum_judge.py").exists())
+        assertTrue(File(directory, "Cargo.toml").readText().contains("name = \"a_sum\""))
         val description = File(directory, "task.json").readText()
         assertFalse(description, description.contains("\"files\""))
         assertTrue(description, description.contains("\"externalInteractor\": \"python3 judge.py {input}\""))
-        assertTrue(File(directory, "src/bin/a_sum_checker.rs").isFile)
         // archived with tests again it would be a second test of that name
         assertEquals("it cannot be archived with tests: there is a test called a_sum already. " +
             "Archive it without them", refused("a second test") { RustTasks.archive(workspace, "a_sum", RustTasks.Archive.SOLUTION_AND_TESTS) })
@@ -358,18 +347,19 @@ class RustStarterTest : JavaCodeInsightFixtureTestCase() {
         // the files of a task are archived whether it has a program of the setters or not
         assertEquals(emptyList<String>(), RustTaskSettings.setInteraction(workspace, "a_sum", RustTaskSettings.Interaction.NONE, ""))
         assertEquals(emptyList<String>(), RustTasks.archive(workspace, "a_sum", RustTasks.Archive.SOLUTION))
-        assertEquals("[\"data.bin\",\"judge.py\"]", RustTasks.parse(File(archive, "a_sum.json").readText()).get("files").toString())
+        assertTrue(File(archive, "a_sum/judge.py").isFile && File(archive, "a_sum/data.bin").isFile)
         assertFalse(File(root, "Cargo.toml").readText().contains("tasks/a_sum"))
-        // and one with none but its sources lists nothing
+        // and one with nothing but its solution has no directory in the archive
         assertEquals(emptyList<String>(), RustTasks.restore(workspace, File(archive, "a_sum.rs").toPath()).notices)
-        File(directory, "data.bin").delete()
-        File(directory, "judge.py").delete()
+        for (gone in listOf("data.bin", "judge.py", "judge", "notes", "checker.rs", "src/checker.rs", "src/bin")) {
+            File(directory, gone).deleteRecursively()
+        }
         RustTasks.archive(workspace, "a_sum", RustTasks.Archive.SOLUTION)
-        assertFalse(File(archive, "a_sum.json").readText().contains("\"files\""))
+        assertEquals(listOf("a_sum.json", "a_sum.rs"), archive.list()!!.sorted())
     }
 
-    /** The workspace forgets a task before the files of the task go. */
-    fun testATaskThatCannotBeDeletedIsNoMemberWithoutFiles() {
+    /** E6: a task that was to be deleted and could not be is a task of the workspace still. */
+    fun testATaskThatCannotBeDeletedIsAMemberStill() {
         RustActions.configure(project, RustSettings(), true)
         val workspace = RustWorkspace.of(project)!!
         RustTasks.create(workspace, RustTasks.parse(task))
@@ -388,9 +378,10 @@ class RustStarterTest : JavaCodeInsightFixtureTestCase() {
             if (missing("${javaClass.simpleName}.$name", if (stays) null else "a directory cannot be closed to deleting here", true)) {
                 return
             }
+            val manifest = File(root, "Cargo.toml").readText()
             refused("a file that cannot be deleted") { RustTasks.archive(workspace, "a_sum", RustTasks.Archive.DELETE) }
             assertTrue(File(locked, "file.txt").isFile)
-            assertFalse(File(root, "Cargo.toml").readText().contains("tasks/a_sum"))
+            assertEquals("its line is back", manifest, File(root, "Cargo.toml").readText())
         } finally {
             locked.setWritable(true, false)
         }

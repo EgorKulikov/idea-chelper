@@ -14,8 +14,19 @@ private const val MULTI_TEST = false
  */
 class %InteractorClass% : Interactor {
     override fun interact(input: String, expected: String?, runner: SolutionRunner): Verdict {
-        // a first line "first", as statements show it, is not sent twice
-        val test = if (input.substringBefore('\n').trim() == "first") input.substringAfter('\n', "") else input
+        // The test as the first run reads it: its lines, split at "\n" only (what follows the last line end
+        // is no line), each without the "\r" it may end with and followed by "\n"
+        var lines = input.split('\n')
+        if (lines.last().isEmpty()) {
+            lines = lines.dropLast(1)
+        }
+        lines = lines.map { it.removeSuffix("\r") }
+        // a first line "first", as statements show it, is not sent twice; the white space around it is
+        // spaces, tabs, "\r", form feeds and vertical tabs
+        if (lines.firstOrNull()?.trim(' ', '\t', '\r', '\u000C', '\u000B') == "first") {
+            lines = lines.drop(1)
+        }
+        val test = lines.joinToString("") { it + "\n" }
 
         // the first run reads "first" and the test
         var solution = runner.run()

@@ -75,6 +75,16 @@ intellijPlatform {
         password = given("PRIVATE_KEY_PASSWORD")
     }
     pluginVerification {
+        // what the Marketplace refuses, and what breaks a plugin for certain. Not COMPATIBILITY_PROBLEMS: in
+        // RustRover the verifier reports the Java classes the Java-only actions use (the Java plugin is an
+        // optional dependency, and those actions are only reached in a project that has it)
+        failureLevel = listOf(
+            org.jetbrains.intellij.platform.gradle.tasks.VerifyPluginTask.FailureLevel.INTERNAL_API_USAGES,
+            org.jetbrains.intellij.platform.gradle.tasks.VerifyPluginTask.FailureLevel.NON_EXTENDABLE_API_USAGES,
+            org.jetbrains.intellij.platform.gradle.tasks.VerifyPluginTask.FailureLevel.OVERRIDE_ONLY_API_USAGES,
+            org.jetbrains.intellij.platform.gradle.tasks.VerifyPluginTask.FailureLevel.MISSING_DEPENDENCIES,
+            org.jetbrains.intellij.platform.gradle.tasks.VerifyPluginTask.FailureLevel.INVALID_PLUGIN,
+        )
         ides {
             create(org.jetbrains.intellij.platform.gradle.IntelliJPlatformType.IntellijIdea, "2026.3")
             // no Java plugin there: the Rust side has to work on the platform alone

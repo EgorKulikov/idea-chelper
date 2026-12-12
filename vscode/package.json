@@ -1,6 +1,6 @@
 {
-  "name": "chelper",
-  "displayName": "CHelper",
+  "name": "contest-helper",
+  "displayName": "CHelper: Competitive Programming",
   "description": "Competitive programming in Rust, C++ and Python: tasks from the browser, tests in the Testing view, one file to submit",
   "version": "0.1.0",
   "publisher": "EgorKulikov",

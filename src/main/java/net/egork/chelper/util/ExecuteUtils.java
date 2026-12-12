@@ -1,9 +1,7 @@
 package net.egork.chelper.util;
 
-import com.intellij.openapi.application.AccessToken;
 import com.intellij.openapi.application.Application;
 import com.intellij.openapi.application.ApplicationManager;
-import com.intellij.util.SlowOperations;
 
 /**
  * Created by Scruel on 2017/9/8.
@@ -33,22 +31,12 @@ public class ExecuteUtils {
 
     /**
      * CHelper does index lookups and file generation in direct response to a user action or to a task
-     * arriving from the browser; the user is waiting for exactly that, so it is treated like an action.
+     * arriving from the browser, on the UI thread. The platform complains about that in EAP builds and
+     * in the development sandbox (not in a release IDE); the call that marks such work as an action is
+     * internal to the platform and the Marketplace does not take a plugin that uses it, so the work is
+     * only run here. To do: move it off the UI thread.
      */
     public static void allowSlowOperations(Runnable action) {
-        AccessToken token;
-        try {
-            token = SlowOperations.startSection(SlowOperations.ACTION_PERFORM);
-        } catch (Throwable e) {
-            // the section API is internal to the platform; without it the IDE only logs a complaint
-            token = null;
-        }
-        try {
-            action.run();
-        } finally {
-            if (token != null) {
-                token.finish();
-            }
-        }
+        action.run();
     }
 }

@@ -1,13 +1,32 @@
 <idea-plugin>
     <id>CHelper</id>
     <name>CHelper</name>
-    <vendor>Egor Kulikov</vendor>
+    <vendor url="https://github.com/EgorKulikov/idea-chelper">Egor Kulikov</vendor>
     <description><![CDATA[
-        Competitive programming helper for Java, Kotlin and Rust. Creates tasks from samples (parsed from the browser
-        or entered by hand), runs the solution against the tests, and inlines the library code a solution uses
-        into a single source file ready for submission. Rust tasks live in a
-        rust-competitive-helper workspace and are built and tested with cargo.
+        <p>Competitive programming helper for Java, Kotlin, Rust, C++ and Python.</p>
+        <ul>
+            <li>Creates a task with its samples from the problem page in the browser
+                (<a href="https://github.com/jmerle/competitive-companion">Competitive Companion</a>), or by hand.</li>
+            <li>Runs the solution against the tests and shows a verdict for each: classic, interactive and
+                run-twice tasks, checkers, stress testing against a slow solution, time and memory limits.</li>
+            <li>Puts the library code a solution uses into a single source file ready for submission, and can
+                submit it and show the verdict.</li>
+            <li>Archives finished tasks with their tests and restores them.</li>
+        </ul>
+        <p>Java and Kotlin tasks need IntelliJ IDEA. Rust, C++ and Python tasks live in a project of their own
+        with its tester (Rust ones are built with cargo) and work in RustRover, CLion and PyCharm as well; the
+        same projects open in Visual Studio Code with the CHelper extension.</p>
+        <p>Documentation: <a href="https://github.com/EgorKulikov/idea-chelper#readme">README</a>.</p>
     ]]></description>
+    <change-notes><![CDATA[
+        <p>5.1 (beta): the plugin was brought to current IDEs (2026.3 and later) and largely rewritten.</p>
+        <ul>
+            <li>Kotlin, Rust, C++ and Python tasks next to Java.</li>
+            <li>Interactive and run-twice tasks, stress testing, a memory limit for local runs.</li>
+            <li>Submission from the IDE through the submitter tool.</li>
+            <li>A new archive layout: one directory for each task, with its tests.</li>
+        </ul>
+    ]]></change-notes>
 
     <depends>com.intellij.modules.platform</depends>
     <!-- Java and Kotlin tasks need the Java plugin; Rust tasks work without it (RustRover) -->

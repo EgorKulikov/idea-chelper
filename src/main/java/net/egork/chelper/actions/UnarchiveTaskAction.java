@@ -31,18 +31,8 @@ public class UnarchiveTaskAction extends CHelperAction {
             return;
         }
         final Project project = Utilities.getProject(e.getDataContext());
-        FileChooserDialog dialog = FileChooserFactory.getInstance().createFileChooser(new FileChooserDescriptor(true, false, false, false, false, true) {
-            @Override
-            public boolean isFileSelectable(VirtualFile file) {
-                return super.isFileSelectable(file) && ("task".equals(file.getExtension()) || "json".equals(file.getExtension()));
-            }
-
-            @Override
-            public boolean isFileVisible(VirtualFile file, boolean showHiddenFiles) {
-                return super.isFileVisible(file, showHiddenFiles) &&
-                        (file.isDirectory() || "task".equals(file.getExtension()) || "json".equals(file.getExtension()));
-            }
-        }, project, null);
+        FileChooserDialog dialog = FileChooserFactory.getInstance().createFileChooser(new FileChooserDescriptor(true, false, false, false, false, true)
+                .withFileFilter(file -> "task".equals(file.getExtension()) || "json".equals(file.getExtension())), project, null);
         final VirtualFile[] files = dialog.choose(project, FileUtilities.getFile(project, Utilities.getData(project).archiveDirectory));
         ApplicationManager.getApplication().runWriteAction(new Runnable() {
             public void run() {

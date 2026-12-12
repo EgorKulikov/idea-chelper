@@ -42,26 +42,7 @@ public class FileSelector extends JPanel {
         };
         button.addActionListener(new ActionListener() {
             public void actionPerformed(ActionEvent e) {
-                PathChooserDialog dialog = FileChooserFactory.getInstance().createPathChooser(new FileChooserDescriptor(true, false, false, false, false, false) {
-                    @Override
-                    public boolean isFileSelectable(VirtualFile file) {
-                        return super.isFileSelectable(file) &&
-                                (allowAllFiles || FileUtilities.isChild(ProjectUtil.guessProjectDir(project), file)) &&
-                                hasCorrectExtension(file);
-                    }
-
-                    @Override
-                    public boolean isFileVisible(VirtualFile file, boolean showHiddenFiles) {
-                        return super.isFileVisible(file, showHiddenFiles) &&
-                                (allowAllFiles || (FileUtilities.isChild(ProjectUtil.guessProjectDir(project), file) ||
-                                        FileUtilities.isChild(file, ProjectUtil.guessProjectDir(project)))) &&
-                                (file.isDirectory() || hasCorrectExtension(file));
-                    }
-
-                    private boolean hasCorrectExtension(VirtualFile file) {
-                        return extension.equals(file.getExtension());
-                    }
-                }, project, FileSelector.this);
+                PathChooserDialog dialog = FileChooserFactory.getInstance().createPathChooser(files(project, extension, allowAllFiles), project, FileSelector.this);
                 VirtualFile toSelect = allowAllFiles ? VfsUtil.findFileByIoFile(new File(textField.getText()), false) : ProjectUtil.guessProjectDir(project).findFileByRelativePath(textField.getText());
                 if (toSelect == null) {
                     toSelect = ProjectUtil.guessProjectDir(project);
@@ -91,5 +72,13 @@ public class FileSelector extends JPanel {
 
     public String getText() {
         return textField.getText();
+    }
+
+    /** Files with the extension, and only those of the project unless any file may be chosen. */
+    private static FileChooserDescriptor files(Project project, String extension, boolean allowAllFiles) {
+        FileChooserDescriptor descriptor = new FileChooserDescriptor(true, false, false, false, false, false)
+                .withFileFilter(file -> extension.equals(file.getExtension()));
+        VirtualFile root = ProjectUtil.guessProjectDir(project);
+        return allowAllFiles || root == null ? descriptor : descriptor.withRoots(root);
     }
 }

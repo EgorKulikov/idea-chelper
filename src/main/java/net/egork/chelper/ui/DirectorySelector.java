@@ -42,17 +42,7 @@ public class DirectorySelector extends JPanel {
         };
         button.addActionListener(new ActionListener() {
             public void actionPerformed(ActionEvent e) {
-                PathChooserDialog dialog = FileChooserFactory.getInstance().createPathChooser(new FileChooserDescriptor(false, true, false, false, false, false) {
-                    @Override
-                    public boolean isFileSelectable(VirtualFile file) {
-                        return super.isFileSelectable(file) && (allowAllDirectories || FileUtilities.isChild(ProjectUtil.guessProjectDir(project), file));
-                    }
-
-                    @Override
-                    public boolean isFileVisible(VirtualFile file, boolean showHiddenFiles) {
-                        return super.isFileVisible(file, showHiddenFiles) && (allowAllDirectories || (FileUtilities.isChild(ProjectUtil.guessProjectDir(project), file) || FileUtilities.isChild(file, ProjectUtil.guessProjectDir(project))));
-                    }
-                }, project, DirectorySelector.this);
+                PathChooserDialog dialog = FileChooserFactory.getInstance().createPathChooser(directories(project, allowAllDirectories), project, DirectorySelector.this);
                 VirtualFile toSelect = allowAllDirectories ? VfsUtil.findFileByIoFile(new File(textField.getText()), false) : ProjectUtil.guessProjectDir(project).findFileByRelativePath(textField.getText());
                 if (toSelect == null) {
                     toSelect = ProjectUtil.guessProjectDir(project);
@@ -82,5 +72,12 @@ public class DirectorySelector extends JPanel {
 
     public String getText() {
         return textField.getText();
+    }
+
+    /** Directories, and only those of the project unless any directory may be chosen. */
+    private static FileChooserDescriptor directories(Project project, boolean allowAllDirectories) {
+        FileChooserDescriptor descriptor = new FileChooserDescriptor(false, true, false, false, false, false);
+        VirtualFile root = ProjectUtil.guessProjectDir(project);
+        return allowAllDirectories || root == null ? descriptor : descriptor.withRoots(root);
     }
 }

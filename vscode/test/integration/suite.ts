@@ -4,11 +4,13 @@ import * as fs from 'fs';
 import * as http from 'http';
 import * as path from 'path';
 import * as vscode from 'vscode';
+import { defaultPython } from '../../src/commands';
 
 /**
  * The walk of ../../../e2e/scenario.json in the window Visual Studio Code has started with the extension
  * on an empty folder, for the language run.ts names, and after it a debugging session on the task and,
- * for Python, a task that is run twice. The
+ * for Python, a task that is run twice and the Testing view itself: runs that are started by its own
+ * commands and by what its profiles call, of all the tests, of one, and of a task less a test. The
  * extension is driven by its commands and by what the browser would send; what each step came to is
  * written to the file run.ts reads.
  */
@@ -17,6 +19,8 @@ interface Step {
     step: string;
     status: 'passed' | 'skipped' | 'failed' | 'not run';
     note?: string;
+    /** Of a step that was skipped: that it is not one a machine with all the tools would have run. */
+    allowed?: boolean;
 }
 
 interface TextFile {
@@ -28,6 +32,8 @@ interface LanguageData {
     main: string;
     tests: string;
     submission: string;
+    /** Whether the command of a run with a failed test ends with a status that is not 0. */
+    failedRunEndsWithError: boolean;
     setup: string[];
     library: TextFile[];
     append: TextFile[];
@@ -44,7 +50,7 @@ interface Scenario {
     directory: string;
     output: string;
     wrong: { answer: string; test: string };
-    stress: { in: string; ans: string };
+    stress: { in: string; ans: string; says: string };
     languages: Record<string, LanguageData>;
 }
 
@@ -53,6 +59,28 @@ interface Scenario {
  * as where everything is meant to be there, it is a step that failed.
  */
 class Skipped extends Error {
+}
+
+/** A step that is left out wherever it is run: it is not for this machine, and that is no failure anywhere. */
+class LeftOut extends Error {
+}
+
+/** What a failed test was reported with, as the extension tells it. */
+interface Failure {
+    test: string;
+    message: string;
+    expected?: string;
+    actual?: string;
+}
+
+/** What the extension shows of itself to its tests: see Api of extension.ts. */
+interface Api {
+    failedTests(): string[];
+    passedTests(): string[];
+    failures(): Failure[];
+    lastRun(): { exitCode: number | null; output: string };
+    finishedRuns(): number;
+    runProfile(kind: 'run' | 'debug', include: string[] | undefined, exclude: string[]): Promise<void>;
 }
 
 const REQUIRE_TOOLS = (process.env.CHELPER_REQUIRE_TOOLS ?? '') !== '';
@@ -188,17 +216,22 @@ export async function run(): Promise<void> {
     const steps: Step[] = [];
     let broken = false;
 
-    /** A step of the walk. Once one has failed the rest are not run: each stands on the ones before it. */
-    const step = async (name: string, body: () => Promise<void>): Promise<void> => {
+    /**
+     * A step of the walk. Once one has failed the rest are not run: each stands on the ones before it.
+     * What the body returns is a note to the step: something of it that was left out, and why.
+     */
+    const step = async (name: string, body: () => Promise<string | void>): Promise<void> => {
         if (broken) {
             steps.push({ step: name, status: 'not run' });
             return;
         }
         try {
-            await body();
-            steps.push({ step: name, status: 'passed' });
+            const note = await body();
+            steps.push({ step: name, status: 'passed', ...(typeof note === 'string' ? { note } : {}) });
         } catch (error) {
-            if (error instanceof Skipped && !REQUIRE_TOOLS) {
+            if (error instanceof LeftOut) {
+                steps.push({ step: name, status: 'skipped', note: error.message, allowed: true });
+            } else if (error instanceof Skipped && !REQUIRE_TOOLS) {
                 steps.push({ step: name, status: 'skipped', note: error.message });
             } else {
                 broken = true;
@@ -212,7 +245,7 @@ export async function run(): Promise<void> {
 
     const extension = vscode.extensions.all.find(candidate => candidate.packageJSON.name === 'chelper')!;
     assert.ok(extension, 'the extension is there');
-    const api: { failedTests(): string[]; passedTests(): string[] } = await extension.activate();
+    const api: Api = await extension.activate();
     /** The stored tests of the task as the extension names them. */
     const stored = scenario.task.tests.map((_, index) => `${task}/${index + 1}`);
     const execute = <T>(command: string, ...given: unknown[]) => vscode.commands.executeCommand<T>(command, ...given);
@@ -333,17 +366,26 @@ export async function run(): Promise<void> {
         const exe = path.join(work, 'submission' + (process.platform === 'win32' ? '.exe' : ''));
         const fill = (command: string[]) => command.map(part => part.split('{source}').join(source).split('{exe}').join(exe));
         fs.writeFileSync(source, submission);
-        for (const command of [data.standalone.build, data.standalone.run]) {
+        // python3 of the scenario stands for the Python of the machine, as the extension calls it
+        const named = (command: string[]) => command[0] === 'python3' ? [defaultPython(), ...command.slice(1)] : command;
+        const build = data.standalone.build === null ? null : named(data.standalone.build);
+        const start = named(data.standalone.run);
+        for (const command of [build, start]) {
             if (command !== null && !command[0].includes('{') && !isThere(command[0])) {
-                throw new Skipped(`${command[0]} is not here: the submission was not built and run by itself`);
+                const what = `${command[0]} is not here: the submission was not built and run by itself`;
+                if (process.platform === 'win32' && id === 'cpp' && command === build) {
+                    // the build of the project needs no compiler on the PATH there: cmake finds the one of Visual Studio
+                    throw new LeftOut(what + '. On Windows that is no tool the project needs: CMake finds the compiler itself');
+                }
+                throw new Skipped(what);
             }
         }
-        if (data.standalone.build !== null) {
-            const [command, ...given] = fill(data.standalone.build);
+        if (build !== null) {
+            const [command, ...given] = fill(build);
             const built = cp.spawnSync(command, given, { cwd: work, encoding: 'utf8' });
             assert.equal(built.status, 0, `${command} ${given.join(' ')}:\n${built.stdout}${built.stderr}`);
         }
-        const [command, ...given] = fill(data.standalone.run);
+        const [command, ...given] = fill(start);
         const ran = cp.spawnSync(command, given, { cwd: work, encoding: 'utf8', input: first.input, timeout: MINUTE });
         assert.equal(ran.status, 0, `${command} ${given.join(' ')}:\n${ran.stdout}${ran.stderr}`);
         assert.equal(ran.stdout.replace(/\r/g, ''), scenario.output);
@@ -360,6 +402,12 @@ export async function run(): Promise<void> {
             assert.deepEqual(api.failedTests(), [`${task}/${scenario.wrong.test}`], 'the tests reported as failed');
             assert.deepEqual(api.passedTests().sort(), stored.filter(name => name !== `${task}/${scenario.wrong.test}`).sort(),
                 'the tests reported as passed');
+            assert.deepEqual(api.failures().map(failure => failure.test), [`${task}/${scenario.wrong.test}`]);
+            assert.match(api.failures()[0].message, /\S/, 'the failed test has a message');
+            // and the command of the run ended as a failed run of the language does
+            const ran = api.lastRun();
+            assert.equal(ran.exitCode !== 0, data.failedRunEndsWithError,
+                `languages.${id}.failedRunEndsWithError is ${data.failedRunEndsWithError}, and the command of the run ended with ${ran.exitCode}:\n${ran.output}`);
         } finally {
             fs.writeFileSync(answer, right);
         }
@@ -374,6 +422,10 @@ export async function run(): Promise<void> {
         try {
             await showMain();
             assert.equal(await execute('chelper.stress'), false, 'the stress run fails');
+            const ran = api.lastRun();
+            assert.ok(ran.output.includes(scenario.stress.says), `the stress run says ${JSON.stringify(scenario.stress.says)}:\n${ran.output}`);
+            assert.equal(ran.exitCode !== 0, data.failedRunEndsWithError,
+                `languages.${id}.failedRunEndsWithError is ${data.failedRunEndsWithError}, and the command of the stress run ended with ${ran.exitCode}:\n${ran.output}`);
             assert.ok(fs.existsSync(kept[0]), `the failed test is kept as ${data.tests}/_1.in; the tests are: ${fs.readdirSync(tests).join(', ')}`);
             assert.equal(read(kept[0]), scenario.stress.in);
             assert.equal(read(kept[1]), scenario.stress.ans);
@@ -478,6 +530,101 @@ export async function run(): Promise<void> {
             // and back: the part was not written, so it goes
             assert.deepEqual(await execute('chelper.setInteractor', 'NONE', undefined, name), []);
             assert.ok(!fs.existsSync(part), 'run_twice.py is gone');
+        });
+
+        await step('the Testing view', async () => {
+            // the task of the walk by itself, with a second stored test: a run of one test is not a run of them all
+            if (fs.existsSync(path.join(root, 'tasks', 'twice'))) {
+                await execute('chelper.archive', ['twice'], 'delete');
+            }
+            assert.deepEqual(fs.readdirSync(path.join(root, 'tasks')), [task], 'the tasks of the project');
+            const one = `${task}/1`;
+            const two = `${task}/2`;
+            const three = `${task}/3`;
+            const answer = path.join(tests, '2.ans');
+            fs.writeFileSync(path.join(tests, '2.in'), '1\n10 20\n');
+            fs.writeFileSync(answer, '30\n');
+            /** Does what starts a run in the Testing view, and waits for a run to end. */
+            const ran = async (what: string, start: () => Thenable<unknown>) => {
+                const before = api.finishedRuns();
+                await start();
+                await until(`a run ends that ${what} started`, () => api.finishedRuns() > before, 2 * MINUTE);
+            };
+            const atCursor = async (file: string) => {
+                const editor = await vscode.window.showTextDocument(vscode.Uri.file(file));
+                editor.selection = new vscode.Selection(0, 0, 0, 0);
+            };
+            // the view is told of the new test, by the command of its own that asks the extension for its tests
+            await execute('testing.refreshTests');
+            await new Promise(resolve => setTimeout(resolve, SECOND));
+
+            // Testing: Run All Tests, which calls the Run profile for everything there is
+            await ran('testing.runAll', () => execute('testing.runAll'));
+            assert.deepEqual(api.failedTests(), [], 'run all: the tests reported as failed');
+            assert.deepEqual(api.passedTests().sort(), [one, two], 'run all: the tests reported as passed');
+
+            // Testing: Run Test at Cursor, in the input of the second test, whose answer is wrong now: that
+            // test is run and no other, and it is failed with what was expected and what was printed
+            fs.writeFileSync(answer, '31\n');
+            await atCursor(path.join(tests, '2.in'));
+            await ran('testing.runAtCursor', () => execute('testing.runAtCursor'));
+            assert.deepEqual(api.failedTests(), [two], 'run at cursor: the tests reported as failed');
+            assert.deepEqual(api.passedTests(), [], 'run at cursor: the tests reported as passed');
+            const failures = api.failures();
+            assert.deepEqual(failures.map(failure => failure.test), [two]);
+            assert.match(failures[0].message, /\S/, 'the failed test has a message');
+            assert.deepEqual([failures[0].expected?.replace(/\r/g, ''), failures[0].actual?.replace(/\r/g, '')], ['31\n', '30\n'],
+                `what the failed test is reported with: ${JSON.stringify(failures[0])}`);
+
+            // what the Run profile is called with when a task is chosen and a test of it is left out, which
+            // the view has no command for: the test that is left out, the one that would fail, is not run
+            await api.runProfile('run', [task], [two]);
+            assert.deepEqual([api.failedTests(), api.passedTests()], [[], [one]], 'the task less its second test: failed, passed');
+            await api.runProfile('run', undefined, [one]);
+            assert.deepEqual([api.failedTests(), api.passedTests()], [[two], []], 'everything less the first test: failed, passed');
+            // a test that is switched off is not among what is left of a task, and is run when it is chosen itself
+            const file = path.join(path.dirname(tests), 'task.json');
+            const description = JSON.parse(fs.readFileSync(file, 'utf8'));
+            fs.writeFileSync(file, JSON.stringify({ ...description, disabledTests: ['2'] }, null, 2));
+            fs.writeFileSync(path.join(tests, '3.in'), '1\n5 6\n');
+            fs.writeFileSync(path.join(tests, '3.ans'), '11\n');
+            await api.runProfile('run', [task], [one]);
+            assert.deepEqual([api.failedTests(), api.passedTests()], [[], [three]], 'the task less its first test, the second switched off: failed, passed');
+            await api.runProfile('run', [two], []);
+            assert.deepEqual([api.failedTests(), api.passedTests()], [[two], []], 'the test that is switched off, chosen itself: failed, passed');
+            fs.writeFileSync(file, JSON.stringify(description, null, 2));
+            fs.writeFileSync(answer, '30\n');
+
+            // Testing: Debug Test at Cursor, which calls the Debug profile: the solution is debugged, reading that test
+            if (vscode.extensions.getExtension('ms-python.debugpy') === undefined) {
+                return 'the Debug profile was not started: ms-python.debugpy is not installed in this Visual Studio Code';
+            }
+            const debugged = new Debugged();
+            const sessions: vscode.DebugSession[] = [];
+            const listening = vscode.debug.onDidStartDebugSession(session => {
+                if (session.parentSession === undefined) {
+                    sessions.push(session);
+                }
+            });
+            try {
+                await atCursor(path.join(tests, '2.in'));
+                await execute('testing.debugAtCursor');
+                await until('a debugging session starts', () => sessions.length > 0, 2 * MINUTE);
+                const configuration = sessions[0].configuration;
+                assert.equal(configuration.name, `CHelper: ${task}`, 'the session that was started');
+                assert.ok(Array.isArray(configuration.args) && configuration.args.length === 2 && configuration.args[0] === '<' &&
+                    path.basename(String(configuration.args[1])) === '2.in', `the solution reads the test: ${JSON.stringify(configuration.args)}`);
+                await until('the program ends', () => debugged.ended, 2 * MINUTE);
+                if (debugged.exitCode !== undefined) {
+                    assert.equal(debugged.exitCode, 0, `the program ends well; the debugger said: ${debugged.output.join('').slice(-2000)}`);
+                }
+            } finally {
+                listening.dispose();
+                if (!debugged.ended) {
+                    await vscode.debug.stopDebugging();
+                }
+                debugged.dispose();
+            }
         });
     }
 

@@ -22,6 +22,10 @@ class %InteractorClass% : Interactor {
         solution.toSolution.write("first\n$test".toByteArray())
         solution.toSolution.close()
         val first = solution.fromSolution.readBytes().toString(Charsets.UTF_8)
+        if (runner.failed()) {
+            // the first run threw: there is no second one, and the tester says what was thrown
+            return Verdict(Verdict.VerdictType.RTE, "first run")
+        }
 
         // the second run, the solution started anew, reads "second" and what the first run printed
         val testCases = if (MULTI_TEST) test.trim().split(Regex("\\s+")).first() + "\n" else ""

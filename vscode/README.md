@@ -15,7 +15,7 @@ Open a folder and run **CHelper: Set Up Project**. It asks for the language, wri
 and creates what a new project needs: the templates tasks are made from and the tools that test them
 (for C++ a `CMakeLists.txt`, a tester and an inliner; for Python `tools/chelper.py`; for Rust the tester
 and a small input/output library). Nothing that is there already is written over, and all of it is yours to
-change. You need the toolchain of the language: `cargo`, or `cmake` with a compiler, or `python3`.
+change. You need the toolchain of the language: `cargo`, or `cmake` with a compiler, or `python3` (`python` on Windows).
 
 `chelper.properties` says where things are (`defaultDirectory`, `templatesDirectory`, `archiveDirectory`,
 `outputFile`), and holds the arguments of the build (`cargoArguments`, `cmakeArguments`) or the command that
@@ -54,7 +54,10 @@ runs Python (`pythonCommand`, for instance `pypy3`).
   test can be run by itself, from the view or from its `.in` file. A task runs once at a time: asking
   for a task that is running already, with the button or from the view, waits for that run and shows its
   result instead of starting another. Stopping a run asks the tester to end, so that it can end what it
-  started, and kills what is left two seconds later.
+  started, and kills what is left two seconds later; closing or reloading the window stops the runs that
+  are under way. A run is over when its tester has ended: a program that outlives it does not hold the
+  result back. Running a task from the view with some of its tests left out does not run the tests that
+  are switched off (`disabledTests` of `task.json`); a test that is chosen itself is run either way.
 - **Stress Test** runs the solution on the tests its stress set prints until one fails, and keeps that one
   as a test of the task.
 - **Run Task in Terminal** does the same in a terminal, where you can type: an interactive task with no
@@ -76,11 +79,18 @@ runs Python (`pythonCommand`, for instance `pypy3`).
 ## Archive
 
 - **Archive Tasks** moves solutions to `archive/<year>/<month>/<date> - <contest>/`, with the description
-  and the tests of each, or deletes tasks. A task with an external interactor is archived with the other
-  files of its directory, the program of the problem setters, and gets them back when it is restored. If the project keeps tasks as tests of its library
-  (`enableUnitTests` and `testDirectory` in `chelper.properties`), a task can be archived with its tests,
-  and **Run the Tasks Kept as Tests** runs them all.
-- **Restore Task** makes an archived solution a task again.
+  and the tests of each, or deletes tasks. Every file of the directory of a task is archived with it, as
+  `<task>_<file>` next to the solution (for Rust the files of `src` too), and comes back when the task is
+  restored; directories other than the tests are not kept. A name in the folder of a contest belongs to
+  one task: a task whose file would be written over another archived task, or whose own name is a file of
+  one, is refused, and says what to rename. If the directory of a task cannot be deleted once the task is
+  archived, the task is archived all the same and a warning says which directory to delete. If the
+  project keeps tasks as tests of its library (`enableUnitTests` and `testDirectory` in
+  `chelper.properties`), a task can be archived with its tests, and **Run the Tasks Kept as Tests** runs
+  them all.
+- **Restore Task** makes an archived solution a task again. A task that runs a program of its own as its
+  interactor is restored with a warning that shows the command: it came with the archive, and is run when
+  the task is.
 
 ## Settings
 

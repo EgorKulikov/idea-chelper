@@ -69,13 +69,11 @@ jobs:
           name: plugin
           path: build/distributions/*.zip
 
+  # The extension is packaged where nothing can publish, and published by jobs that only take the package:
+  # what builds it (its compilers, their dependencies) never sees a token or the right to ask for one.
   extension:
     needs: [version, tests]
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      # what the Visual Studio Marketplace takes instead of a token: who this workflow is
-      id-token: write
     env:
       PRE_RELEASE: ${{ needs.version.outputs.beta == 'true' && '--pre-release' || '' }}
     defaults:
@@ -86,26 +84,55 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      # nothing of what is installed runs code of its own in a job that can publish
       - run: npm ci --ignore-scripts
       - run: npm version --no-git-tag-version --allow-same-version ${{ needs.version.outputs.version }}
       - name: Package
         run: npx --yes @vscode/vsce@4.1.1 package --no-dependencies $PRE_RELEASE --out chelper.vsix
-      - name: Publish to the Visual Studio Marketplace
-        if: vars.VSCODE_MARKETPLACE == 'true'
-        # --oidc came with vsce 4: the one the project is developed with is older
-        run: npx --yes @vscode/vsce@4.1.1 publish --oidc --packagePath chelper.vsix
-      - name: Publish to Open VSX
-        env:
-          OVSX_TOKEN: ${{ secrets.OVSX_TOKEN }}
-        if: env.OVSX_TOKEN != ''
-        run: npx ovsx publish chelper.vsix -p "$OVSX_TOKEN" $PRE_RELEASE
       - uses: actions/upload-artifact@v4
         with:
           name: extension
           path: vscode/chelper.vsix
 
+  marketplace:
+    needs: [version, extension]
+    if: vars.VSCODE_MARKETPLACE == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # what the Visual Studio Marketplace takes instead of a token: who this workflow is
+      id-token: write
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v4
+        with:
+          name: extension
+      - name: Publish to the Visual Studio Marketplace
+        # --oidc came with vsce 4: the one the project is developed with is older
+        run: npx --yes @vscode/vsce@4.1.1 publish --oidc --packagePath chelper.vsix
+
+  openvsx:
+    needs: [version, extension]
+    runs-on: ubuntu-latest
+    env:
+      PRE_RELEASE: ${{ needs.version.outputs.beta == 'true' && '--pre-release' || '' }}
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v4
+        with:
+          name: extension
+      - name: Publish to Open VSX
+        env:
+          # ovsx reads the token from here: it is on no command line
+          OVSX_PAT: ${{ secrets.OVSX_TOKEN }}
+        if: env.OVSX_PAT != ''
+        run: npx --yes ovsx@1.5.0 publish chelper.vsix $PRE_RELEASE
+
   release:
+    # the files are attached once the plugin and the package are made, whether or not a store took them
     needs: [version, plugin, extension]
     runs-on: ubuntu-latest
     permissions:

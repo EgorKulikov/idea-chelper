@@ -46,6 +46,10 @@ jobs:
           ./gradlew test buildPlugin :runtime:jar
           -PchelperTestLibrary=kotlin_algo/src/main/kotlin
           -PchelperTestRustCargo="$RUNNER_TEMP/chelper-cargo"
+      # what JetBrains Marketplace will check when the plugin is uploaded: once is enough
+      - name: Verify the plugin
+        if: runner.os == 'Linux'
+        run: ./gradlew verifyPlugin
       - uses: actions/upload-artifact@v4
         if: always()
         with:

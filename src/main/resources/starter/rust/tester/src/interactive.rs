@@ -9,6 +9,8 @@ use std::ffi::OsStr;
 use std::io::{BufRead, Read, Write};
 use std::path::Path;
 use std::process::{ChildStdin, ChildStdout};
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
@@ -20,8 +22,12 @@ const NEXT: &[u8] = b"##chelper next";
 /// The line the interactor is sent after the rest of what the run that was ended printed.
 const END: &[u8] = b"##chelper end\n";
 /// A program that has ended is read to the end of what it said, but not waited for longer than
-/// this: a program it started may hold the other end of the pipe for as long as it likes.
+/// this: a program it started may hold the other end of the pipe for as long as it likes. It is
+/// the reading that is not waited for: what was read is passed on, all of it.
 const DRAIN: Duration = Duration::from_secs(1);
+/// An interactor has this long to end after its input has, and this long more than the time
+/// limit to take what a run printed after the solution of the run ended.
+const AFTER_END: Duration = Duration::from_secs(2);
 /// At most this much of what a program said is kept to be the reason of a verdict.
 const KEPT_LIMIT: usize = 1 << 16;
 
@@ -62,44 +68,87 @@ impl Echo {
     }
 }
 
-/// What a run of the solution printed, once it has ended.
-#[derive(Default)]
-struct Printed {
-    /// The input of the interactor, given back for the next run to print to.
-    to_interactor: Option<ChildStdin>,
-    /// All of it, if it was asked for.
-    output: Vec<u8>,
-    /// Whether it ended in the middle of a line.
-    in_line: bool,
+/// What the thread that writes to the interactor is told. It is the only one that writes there,
+/// for all the runs of a test: a run whose reading is given up takes nothing of the interactor
+/// with it, and an interactor that does not read holds up nobody but this thread.
+enum ToInteractor {
+    /// A run of the solution, the one of that number, printed this.
+    Printed(usize, Vec<u8>),
+    /// What that run printed is read, or is not read any more: what comes of it after this is not
+    /// passed on.
+    Read(usize),
+    /// The line that ends what a run printed.
+    End,
+    /// The end of the input of the interactor.
+    Close,
 }
 
-/// Copies what a run of the solution prints to the interactor, showing it.
-fn hear_solution(from: Option<ChildStdout>, mut to: Option<ChildStdin>, quiet: bool, keep: bool) -> Printed {
+/// Writes to the interactor what it is told to, in that order, to the end: nothing is left out
+/// because it took long. `done` counts the messages other than `Printed` that were dealt with,
+/// which is how the one who sent them knows that all before them is with the interactor.
+fn tell_interactor(mut to: Option<ChildStdin>, told: Receiver<ToInteractor>, done: Arc<AtomicUsize>) {
+    // the run whose output is passed on, and whether it has ended in the middle of a line
+    let mut current = 0;
+    let mut in_line = false;
+    let write = |to: &mut Option<ChildStdin>, data: &[u8]| {
+        // a program that has ended does not read: the rest is for nobody
+        if to.as_mut().is_some_and(|to| to.write_all(data).and_then(|_| to.flush()).is_err()) {
+            *to = None;
+        }
+    };
+    for message in told {
+        match message {
+            ToInteractor::Printed(run, data) => {
+                if run >= current && !data.is_empty() {
+                    in_line = data[data.len() - 1] != b'\n';
+                    write(&mut to, &data);
+                }
+                continue;
+            }
+            ToInteractor::Read(run) => current = run + 1,
+            ToInteractor::End => {
+                // the line is a line of its own, also after a run that did not end its last one
+                if in_line {
+                    write(&mut to, b"\n");
+                }
+                write(&mut to, END);
+                in_line = false;
+            }
+            ToInteractor::Close => to = None,
+        }
+        done.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+/// Reads what a run of the solution prints, showing it, keeping it if that is asked for, and
+/// handing it to the thread that writes to the interactor, if there is one. It ends at the end
+/// of what the run prints, or when it is told to stop and something still comes.
+fn hear_solution(
+    from: Option<ChildStdout>,
+    to: Option<(usize, Sender<ToInteractor>)>,
+    quiet: bool,
+    kept: Option<Arc<Mutex<Vec<u8>>>>,
+    stop: Arc<AtomicBool>,
+) {
     let mut echo = Echo { mark: "> ", quiet, line: Vec::new(), printed: 0 };
-    let mut printed = Printed::default();
     let mut buffer = [0; 4096];
     if let Some(mut from) = from {
         while let Ok(size) = from.read(&mut buffer) {
-            if size == 0 {
+            if size == 0 || stop.load(Ordering::SeqCst) {
                 break;
             }
             echo.add(&buffer[..size]);
-            printed.in_line = buffer[size - 1] != b'\n';
-            if keep {
-                printed.output.extend_from_slice(&buffer[..size]);
+            if let Some(kept) = &kept {
+                kept.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).extend_from_slice(&buffer[..size]);
             }
-            if let Some(target) = to.as_mut() {
-                // a program that has ended does not read; what is said to it is still read here, so
-                // that the one saying it is not left waiting
-                if target.write_all(&buffer[..size]).and_then(|_| target.flush()).is_err() {
-                    to = None;
-                }
+            if let Some((run, to)) = &to {
+                let _ = to.send(ToInteractor::Printed(*run, buffer[..size].to_vec()));
             }
         }
     }
-    echo.finish();
-    printed.to_interactor = to;
-    printed
+    if !stop.load(Ordering::SeqCst) {
+        echo.finish();
+    }
 }
 
 /// What the interactor does, as the thread that reads what it prints sees it.
@@ -160,9 +209,62 @@ fn hear_interactor(from: Option<ChildStdout>, events: Sender<Event>) {
     let _ = events.send(Event::Silent);
 }
 
-/// Reads what a program says to the end, keeping the start or the end of it; with `show` what it
-/// says is also shown: as it comes on the error stream, or line by line with the rest.
-fn overhear(from: Option<impl Read>, kept: &Mutex<Vec<u8>>, keep_end: bool, show: Option<bool>) {
+/// Reads what an interactor says on its error stream to the end, keeping the start of it, and
+/// with `show` passing it on as it comes.
+fn overhear(from: Option<impl Read>, kept: &Mutex<Vec<u8>>, show: bool) {
+    let mut buffer = [0; 4096];
+    let Some(mut from) = from else {
+        return;
+    };
+    while let Ok(size) = from.read(&mut buffer) {
+        if size == 0 {
+            break;
+        }
+        if show {
+            let mut errors = std::io::stderr().lock();
+            let _ = errors.write_all(&buffer[..size]).and_then(|_| errors.flush());
+        }
+        let mut kept = kept.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let room = KEPT_LIMIT.saturating_sub(kept.len()).min(size);
+        kept.extend_from_slice(&buffer[..room]);
+    }
+}
+
+/// The last three lines a testing tool printed that are not empty, each no longer than is shown:
+/// the reason if it does not accept.
+#[derive(Default)]
+struct LastLines {
+    lines: VecDeque<String>,
+    /// The line that is being printed: its start, which is all that is ever shown of it.
+    line: Vec<u8>,
+}
+
+impl LastLines {
+    fn add(&mut self, data: &[u8]) {
+        for &c in data {
+            if c == b'\n' {
+                self.end_line();
+            } else if self.line.len() < 4 * PRINT_LIMIT + 4 {
+                self.line.push(c);
+            }
+        }
+    }
+
+    fn end_line(&mut self) {
+        let line = String::from_utf8_lossy(&self.line).trim_end().to_string();
+        self.line.clear();
+        if !line.is_empty() {
+            self.lines.push_back(trimmed(&line));
+            if self.lines.len() > 3 {
+                self.lines.pop_front();
+            }
+        }
+    }
+}
+
+/// Reads what a testing tool prints to the end, keeping the last lines of it, and with `show`
+/// showing it line by line.
+fn watch_tool(from: Option<impl Read>, last: &Mutex<LastLines>, show: bool) {
     let mut buffer = [0; 4096];
     let mut line = Vec::new();
     let Some(mut from) = from else {
@@ -172,38 +274,22 @@ fn overhear(from: Option<impl Read>, kept: &Mutex<Vec<u8>>, keep_end: bool, show
         if size == 0 {
             break;
         }
-        match show {
-            Some(true) => {
-                let mut errors = std::io::stderr().lock();
-                let _ = errors.write_all(&buffer[..size]).and_then(|_| errors.flush());
-            }
-            Some(false) => {
-                for &c in &buffer[..size] {
-                    if c == b'\n' {
-                        say(String::from_utf8_lossy(&line).trim_end_matches('\r'));
-                        line.clear();
-                    } else {
-                        line.push(c);
-                    }
+        if show {
+            for &c in &buffer[..size] {
+                if c == b'\n' {
+                    say(String::from_utf8_lossy(&line).trim_end_matches('\r'));
+                    line.clear();
+                } else {
+                    line.push(c);
                 }
             }
-            None => {}
         }
-        let mut kept = kept.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        if keep_end {
-            kept.extend_from_slice(&buffer[..size]);
-            if kept.len() > 2 * KEPT_LIMIT {
-                let extra = kept.len() - KEPT_LIMIT;
-                kept.drain(..extra);
-            }
-        } else {
-            let room = KEPT_LIMIT.saturating_sub(kept.len()).min(size);
-            kept.extend_from_slice(&buffer[..room]);
-        }
+        last.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).add(&buffer[..size]);
     }
     if !line.is_empty() {
         say(String::from_utf8_lossy(&line));
     }
+    last.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).end_line();
 }
 
 /// Waits for a thread that reads what a program that has ended said, but not for long, see
@@ -270,7 +356,9 @@ fn run_with_console(task: &Task) -> Verdict {
     say(format!("{BLUE}The task has no interactor: type what the solution is to read; @@@ ends it{DEF}"));
     let from_solution = solution.take_output();
     let mut to_solution = solution.take_input();
-    let shown = std::thread::spawn(move || hear_solution(from_solution, None, quiet, false));
+    let stop = Arc::new(AtomicBool::new(false));
+    let told = stop.clone();
+    let shown = std::thread::spawn(move || hear_solution(from_solution, None, quiet, None, told));
     while !solution.wait_for(Some(0)) {
         let line = match Console::line(Duration::from_millis(20)) {
             Typed::Line(line) => line,
@@ -291,7 +379,10 @@ fn run_with_console(task: &Task) -> Verdict {
     if !ended {
         solution.stop();
     }
-    wait_briefly(shown);
+    // something the solution started may still hold what it printed to: not waited for long
+    if wait_briefly(shown).is_none() {
+        stop.store(true, Ordering::SeqCst);
+    }
     if !solution.description.is_empty() {
         task.reset_colours();
     }
@@ -312,14 +403,19 @@ struct Run {
     solution: Process,
     /// What is sent here the solution reads; with it gone its input ends.
     to_solution: Option<Sender<Vec<u8>>>,
-    /// The thread that reads what it prints, until what it read is taken.
-    heard: Option<JoinHandle<Printed>>,
+    /// The thread that reads what it prints, until that is all read or given up.
+    heard: Option<JoinHandle<()>>,
+    /// What it printed, if that is kept: the output of the test, if this is the last run.
+    printed: Arc<Mutex<Vec<u8>>>,
+    /// Tells the thread that reads what it prints that nothing more is wanted of it.
+    stop: Arc<AtomicBool>,
     started: Instant,
 }
 
 impl Run {
-    /// Starts the solution anew; what it prints goes to the interactor.
-    fn start(task: &Task, to_interactor: Option<ChildStdin>, keep: bool) -> Run {
+    /// Starts the solution anew; what it prints goes to the interactor, as the output of the run
+    /// of that number.
+    fn start(task: &Task, number: usize, to_interactor: Sender<ToInteractor>, keep: bool) -> Run {
         let mut solution = Process::start(&task.solution, &[], Stream::Pipe, Stream::Pipe, task.solution_errors());
         let (from_solution, mut input) = (solution.take_output(), solution.take_input());
         let quiet = task.quiet;
@@ -332,10 +428,16 @@ impl Run {
                 }
             }
         });
+        let printed = Arc::new(Mutex::new(Vec::new()));
+        let stop = Arc::new(AtomicBool::new(false));
+        let (kept, told) = (keep.then(|| printed.clone()), stop.clone());
+        let to = Some((number, to_interactor));
         Run {
             solution,
             to_solution: Some(to_solution),
-            heard: Some(std::thread::spawn(move || hear_solution(from_solution, to_interactor, quiet, keep))),
+            heard: Some(std::thread::spawn(move || hear_solution(from_solution, to, quiet, kept, told))),
+            printed,
+            stop,
             started: Instant::now(),
         }
     }
@@ -368,23 +470,16 @@ fn of_run(named: bool, number: usize, text: &str) -> String {
     }
 }
 
-/// Sends the interactor the line that ends what a run printed, in a thread of its own: an
-/// interactor that does not read holds up nothing else, and the limits go on being watched.
-/// The thread gives the input of the interactor back, for the next run to print to.
-fn end_run(to_interactor: Option<ChildStdin>, in_line: bool) -> JoinHandle<Option<ChildStdin>> {
-    std::thread::spawn(move || {
-        let mut to_interactor = to_interactor?;
-        if in_line {
-            to_interactor.write_all(b"\n").ok()?;
-        }
-        to_interactor.write_all(END).and_then(|_| to_interactor.flush()).ok()?;
-        Some(to_interactor)
-    })
-}
-
 /// Runs the solution against an interactor: a part of the task or a program of the problem
 /// setters. The tester is between the two, and starts the solution again when the interactor
 /// asks for it.
+///
+/// The time of a run is taken when its solution ends. What the run printed is then read to its
+/// end, for no longer than `DRAIN` if something the solution started holds on to it, and all that
+/// was read is handed to the interactor, however slowly it takes it: that is the business of the
+/// interactor, which has the time limit and `AFTER_END` after the solution ended to take it, the
+/// line that ends the run too if it asked for the next one, and `AFTER_END` to end once its input
+/// has. One that does not "did not end after the solution had".
 fn run_with_interactor(task: &Task, input: &Path, answer: &Path, output: &Path) -> Verdict {
     let quiet = task.quiet;
     let twice = matches!(task.interaction, Interaction::RunTwice(_));
@@ -403,35 +498,52 @@ fn run_with_interactor(task: &Task, input: &Path, answer: &Path, output: &Path) 
         }
         _ => unreachable!("the task has no interactor"),
     };
+    if let Some(program) = &interactor.not_started {
+        return Verdict::new(Kind::WrongAnswer, format!("the interactor could not be started: {program}"));
+    }
     let (sender, events) = std::sync::mpsc::channel();
     let from_interactor = interactor.take_output();
     std::thread::spawn(move || hear_interactor(from_interactor, sender));
     // what the interactor says to you is shown as it comes, and is the reason if it does not accept
     let reason = Arc::new(Mutex::new(Vec::new()));
     let (errors, said) = (interactor.take_errors(), reason.clone());
-    let overheard = std::thread::spawn(move || overhear(errors, &said, false, (!quiet).then_some(true)));
+    let overheard = std::thread::spawn(move || overhear(errors, &said, !quiet));
+    // the one thread that writes to the interactor, and how many of the messages that are not
+    // what a run printed it was sent and has dealt with: with the two equal, all is with the
+    // interactor that was to be
+    let (to_interactor, told) = std::sync::mpsc::channel();
+    let done = Arc::new(AtomicUsize::new(0));
+    let (to, dealt) = (interactor.take_input(), done.clone());
+    std::thread::spawn(move || tell_interactor(to, told, dealt));
+    let mut sent = 0;
+    let mut tell = |message: ToInteractor| {
+        sent += 1;
+        let _ = to_interactor.send(message);
+        sent
+    };
 
-    let mut run = Run::start(task, interactor.take_input(), twice);
     let mut number = 1;
+    let mut run = Run::start(task, number, to_interactor.clone(), twice);
     // the runs are told apart if there are to be several, or once there are
     let named = |number: usize| twice || number > 1;
     let mut echo = Echo { mark: "< ", quiet, line: Vec::new(), printed: 0 };
     // the sum of the runs
     let mut milliseconds = 0;
-    // what the run that ended last left
-    let mut printed = Printed::default();
-    // when the solution of the run ended, and when the run did, all it printed read, while no
-    // other is started
+    // when the solution of the run ended: that is the time of the run
     let mut exited: Option<Instant> = None;
-    let mut ended: Option<Instant> = None;
+    // what the run printed is read, to its end or for as long as it is waited for, and the
+    // interactor is to be told nothing more of it: the number of that message
+    let mut read: Option<usize> = None;
+    // what the last run printed, as far as it was read
+    let mut printed = Vec::new();
     // the run crashed or took too long: no other is started after it
     let mut failed: Option<Kind> = None;
     // The interactor asked for the next run, which is not started yet. What it says after that is
     // not listened to until the run is started: it is for that run, and the interactor may
     // itself be gone by then.
     let mut next_asked = false;
-    // the line that ends the run is on its way to the interactor
-    let mut ending: Option<JoinHandle<Option<ChildStdin>>> = None;
+    // the line that ends the run is on its way to the interactor: the number of that message
+    let mut ending: Option<usize> = None;
     let mut silent = false;
     // when the input of the interactor was ended, and when the interactor itself did
     let mut closed: Option<Instant> = None;
@@ -455,14 +567,10 @@ fn run_with_interactor(task: &Task, input: &Path, answer: &Path, output: &Path) 
                 run.send(said);
             }
             Some(Event::Next) => {
-                if let Some(kind) = failed {
-                    // there is no next run after one that failed
-                    verdict = Some(Verdict::new(kind, of_run(named(number), number, &run.solution.description)));
-                    break;
-                }
-                if closed.is_some() {
-                    let waited = seconds(task.time_limit);
-                    let message = format!("the interactor asked for run {} too late: its input was ended {waited}s after run {number} ended", number + 1);
+                if closed.is_some() && failed.is_none() {
+                    let message = format!(
+                        "##chelper next came too late: run {number} had ended more than a time limit before, and the interactor was given the end of its input"
+                    );
                     verdict = Some(Verdict::new(Kind::WrongAnswer, message));
                     break;
                 }
@@ -477,86 +585,92 @@ fn run_with_interactor(task: &Task, input: &Path, answer: &Path, output: &Path) 
             }
             None => {}
         }
-        if ended.is_none() && run.solution.wait_for(Some(0)) {
-            let exited = *exited.get_or_insert_with(Instant::now);
+        if exited.is_none() && run.solution.wait_for(Some(0)) {
+            let took = run.started.elapsed().as_millis() as u64;
+            exited = Some(Instant::now());
+            milliseconds += took;
+            if !run.solution.description.is_empty() {
+                failed = Some(Kind::RuntimeError);
+            } else if took > task.time_limit {
+                failed = Some(Kind::TimeLimit);
+            }
+        }
+        if let (Some(kind), true) = (failed, next_asked) {
+            // there is no next run after one that failed: how it ended is for the tester to say
+            verdict = Some(Verdict::new(kind, of_run(named(number), number, &run.solution.description)));
+            break;
+        }
+        if let (Some(exited), None) = (exited, read) {
             // all it printed is read first; a program it started may keep that from ever ending
-            let read = run.heard.as_ref().is_none_or(|heard| heard.is_finished());
-            if read || exited.elapsed() > DRAIN {
-                let took = exited.duration_since(run.started).as_millis() as u64;
-                milliseconds += took;
-                let heard = run.heard.take().filter(|_| read);
-                printed = heard.and_then(|heard| heard.join().ok()).unwrap_or_default();
-                ended = Some(Instant::now());
-                if !run.solution.description.is_empty() {
-                    failed = Some(Kind::RuntimeError);
-                } else if took > task.time_limit {
-                    failed = Some(Kind::TimeLimit);
+            let all = run.heard.as_ref().is_none_or(|heard| heard.is_finished());
+            if all || exited.elapsed() > DRAIN {
+                run.stop.store(true, Ordering::SeqCst);
+                if let Some(heard) = run.heard.take().filter(|_| all) {
+                    let _ = heard.join();
                 }
-                if let Some(kind) = failed {
-                    if next_asked {
-                        verdict = Some(Verdict::new(kind, of_run(named(number), number, &run.solution.description)));
-                        break;
-                    }
-                    // the interactor has the last word, as it has when there is one run
-                    printed.to_interactor = None;
-                    closed = ended;
-                }
+                printed = std::mem::take(&mut *run.printed.lock().unwrap_or_else(|poisoned| poisoned.into_inner()));
+                read = Some(tell(ToInteractor::Read(number)));
             }
         }
         let interactor_ended = interactor.wait_for(Some(0));
         if interactor_ended && gone.is_none() {
             gone = Some(Instant::now());
         }
-        if ended.is_some() && next_asked {
-            // the rest of what the run printed is with the interactor: now the line that ends it,
-            // and then the next run, also for an interactor that has ended since it asked
-            let sent = ending.take().unwrap_or_else(|| end_run(printed.to_interactor.take(), printed.in_line));
-            if sent.is_finished() {
-                number += 1;
-                if !quiet {
-                    say(format!("--- run {number} ---"));
+        // all that the run printed and was read is with the interactor, or with nobody if the
+        // interactor has ended
+        let dealt = done.load(Ordering::SeqCst);
+        let delivered = read.is_some_and(|read| dealt >= read);
+        if delivered && next_asked {
+            // now the line that ends the run, and then the next run, also for an interactor that
+            // has ended since it asked
+            match ending {
+                None => ending = Some(tell(ToInteractor::End)),
+                Some(ending) if dealt < ending => {}
+                Some(_) => {
+                    number += 1;
+                    if !quiet {
+                        say(format!("--- run {number} ---"));
+                    }
+                    run = Run::start(task, number, to_interactor.clone(), twice);
+                    next_asked = false;
+                    ending = None;
+                    exited = None;
+                    read = None;
+                    continue;
                 }
-                run = Run::start(task, sent.join().ok().flatten(), twice);
-                next_asked = false;
-                exited = None;
-                ended = None;
-            } else {
-                ending = Some(sent);
             }
         }
-        if let Some(at) = ended {
+        if let Some(exited) = exited {
             // what the interactor printed last is read before it is over; not waited for long if a
             // program it started still holds its output
-            if !next_asked && interactor_ended && (silent || gone.is_some_and(|gone| gone.elapsed() > DRAIN)) {
+            if read.is_some() && !next_asked && interactor_ended && (silent || gone.is_some_and(|gone| gone.elapsed() > DRAIN)) {
                 break;
             }
-            let patience = Duration::from_millis(task.time_limit.max(2000));
-            match closed {
-                // an interactor that does not read the line that ends the run is not waited for
-                None if next_asked => {
-                    if at.elapsed() > patience {
-                        interactor.stop();
-                        verdict = Some(Verdict::new(Kind::WrongAnswer, "the interactor did not end"));
-                        break;
-                    }
-                }
-                // an interactor that waits for the end of its input gets it, but not at once: it
-                // may yet ask for the next run, and is then sent the line that ends this one
-                None if at.elapsed() > Duration::from_millis(task.time_limit) => {
-                    printed.to_interactor = None;
+            let not_ended = match closed {
+                // An interactor that waits for the end of its input gets it once it has all the
+                // run printed: at once after a run that failed, otherwise not before a time limit
+                // has passed, as it may yet ask for the next run and is then sent the line that
+                // ends this one.
+                None if delivered && !next_asked && (failed.is_some() || exited.elapsed() > Duration::from_millis(task.time_limit)) => {
+                    tell(ToInteractor::Close);
                     closed = Some(Instant::now());
+                    false
                 }
-                Some(at) if !interactor_ended && at.elapsed() > patience => {
-                    interactor.stop();
-                    verdict = Some(match failed {
-                        Some(kind) => Verdict::new(kind, of_run(named(number), number, &run.solution.description)),
-                        None => Verdict::new(Kind::WrongAnswer, "the interactor did not end"),
-                    });
-                    break;
-                }
-                _ => {}
+                // it has not taken what the run printed, or the line that ends the run
+                None => exited.elapsed() > Duration::from_millis(task.time_limit) + AFTER_END,
+                Some(closed) => !interactor_ended && closed.elapsed() > AFTER_END,
+            };
+            if not_ended {
+                interactor.stop();
+                verdict = Some(match failed {
+                    // what the solution did wrong comes first: an interactor may well wait for
+                    // ever for one that crashed
+                    Some(kind) => Verdict::new(kind, of_run(named(number), number, &run.solution.description)),
+                    None => Verdict::new(Kind::WrongAnswer, "the interactor did not end after the solution had"),
+                });
+                break;
             }
-        } else if exited.is_none() && run.started.elapsed() > Duration::from_millis(task.kill_limit()) {
+        } else if run.started.elapsed() > Duration::from_millis(task.kill_limit()) {
             run.solution.stop();
             let took = run.started.elapsed().as_millis() as u64;
             milliseconds += took;
@@ -570,9 +684,11 @@ fn run_with_interactor(task: &Task, input: &Path, answer: &Path, output: &Path) 
     run.solution.stop();
     // a run that was stopped: what it printed is of no use, and is not waited for long
     if let Some(heard) = run.heard.take() {
-        wait_briefly(heard);
+        if wait_briefly(heard).is_none() {
+            run.stop.store(true, Ordering::SeqCst);
+        }
     }
-    drop(printed.to_interactor.take());
+    tell(ToInteractor::Close);
     echo.finish();
     wait_briefly(overheard);
     if verdict.is_some() || failed.is_some() {
@@ -589,7 +705,7 @@ fn run_with_interactor(task: &Task, input: &Path, answer: &Path, output: &Path) 
         Verdict::new(kind, of_run(named(number), number, &run.solution.description))
     } else if twice {
         // what the last run printed is the output of the test, and is kept only now
-        match std::fs::write(output, &printed.output) {
+        match std::fs::write(output, &printed) {
             Ok(()) => check(task, input, answer, output),
             Err(error) => Verdict::new(Kind::RuntimeError, format!("{} could not be written: {error}", output.display())),
         }
@@ -612,11 +728,13 @@ fn run_tool(task: &Task, command: &[String], input: &Path, answer: &Path) -> Ver
     let test = Stream::File(input.to_path_buf());
     // what it prints and what it says on the error stream come through one pipe, in their order
     let mut tool = Process::start_in(Some(&task.directory), &program, &arguments, test, Stream::Pipe, Stream::ToOutput);
+    if let Some(program) = &tool.not_started {
+        return Verdict::new(Kind::WrongAnswer, format!("the testing tool could not be started: {program}"));
+    }
     // it is shown, and the end of it is the reason if the tool does not accept
-    let printed = Arc::new(Mutex::new(Vec::new()));
-    let show = (!task.quiet).then_some(false);
-    let (output, kept) = (tool.take_merged(), printed.clone());
-    let shown = std::thread::spawn(move || overhear(output, &kept, true, show));
+    let printed = Arc::new(Mutex::new(LastLines::default()));
+    let (output, last, show) = (tool.take_merged(), printed.clone(), !task.quiet);
+    let shown = std::thread::spawn(move || watch_tool(output, &last, show));
     // it runs the solution, perhaps many times, and does work of its own
     let limit = 10 * task.time_limit + 10000;
     let finished = tool.wait_for(Some(limit));
@@ -628,10 +746,9 @@ fn run_tool(task: &Task, command: &[String], input: &Path, answer: &Path) -> Ver
     let mut verdict = if !finished {
         Verdict::new(Kind::TimeLimit, format!("the testing tool was stopped after {}s", seconds(milliseconds)))
     } else if !tool.description.is_empty() {
-        let text = text_of(&printed);
-        let mut last: Vec<&str> = text.lines().map(str::trim_end).filter(|line| !line.is_empty()).rev().take(3).collect();
-        last.reverse();
-        let said = first_lines(&last.join("\n"));
+        // its last three lines that say something, each as long as is shown
+        let last = printed.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let said = last.lines.iter().map(String::as_str).collect::<Vec<_>>().join("\n");
         let said = if said.is_empty() { format!("testing tool: {}", tool.description) } else { said };
         Verdict::new(Kind::WrongAnswer, said)
     } else {

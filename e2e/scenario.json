@@ -249,7 +249,7 @@
         "edits": [
           {
             "find": "def solve():\n    \n",
-            "replace": "def solve():\n    mode = input()\n    n = int(input())\n    print(n * 2 if mode == \"first\" else n + 1)\n"
+            "replace": "def solve():\n    mode = input()\n    n = int(input())\n    if mode == \"first\" and n == 77:\n        while True:\n            pass\n    if mode != \"first\" and n == 90:\n        sys.exit(3)\n    print(n * 2 if mode == \"first\" else n + 1)\n"
           }
         ]
       },
@@ -260,7 +260,7 @@
         "edits": [
           {
             "find": "void solve() {\n    \n",
-            "replace": "void solve() {\n    string mode;\n    long long n;\n    cin >> mode >> n;\n    cout << (mode == \"first\" ? n * 2 : n + 1) << \"\\n\";\n"
+            "replace": "void solve() {\n    string mode;\n    long long n;\n    cin >> mode >> n;\n    if (mode == \"first\" && n == 77) {\n        volatile long long spin = 0;\n        for (;;) {\n            spin = spin + 1;\n        }\n    }\n    if (mode != \"first\" && n == 90) {\n        exit(3);\n    }\n    cout << (mode == \"first\" ? n * 2 : n + 1) << \"\\n\";\n"
           }
         ]
       },
@@ -271,7 +271,7 @@
         "edits": [
           {
             "find": "_data: &mut PreCalc) {\n    \n",
-            "replace": "_data: &mut PreCalc) {\n    let mode: String = input.read();\n    let n: i64 = input.read();\n    out.println(if mode == \"first\" { n * 2 } else { n + 1 });\n"
+            "replace": "_data: &mut PreCalc) {\n    let mode: String = input.read();\n    let n: i64 = input.read();\n    if mode == \"first\" && n == 77 {\n        loop {\n            std::thread::sleep(std::time::Duration::from_millis(10));\n        }\n    }\n    if mode != \"first\" && n == 90 {\n        std::process::exit(3);\n    }\n    out.println(if mode == \"first\" { n * 2 } else { n + 1 });\n"
           }
         ]
       }
@@ -299,6 +299,29 @@
         "has": [
           "Wrong Answer"
         ]
+      },
+      {
+        "name": "run twice, with a second run that ends with an error",
+        "input": "45\n",
+        "stale": "left by an earlier run\n",
+        "passes": false,
+        "has": [
+          "Runtime Error",
+          "run 2: exit code 3"
+        ],
+        "out": null
+      },
+      {
+        "name": "run twice, with a first run that never ends",
+        "timeLimit": 500,
+        "input": "77\n",
+        "stale": "left by an earlier run\n",
+        "passes": false,
+        "has": [
+          "Time Limit",
+          "run 1: stopped after "
+        ],
+        "out": null
       },
       {
         "name": "an interactor that has the solution started again",
@@ -329,12 +352,77 @@
         ]
       },
       {
-        "name": "an external interactor that rejects",
+        "name": "a task with the parts of both an interactor and two runs",
+        "parts": [
+          "run_twice"
+        ],
+        "is": "RUN_TWICE",
+        "passes": true,
+        "has": [
+          "The task has ",
+          " is not",
+          "--- run 2 ---"
+        ],
+        "out": "11\n"
+      },
+      {
+        "name": "an interactor that asks for the next run too late",
+        "create": {
+          "name": "E. Late",
+          "directory": "e_late",
+          "interactive": true
+        },
+        "interaction": "CUSTOM",
+        "command": "",
+        "timeLimit": 500,
+        "part": {
+          "python": {
+            "file": "tasks/{task}/interactor.py",
+            "text": "import sys\nimport time\n\n\ndef main():\n    with open(sys.argv[1]) as file:\n        n = int(file.read())\n    print(\"first\")\n    print(n, flush=True)\n    input()\n    # the solution has ended by now; one time limit later this program is given the end of its input\n    time.sleep(1.5)\n    try:\n        print(\"##chelper next\", flush=True)\n    except OSError:\n        pass\n\n\nif __name__ == \"__main__\":\n    main()\n"
+          },
+          "cpp": {
+            "file": "tasks/{task}/interactor.cpp",
+            "text": "#include <chrono>\n#include <fstream>\n#include <iostream>\n#include <thread>\n\nusing namespace std;\n\nint main(int argc, char** argv) {\n    if (argc < 2) {\n        return 3;\n    }\n    ifstream input(argv[1]);\n    long long n;\n    input >> n;\n    cout << \"first\\n\" << n << endl;\n    long long doubled;\n    cin >> doubled;\n    // the solution has ended by now; one time limit later this program is given the end of its input\n    this_thread::sleep_for(chrono::milliseconds(1500));\n    cout << \"##chelper next\" << endl;\n    return 0;\n}\n"
+          },
+          "rust": {
+            "file": "tasks/{task}/src/bin/{task}_interactor.rs",
+            "text": "use std::io::{BufRead, Write};\n\nfn main() {\n    let arguments: Vec<String> = std::env::args().collect();\n    let n: i64 = std::fs::read_to_string(&arguments[1]).unwrap().trim().parse().unwrap();\n    println!(\"first\\n{}\", n);\n    std::io::stdout().flush().unwrap();\n    let mut line = String::new();\n    std::io::stdin().lock().read_line(&mut line).unwrap();\n    // the solution has ended by now; one time limit later this program is given the end of its input\n    std::thread::sleep(std::time::Duration::from_millis(1500));\n    let mut out = std::io::stdout();\n    let _ = writeln!(out, \"##chelper next\");\n    let _ = out.flush();\n}\n"
+          }
+        },
+        "passes": false,
+        "has": [
+          "Wrong Answer",
+          "##chelper next came too late: run 1 had ended more than a time limit before, and the interactor was given the end of its input"
+        ]
+      },
+      {
+        "name": "an external interactor whose command has a quote that is not closed",
         "create": {
           "name": "D. Judge",
           "directory": "d_judge",
           "interactive": true
         },
+        "interaction": "EXTERNAL",
+        "command": "judge 'not closed {input}",
+        "passes": false,
+        "has": [
+          "Wrong Answer",
+          "externalInteractor of task.json is not a command: no closing quotation"
+        ]
+      },
+      {
+        "name": "an external interactor that cannot be started",
+        "interaction": "EXTERNAL",
+        "command": "chelper-no-such-interactor {input}",
+        "passes": false,
+        "has": [
+          "Wrong Answer",
+          "the interactor could not be started: ",
+          "chelper-no-such-interactor"
+        ]
+      },
+      {
+        "name": "an external interactor that rejects",
         "interaction": "EXTERNAL",
         "command": "python3 judge.py {input}",
         "files": [
@@ -364,10 +452,34 @@
         "needs": [
           "python3"
         ],
+        "stale": "left by an earlier run\n",
         "passes": true,
         "has": [
           "the tool is content with 10"
-        ]
+        ],
+        "out": null
+      },
+      {
+        "name": "a testing tool that fails",
+        "interaction": "EXTERNAL",
+        "command": "python3 unhappy.py {solution}",
+        "files": [
+          {
+            "file": "unhappy.py",
+            "text": "import sys\n\nprint(\"the tool looked at the test\")\nprint(\"\")\nprint(\"the tool saw nothing it liked\")\nprint(\"the tool is not content\")\nsys.exit(1)\n"
+          }
+        ],
+        "needs": [
+          "python3"
+        ],
+        "stale": "left by an earlier run\n",
+        "passes": false,
+        "has": [
+          "Wrong Answer",
+          "the tool saw nothing it liked",
+          "the tool is not content"
+        ],
+        "out": null
       }
     ]
   }

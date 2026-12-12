@@ -20,7 +20,7 @@
 //      Without, it is an interactor as the part below is. {input}, {output} and {answer} are the test,
 //      a file it may write to and the answer of the test; an interactor whose command has none of
 //      them gets the three at its end. A program named with a path is looked for in the directory
-//      of the task, and PYTHONUNBUFFERED=1 is set for it.
+//      of the task, and PYTHONUNBUFFERED=1 is set for it, and for it only.
 //   2. run_twice.cpp, an interactor (below) for a task whose solution is run several times. When it
 //      accepts, what the last run of the solution printed is the output of the test: it is checked by
 //      the checker, or against the answer, and left in tests/<name>.out.
@@ -102,6 +102,19 @@ struct Stream {
 };
 
 #ifdef _WIN32
+
+/// What the system said of what went wrong last.
+static std::string system_error() {
+    DWORD code = GetLastError();
+    char text[256];
+    DWORD length = FormatMessageA(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, nullptr, code, 0, text,
+                                  sizeof(text), nullptr);
+    while (length > 0 && (text[length - 1] == '\n' || text[length - 1] == '\r' || text[length - 1] == ' ' ||
+                          text[length - 1] == '.')) {
+        length--;
+    }
+    return length > 0 ? std::string(text, length) : "error " + std::to_string(code);
+}
 
 using Handle = HANDLE;
 static const Handle NO_HANDLE = nullptr;
@@ -216,21 +229,54 @@ public:
             line += (line.empty() ? "" : " ") + quoted(argument);
         }
         PROCESS_INFORMATION information{};
+        // why it could not be started, if it could not
+        std::string why;
+        // a program of the problem setters: if it is a Python one, what it prints is to come when it
+        // is printed and in that order. It alone is told so, not what the tester starts otherwise
+        std::string environment;
         if (group) {
+            char* inherited_environment = GetEnvironmentStringsA();
+            for (const char* entry = inherited_environment; entry != nullptr && *entry != 0;
+                 entry += std::strlen(entry) + 1) {
+                if (_strnicmp(entry, "PYTHONUNBUFFERED=", 17) != 0) {
+                    environment.append(entry, std::strlen(entry) + 1);
+                }
+            }
+            if (inherited_environment != nullptr) {
+                FreeEnvironmentStringsA(inherited_environment);
+            }
+            environment += "PYTHONUNBUFFERED=1";
+            environment.append(2, '\0');
             // what is in a job ends with it, and the job ends with the tester
             job = CreateJobObjectA(nullptr, nullptr);
             if (job != NO_HANDLE) {
                 JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
                 limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
                 SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof(limits));
+            } else {
+                why = "no job for it: " + system_error();
             }
         }
-        started = CreateProcessA(nullptr, line.data(), nullptr, nullptr, TRUE, job != NO_HANDLE ? CREATE_SUSPENDED : 0,
-                                 nullptr, directory.empty() ? nullptr : directory.c_str(), &startup,
-                                 &information) != 0;
-        if (started && job != NO_HANDLE) {
-            AssignProcessToJobObject(job, information.hProcess);
-            ResumeThread(information.hThread);
+        if (why.empty()) {
+            started = CreateProcessA(nullptr, line.data(), nullptr, nullptr, TRUE, group ? CREATE_SUSPENDED : 0,
+                                     group ? environment.data() : nullptr,
+                                     directory.empty() ? nullptr : directory.c_str(), &startup, &information) != 0;
+            if (!started) {
+                why = system_error();
+            }
+        }
+        if (started && group) {
+            // a program that is not in its job would not be stopped with what it starts: it is not run
+            if (AssignProcessToJobObject(job, information.hProcess)) {
+                ResumeThread(information.hThread);
+            } else {
+                why = "it was not put into its job: " + system_error();
+                TerminateProcess(information.hProcess, 1);
+                WaitForSingleObject(information.hProcess, INFINITE);
+                CloseHandle(information.hProcess);
+                CloseHandle(information.hThread);
+                started = false;
+            }
         }
         for (Handle handle : opened) {
             if (handle != INVALID_HANDLE_VALUE && handle != NO_HANDLE) {
@@ -241,7 +287,8 @@ public:
             process = information.hProcess;
             CloseHandle(information.hThread);
         } else {
-            description = "it could not be started: " + command[0];
+            not_started = command[0] + " (" + why + ")";
+            description = "it could not be started: " + not_started;
             finished = true;
         }
     }
@@ -303,6 +350,8 @@ public:
     int exit_code = -1;
     /// Empty for a program that ended well, otherwise how it ended.
     std::string description;
+    /// For a program that could not be started: the program and, in brackets, what the system said.
+    std::string not_started;
 
 private:
     Handle process = NO_HANDLE;
@@ -385,7 +434,7 @@ static void close_handle(Handle& handle) {
 /// Reads from a pipe; 0 at its end. A thread that is to end, see Pump, does not wait for what
 /// may never come: it looks at `stop` every now and then.
 static long read_handle(Handle handle, char* buffer, size_t size, const std::atomic<bool>* stop = nullptr) {
-    while (true) {
+    while (handle != NO_HANDLE) {
         if (stop != nullptr) {
             if (*stop) {
                 return 0;
@@ -401,6 +450,7 @@ static long read_handle(Handle handle, char* buffer, size_t size, const std::ato
         }
         return done < 0 ? 0 : (long) done;
     }
+    return 0;
 }
 
 /// Writes to a pipe, whose end on this side does not block: it is waited for here, see read_handle.
@@ -427,8 +477,11 @@ static bool write_handle(Handle handle, const char* data, size_t size, const std
     return true;
 }
 
-/// The group of programs that is stopped if the tester itself is, see Process.
+/// The group of programs that is stopped if the tester itself is, see Process: 0 once the program
+/// it is the group of has ended, when its number may be the number of something else.
 static volatile sig_atomic_t running_group = 0;
+
+extern char** environ;
 
 static void stop_group(int number) {
     if (running_group > 0) {
@@ -493,9 +546,34 @@ public:
             arguments.push_back(const_cast<char*>(argument.c_str()));
         }
         arguments.push_back(nullptr);
+        // a program of the problem setters: if it is a Python one, what it prints is to come when it
+        // is printed and in that order. It alone is told so, not what the tester starts otherwise.
+        // Made here: between fork and exec nothing is allocated
+        std::vector<std::string> entries;
+        std::vector<char*> environment;
+        if (group) {
+            for (char** entry = environ; entry != nullptr && *entry != nullptr; entry++) {
+                if (std::strncmp(*entry, "PYTHONUNBUFFERED=", 17) != 0) {
+                    entries.push_back(*entry);
+                }
+            }
+            entries.push_back("PYTHONUNBUFFERED=1");
+            for (std::string& entry : entries) {
+                environment.push_back(entry.data());
+            }
+            environment.push_back(nullptr);
+        }
+        // A program that cannot be started says so through this pipe, which is closed by a program
+        // that was: one that ends with 127 by itself is not taken for one that was never there.
+        int failure[2] = {-1, -1};
+        if (pipe(failure) == 0) {
+            fcntl(failure[0], F_SETFD, FD_CLOEXEC);
+            fcntl(failure[1], F_SETFD, FD_CLOEXEC);
+        }
         std::fflush(stdout);
         std::fflush(stderr);
         process = fork();
+        int fork_error = errno;
         if (process == 0) {
             if (child_in != -1) {
                 dup2(child_in, 0);
@@ -515,24 +593,55 @@ public:
             if (group) {
                 setpgid(0, 0);
             }
-            if (!directory.empty() && chdir(directory.c_str()) != 0) {
-                _exit(127);
+            if (directory.empty() || chdir(directory.c_str()) == 0) {
+                if (group) {
+                    environ = environment.data();
+                }
+                // a program that is not a path is looked for where the shell would
+                execvp(arguments[0], arguments.data());
             }
-            // a program that is not a path is looked for where the shell would
-            execvp(arguments[0], arguments.data());
+            int error = errno;
+            if (failure[1] != -1) {
+                (void) !write(failure[1], &error, sizeof(error));
+            }
             _exit(127);
         }
         if (process > 0 && group) {
             setpgid(process, process);
             running_group = process;
         }
-        for (int descriptor : {child_in, child_out, child_err}) {
+        for (int descriptor : {child_in, child_out, child_err, failure[1]}) {
             if (descriptor != -1) {
                 close(descriptor);
             }
         }
-        if (process < 0) {
-            description = "it could not be started: " + command[0];
+        // the end of the pipe with nothing in it: the program is running
+        int error = 0;
+        bool failed = process < 0;
+        if (failed) {
+            error = fork_error;
+        } else if (failure[0] != -1) {
+            ssize_t got;
+            do {
+                got = read(failure[0], &error, sizeof(error));
+            } while (got < 0 && errno == EINTR);
+            failed = got == (ssize_t) sizeof(error);
+        }
+        if (failure[0] != -1) {
+            close(failure[0]);
+        }
+        if (failed) {
+            if (process > 0) {
+                int status = 0;
+                while (waitpid(process, &status, 0) < 0 && errno == EINTR) {
+                }
+                forget_group();
+            }
+            close_handle(to_input);
+            close_handle(from_output);
+            close_handle(from_error);
+            not_started = command[0] + " (" + std::strerror(error) + ")";
+            description = "it could not be started: " + not_started;
             finished = true;
         } else {
             started = true;
@@ -549,13 +658,6 @@ public:
         close_handle(to_input);
         close_handle(from_output);
         close_handle(from_error);
-        if (group) {
-            // what it has started and left behind goes too
-            if (process > 0) {
-                ::kill(-process, SIGKILL);
-            }
-            running_group = 0;
-        }
     }
 
     /// Waits for the program to finish, at most that many milliseconds; forever if negative.
@@ -571,8 +673,11 @@ public:
             if (result == process) {
                 finished = true;
                 if (group) {
-                    // what it has started and left behind goes with it: none of it holds a pipe open
+                    // What it has started and left behind goes with it: none of it holds a pipe open.
+                    // Now, and never later: once the program is gone its number, which is the
+                    // number of the group, may be given to something else
                     ::kill(-process, SIGKILL);
+                    forget_group();
                 }
                 if (WIFSIGNALED(status)) {
                     int number = WTERMSIG(status);
@@ -584,9 +689,7 @@ public:
                     exit_code = 128 + number;
                 } else {
                     exit_code = WEXITSTATUS(status);
-                    if (exit_code == 127) {
-                        description = "exit code 127 (was it started?)";
-                    } else if (exit_code != 0) {
+                    if (exit_code != 0) {
                         description = "exit code " + std::to_string(exit_code);
                     }
                 }
@@ -594,6 +697,7 @@ public:
             }
             if (result < 0 && errno != EINTR) {
                 finished = true;
+                forget_group();
                 description = "it was lost";
                 return true;
             }
@@ -619,10 +723,20 @@ public:
     int exit_code = -1;
     /// Empty for a program that ended well, otherwise how it ended.
     std::string description;
+    /// For a program that could not be started: the program and, in brackets, what the system said.
+    std::string not_started;
 
 private:
     pid_t process = -1;
     bool group = false;
+
+    /// The program has ended: there is no group to stop any more, here or when the tester is stopped.
+    void forget_group() {
+        if (group && running_group == process) {
+            running_group = 0;
+        }
+        group = false;
+    }
 };
 
 #endif
@@ -697,11 +811,20 @@ static void ide_message(const std::string& message,
 /// At most this much of an input, an answer or an output is printed.
 static const size_t PRINT_LIMIT = 2000;
 
+/// The first PRINT_LIMIT characters of a text, with "..." after them if there are more. Characters
+/// are counted, not bytes: one of UTF-8 that takes several bytes is never cut in two.
 static std::string trimmed(const std::string& text) {
     if (text.size() <= PRINT_LIMIT) {
         return text;
     }
-    return text.substr(0, PRINT_LIMIT) + "...";
+    size_t characters = 0;
+    for (size_t at = 0; at < text.size(); at++) {
+        // a byte that goes on with a character does not start one
+        if (((unsigned char) text[at] & 0xC0) != 0x80 && characters++ == PRINT_LIMIT) {
+            return text.substr(0, at) + "...";
+        }
+    }
+    return text;
 }
 
 static std::string seconds(long long milliseconds) {
@@ -723,9 +846,19 @@ static std::optional<std::string> read_file(const fs::path& path) {
     return content.str();
 }
 
-static void write_file(const fs::path& path, const std::string& content) {
+/// Writes a file. Returns what went wrong, as "<the file> could not be written: <why>"; empty if
+/// nothing did.
+static std::string write_file(const fs::path& path, const std::string& content) {
+    errno = 0;
     std::ofstream stream(path, std::ios::binary);
-    stream << content;
+    if (stream) {
+        stream << content;
+        stream.close();
+    }
+    if (!stream) {
+        return path.string() + " could not be written: " + (errno != 0 ? std::strerror(errno) : "it cannot be opened");
+    }
+    return "";
 }
 
 /// Where the value of a key of task.json starts: of a key of the object that task.json is, not of
@@ -877,7 +1010,7 @@ static bool split_command(const std::string& line, std::vector<std::string>& arg
     }
     if (quote != 0) {
         arguments.clear();
-        problem = "No closing quotation";
+        problem = "no closing quotation";
         return false;
     }
     if (any) {
@@ -1202,6 +1335,13 @@ static Verdict check(const Task& task, const fs::path& input, const fs::path& an
 /// Runs the solution on a test that is a file, its output going to a file.
 static Verdict run_classic(const Task& task, const fs::path& input, const fs::path& answer, const fs::path& output) {
     Verdict verdict;
+    // an output that cannot be written is not one the solution is run for
+    std::string unwritten = write_file(output, "");
+    if (!unwritten.empty()) {
+        verdict.kind = Verdict::RUNTIME_ERROR;
+        verdict.message = unwritten;
+        return verdict;
+    }
     auto started = std::chrono::steady_clock::now();
     Process solution({task.solution}, Stream::file(input), Stream::file(output),
                      quiet ? Stream::file(task.scratch / "solution.err") : Stream::inherit());
@@ -1487,29 +1627,61 @@ struct Dialogue {
     bool stopped = false;
 };
 
-/// One run of the solution: what it printed, all of it once its reader is done.
+/// One run of the solution. What it prints is read by one thread and delivered to the interactor
+/// by another: the solution is never kept waiting by an interactor that is slow to read, the
+/// reading can be given up (a program the solution started may hold its output open for ever)
+/// while what was read still goes to the interactor, all of it, however long that takes it.
 struct Run {
+    std::mutex mutex;
+    /// What was read: all the run printed once the reader is done.
     std::string printed;
     Pump reader;
+    Pump deliverer;
+    /// All that was read is with the interactor, or the interactor does not take any more.
+    std::atomic<bool> delivered{false};
 };
 
-/// Copies what a run of the solution prints to the interactor, showing and keeping it. The input of
-/// the interactor stays open: there may be another run.
-static void from_solution(Handle from, Handle to, Run* run, const std::atomic<bool>* stop) {
+/// Reads what a run of the solution prints, showing and keeping it.
+static void from_solution(Handle from, Run* run, const std::atomic<bool>* stop) {
     Echo echo("> ");
     char buffer[4096];
-    bool read = true;
     while (true) {
         long size = read_handle(from, buffer, sizeof(buffer), stop);
         if (size <= 0) {
             break;
         }
         echo.add(buffer, (size_t) size);
+        std::lock_guard<std::mutex> lock(run->mutex);
         run->printed.append(buffer, (size_t) size);
-        // an interactor that has ended reads nothing, and the solution is still not to be kept waiting
-        read = read && to != NO_HANDLE && write_handle(to, buffer, (size_t) size, stop);
     }
     echo.finish();
+}
+
+/// Writes what was read of a run to the interactor, until the reader is done and all of it is
+/// written. The input of the interactor stays open: there may be another run.
+static void to_interactor(Handle to, Run* run, const std::atomic<bool>* stop) {
+    size_t at = 0;
+    // an interactor that has ended takes nothing: what the solution prints is read all the same
+    bool taken = to != NO_HANDLE;
+    while (!*stop) {
+        // asked first: what is there once the reader is done is all there will be
+        bool read = run->reader.done;
+        std::string piece;
+        {
+            std::lock_guard<std::mutex> lock(run->mutex);
+            piece = run->printed.substr(at, 1 << 16);
+        }
+        if (piece.empty()) {
+            if (read) {
+                run->delivered = true;
+                return;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            continue;
+        }
+        taken = taken && write_handle(to, piece.data(), piece.size(), stop);
+        at += piece.size();
+    }
 }
 
 /// Copies what the interactor prints to the solution that is running, showing it, and asks for the
@@ -1615,6 +1787,11 @@ static Verdict run_interactor(const Task& task, const fs::path& input, const fs:
     // a program of the setters and what it starts are stopped together
     Process interactor(command, Stream::pipe(), Stream::pipe(), Stream::pipe(), directory,
                        task.interaction == Task::EXTERNAL);
+    if (!interactor.started) {
+        verdict.kind = Verdict::WRONG_ANSWER;
+        verdict.message = "the interactor could not be started: " + interactor.not_started;
+        return verdict;
+    }
     std::string said;
     Pump errors;
     errors.start([&](const std::atomic<bool>* stop) { collect(interactor.from_error, &said, true, stop); });
@@ -1633,7 +1810,8 @@ static Verdict run_interactor(const Task& task, const fs::path& input, const fs:
         run = std::make_unique<Run>();
         Handle from = solution->from_output, to = interactor.to_input;
         Run* reading = run.get();
-        run->reader.start([=](const std::atomic<bool>* stop) { from_solution(from, to, reading, stop); });
+        run->reader.start([=](const std::atomic<bool>* stop) { from_solution(from, reading, stop); });
+        run->deliverer.start([=](const std::atomic<bool>* stop) { to_interactor(to, reading, stop); });
         run_started = Clock::now();
     };
     start();
@@ -1644,8 +1822,10 @@ static Verdict run_interactor(const Task& task, const fs::path& input, const fs:
     // that does not read holds up nothing here, and the limits go on being watched.
     std::unique_ptr<Pump> ending;
 
-    // The number of the run, the time of the run and of the runs before it. A run is over when
-    // the solution has ended and all it printed is read.
+    // The number of the run, the time of the run and of the runs before it. The time of a run is
+    // taken when the solution ends. The run is over when, after that, all it printed is read (which
+    // is waited for for DRAIN) and what was read is with the interactor (which the interactor has
+    // its own time for, see INTERACTOR_NOT_ENDED below; one that has ended takes nothing).
     int number = 1;
     long long run_time = 0, earlier = 0;
     bool solution_ended = false, interactor_ended = false, interactor_at_end = false;
@@ -1665,34 +1845,40 @@ static Verdict run_interactor(const Task& task, const fs::path& input, const fs:
             }
             if (solution_ended && !run->reader.done && since(run_ended) > DRAIN) {
                 // a program the solution started still holds its output: what there is, is all
-                run->reader.finish(0, {solution->from_output, interactor.to_input});
+                run->reader.finish(0, {solution->from_output});
             }
             bool failed = solution_ended && !solution->description.empty();
-            bool over = solution_ended && run->reader.done;
+            bool over = solution_ended && run->reader.done && (run->delivered || interactor_ended);
             if (failed && dialogue.next_asked) {
                 // the interactor was done with the run: how it ended is for the tester to say
                 problem = FAILED;
                 break;
             }
-            if (dialogue.next_asked && interactor_at_end) {
+            if (solution_ended && dialogue.next_asked && !ending && run_time > task.time_limit) {
+                // nor is there a next run after one that took too long
+                problem = SLOW;
+                break;
+            }
+            if (dialogue.next_asked && interactor_at_end && run_time <= task.time_limit) {
                 problem = LATE;
                 break;
             }
             // After a run that ended by itself the interactor may yet ask for the next one, having
             // read the last of this one: its input stays open for one time limit more. Then, and at
-            // once after a run that ended with an error, it is shown that nothing more comes.
+            // once after a run that ended with an error or took longer than the time limit (there is
+            // no next run after it, and asking for one is its Time Limit), it is shown that nothing
+            // more comes.
             if (over && !dialogue.next_asked && !interactor_at_end &&
-                (failed || since(run_ended) > task.time_limit)) {
+                (failed || run_time > task.time_limit || since(run_ended) > task.time_limit)) {
+                // nothing writes to it any more
+                run->deliverer.finish(0, {interactor.to_input});
                 close_handle(interactor.to_input);
                 interactor_at_end = true;
                 input_closed = Clock::now();
             }
             if (over && dialogue.next_asked && !ending) {
-                if (run_time > task.time_limit) {
-                    problem = SLOW;
-                    break;
-                }
                 run->reader.finish(0, {});
+                run->deliverer.finish(0, {interactor.to_input});
                 std::string end = END_OF_RUN + "\n";
                 if (!run->printed.empty() && run->printed.back() != '\n') {
                     end = "\n" + end;
@@ -1730,8 +1916,10 @@ static Verdict run_interactor(const Task& task, const fs::path& input, const fs:
                 problem = NOT_ENDED;
                 break;
             }
-            // an interactor that was shown the end of its input has a little time to say what it
-            // thinks; so has one that is to read the line that ends a run
+            // An interactor that was shown the end of its input has a little time to say what it
+            // thinks. One that was not has a time limit and as much again, counted from the end of
+            // the solution, to take what the run printed and the line that ends it: one that
+            // does not read is not waited for, whatever is on its way to it
             if (solution_ended && (interactor_at_end ? since(input_closed) > AFTER_END
                                                      : since(run_ended) > task.time_limit + AFTER_END)) {
                 problem = INTERACTOR_NOT_ENDED;
@@ -1755,7 +1943,8 @@ static Verdict run_interactor(const Task& task, const fs::path& input, const fs:
         to_run = solution->to_input;
     }
     to_solution.finish(DRAIN, {interactor.from_output, to_run});
-    run->reader.finish(DRAIN, {solution->from_output, interactor.to_input});
+    run->reader.finish(DRAIN, {solution->from_output});
+    run->deliverer.finish(0, {interactor.to_input});
     errors.finish(DRAIN, {interactor.from_error});
 
     verdict.milliseconds = earlier + run_time;
@@ -1784,8 +1973,8 @@ static Verdict run_interactor(const Task& task, const fs::path& input, const fs:
         verdict.message = of_run(solution->description);
     } else if (problem == LATE) {
         verdict.kind = Verdict::WRONG_ANSWER;
-        verdict.message = "interactor: " + NEXT_RUN + " came too late, the solution had ended more than a time "
-                          "limit before";
+        verdict.message = NEXT_RUN + " came too late: run " + std::to_string(number) + " had ended more than a "
+                          "time limit before, and the interactor was given the end of its input";
     } else if (problem == INTERACTOR_NOT_ENDED) {
         verdict.kind = Verdict::WRONG_ANSWER;
         verdict.message = "the interactor did not end after the solution had";
@@ -1793,9 +1982,7 @@ static Verdict run_interactor(const Task& task, const fs::path& input, const fs:
         // the interactor knows best: a solution it has stopped talking to may well have crashed after
         verdict.kind = Verdict::WRONG_ANSWER;
         verdict.message = first_lines(said);
-        if (!interactor.started || (verdict.message.empty() && interactor.exit_code == 127)) {
-            verdict.message = "the interactor could not be started: " + command[0];
-        } else if (verdict.message.empty()) {
+        if (verdict.message.empty()) {
             verdict.message = "interactor: " + interactor.description;
         }
     } else if (failed) {
@@ -1806,7 +1993,12 @@ static Verdict run_interactor(const Task& task, const fs::path& input, const fs:
         verdict.message = of_run("");
     } else if (task.interaction == Task::RUN_TWICE) {
         // what the last run printed is the output of the test, and is kept only now
-        write_file(output, run->printed);
+        std::string unwritten = write_file(output, run->printed);
+        if (!unwritten.empty()) {
+            verdict.kind = Verdict::RUNTIME_ERROR;
+            verdict.message = unwritten;
+            return verdict;
+        }
         Verdict checked = check(task, input, answer, output);
         checked.milliseconds = verdict.milliseconds;
         checked.output = run->printed;
@@ -1824,6 +2016,11 @@ static Verdict run_tool(const Task& task, const fs::path& input, const fs::path&
                                                              task.answer_given(answer));
     Process tool(command, Stream::file(input), Stream::pipe(), Stream::to_output(),
                  fs::absolute(task.directory).string(), true);
+    if (!tool.started) {
+        verdict.kind = Verdict::WRONG_ANSWER;
+        verdict.message = "the testing tool could not be started: " + tool.not_started;
+        return verdict;
+    }
     std::string printed;
     Pump shown;
     shown.start([&](const std::atomic<bool>* stop) { collect(tool.from_output, &printed, false, stop); });
@@ -1858,9 +2055,7 @@ static Verdict run_tool(const Task& task, const fs::path& input, const fs::path&
         for (size_t i = last.size() > 3 ? last.size() - 3 : 0; i < last.size(); i++) {
             verdict.message += (verdict.message.empty() ? "" : "\n") + trimmed(last[i]);
         }
-        if (!tool.started || (last.empty() && tool.exit_code == 127)) {
-            verdict.message = "the testing tool could not be started: " + command[0];
-        } else if (last.empty()) {
+        if (last.empty()) {
             verdict.message = "testing tool: " + tool.description;
         }
     }
@@ -2194,14 +2389,6 @@ int main(int argc, char** argv) {
         std::cout << BLUE << "skipped" << DEF << " " << task.name
                   << ": the solution is talked to in the console, and nobody types here" << std::endl;
         return SKIPPED;
-    }
-    if (!task.external.empty()) {
-        // what a program of the problem setters written in Python prints comes in the order it was printed
-#ifdef _WIN32
-        _putenv_s("PYTHONUNBUFFERED", "1");
-#else
-        setenv("PYTHONUNBUFFERED", "1", 1);
-#endif
     }
     if (task.interaction == Task::RUN_TWICE && !task.interactor.empty()) {
         std::lock_guard<std::mutex> lock(print_mutex);

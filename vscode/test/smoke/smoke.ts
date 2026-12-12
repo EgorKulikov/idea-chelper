@@ -1,16 +1,22 @@
 import * as assert from 'node:assert/strict';
+import * as cp from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { downloadAndUnzipVSCode } from '@vscode/test-electron';
 import { Page, _electron as electron } from 'playwright-core';
+import { defaultPython } from '../../src/commands';
 
 /**
  * The extension as a person uses it, in a real Visual Studio Code that is driven through its window and
  * not through its commands: the command palette, the quick picks, the editor, the status bar and the
  * Testing view. One Python task is made, written, run and seen to pass. The scenario of ../integration
  * is the thorough one; this says that the things one clicks are there and do what they say.
+ *
+ * Without Python on the machine, under the name the extension starts it by, there is nothing to run: that
+ * is said and the test is skipped, and with CHELPER_REQUIRE_TOOLS set to anything it fails instead.
  */
+const REQUIRE_TOOLS = (process.env.CHELPER_REQUIRE_TOOLS ?? '') !== '';
 const CACHE = path.join(os.homedir(), '.cache', 'chelper-vscode-test');
 const SOLUTION = 'print(sum(map(int, input().split())))';
 
@@ -48,8 +54,13 @@ async function answer(window: Page, asked: string, text: string): Promise<void> 
 }
 
 async function main(): Promise<void> {
-    if (process.platform !== 'win32' && require('child_process').spawnSync('python3', ['--version']).error !== undefined) {
-        console.log('[chelper smoke] SKIPPED: python3 not found on this machine');
+    const python = defaultPython();
+    if (cp.spawnSync(python, ['--version'], { stdio: 'ignore' }).error !== undefined) {
+        if (REQUIRE_TOOLS) {
+            console.error(`[chelper smoke] FAILED: ${python} not found on this machine, and CHELPER_REQUIRE_TOOLS is set`);
+            process.exit(1);
+        }
+        console.log(`[chelper smoke] SKIPPED: ${python} not found on this machine`);
         return;
     }
     const extension = path.resolve(__dirname, '..', '..', '..');

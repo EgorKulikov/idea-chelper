@@ -15,6 +15,9 @@ for i in $(seq 50); do xdpyinfo >/dev/null 2>&1 && break; sleep 0.2; done
 eval "$(dbus-launch --sh-syntax)"
 openbox >"$OUT/openbox.log" 2>&1 &
 
+# the image has every tool: a test that finds one missing has found something wrong
+export CHELPER_REQUIRE_TOOLS=1
+
 failed=()
 step() {
     local name=$1

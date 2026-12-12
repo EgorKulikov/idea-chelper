@@ -31,7 +31,8 @@ int main(int argc, char** argv) {
         }
         if (start) {
             start = false;
-            if (line == "first") {
+            size_t from = line.find_first_not_of(" \t\r"), to = line.find_last_not_of(" \t\r");
+            if (from != string::npos && line.substr(from, to - from + 1) == "first") {
                 // statements show the test as the first run gets it
                 continue;
             }

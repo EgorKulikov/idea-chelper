@@ -27,7 +27,13 @@ class RustWorkspace private constructor(val project: Project, val rootPath: Stri
                                          * and what is started with the new one must not run at once. Nothing that holds it takes
                                          * a read or write action or shows anything.
                                          */
-                                        val tasksLock: Any) {
+                                        val tasksLock: Any,
+                                        /**
+                                         * Held while a task is built and the submission its build script wrote is read. The
+                                         * lock of the project as well, see [Holder.buildLock]: every task of the project
+                                         * writes its submission to the one file, whichever workspace object started the build.
+                                         */
+                                        val buildLock: java.util.concurrent.locks.ReentrantLock) {
     val root: Path = Path.of(rootPath)
     val language: Language get() = settings.language
 
@@ -46,9 +52,6 @@ class RustWorkspace private constructor(val project: Project, val rootPath: Stri
 
     /** A task as the workspace manifest names it among its members. */
     fun member(task: String): String = "${settings.tasksDirectory}/$task"
-
-    /** Held while a task is built and the submission its build script wrote is read. */
-    val buildLock = java.util.concurrent.locks.ReentrantLock()
 
     fun taskDirectory(task: String): Path = tasks.resolve(task)
 
@@ -144,7 +147,8 @@ class RustWorkspace private constructor(val project: Project, val rootPath: Stri
             type.getMethod("linkCMakeProjectAsync", java.io.File::class.java).invoke(cmake, root.toFile())
             true
         }
-    } catch (e: Exception) {
+    } catch (e: Throwable) {
+        // a CLion that has changed is a LinkageError, not an Exception: the project is reloaded the usual way
         false
     }
 
@@ -199,6 +203,15 @@ class RustWorkspace private constructor(val project: Project, val rootPath: Stri
         /** The lock of every workspace object the project has had and will have, see [RustWorkspace.tasksLock]. */
         val tasksLock = Any()
 
+        /** The lock of the builds of every workspace object of the project, see [RustWorkspace.buildLock]. */
+        val buildLock = java.util.concurrent.locks.ReentrantLock()
+
+        /** Counts the times the settings were forgotten: what was read before the last one is not what is there. */
+        private val generation = java.util.concurrent.atomic.AtomicLong()
+
+        /** For tests: called once the project was looked at and before what was found is kept. */
+        internal var detected: (() -> Unit)? = null
+
         init {
             // the settings are read again when their file changes, edited by hand or by another tool
             project.messageBus.connect(this).subscribe(com.intellij.openapi.vfs.VirtualFileManager.VFS_CHANGES,
@@ -220,22 +233,43 @@ class RustWorkspace private constructor(val project: Project, val rootPath: Stri
             get() {
                 found?.let { return it }
                 val now = System.nanoTime()
-                if (checked == 0L || now - checked > 5_000_000_000L) {
-                    val detected = detect(project, tasksLock)
-                    found = detected
-                    checked = now
-                    if (detected != null && detected.settings.problems.isNotEmpty()) {
-                        net.egork.chelper.util.Messenger.publishMessage(RustSettings.FILE + ": " +
-                            net.egork.chelper.util.Messenger.escape(detected.settings.problems.joinToString("; ")) +
-                            ". The default is used instead.", com.intellij.notification.NotificationType.WARNING)
+                if (checked != 0L && now - checked <= 5_000_000_000L) {
+                    return found
+                }
+                // What is read is kept only if the settings were not forgotten while it was read: a look
+                // that lost to forget() has read what was there before, and is taken again.
+                var looked: RustWorkspace? = null
+                for (attempt in 1..3) {
+                    val started = generation.get()
+                    looked = detect(project, tasksLock, buildLock)
+                    detected?.invoke()
+                    val kept = synchronized(generation) {
+                        if (generation.get() == started) {
+                            found = looked
+                            checked = now
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    if (kept) {
+                        if (looked != null && looked.settings.problems.isNotEmpty()) {
+                            net.egork.chelper.util.Messenger.publishMessage(RustSettings.FILE + ": " +
+                                net.egork.chelper.util.Messenger.escape(looked.settings.problems.joinToString("; ")) +
+                                ". The default is used instead.", com.intellij.notification.NotificationType.WARNING)
+                        }
+                        break
                     }
                 }
-                return found
+                return looked
             }
 
         fun forget() {
-            found = null
-            checked = 0L
+            synchronized(generation) {
+                generation.incrementAndGet()
+                found = null
+                checked = 0L
+            }
         }
 
         override fun dispose() {
@@ -263,7 +297,7 @@ class RustWorkspace private constructor(val project: Project, val rootPath: Stri
          * a project of that language, if it has the manifest of one. One without that file is taken for a Rust project, with
          * the default settings, if it is laid out as those say.
          */
-        private fun detect(project: Project, tasksLock: Any): RustWorkspace? {
+        private fun detect(project: Project, tasksLock: Any, buildLock: java.util.concurrent.locks.ReentrantLock): RustWorkspace? {
             val base = project.basePath ?: return null
             return try {
                 val root = Path.of(base)
@@ -277,7 +311,7 @@ class RustWorkspace private constructor(val project: Project, val rootPath: Stri
                     RustSettings.languageOf(properties)?.takeIf { Files.isRegularFile(root.resolve(it.manifest)) }
                         ?.let { RustSettings(properties) }
                 } ?: return null
-                RustWorkspace(project, base.trimEnd('/'), settings, tasksLock)
+                RustWorkspace(project, base.trimEnd('/'), settings, tasksLock, buildLock)
             } catch (e: Exception) {
                 null
             }

@@ -74,6 +74,37 @@ class Submissions(private val project: Project) : PersistentStateComponent<Submi
     @Volatile
     private var disposed = false
 
+    /** How many submitters are being followed. */
+    internal val followed: Int
+        get() = synchronized(lock) { running.size }
+
+    /** For tests: called once a submission is in the history, before its submitter is started. */
+    internal var added: ((Submission) -> Unit)? = null
+
+    /** For tests: called once the submitter of a submission is started, before it is followed. */
+    internal var started: ((Submission, OSProcessHandler) -> Unit)? = null
+
+    /**
+     * Has a check run once a tool that waits for a paste was given the time to ask for it through the IDE
+     * instead, see [PASTE_WAIT]. A field, for tests to do the waiting themselves.
+     */
+    internal var afterPasteWait: (Runnable) -> Unit = { check ->
+        com.intellij.util.concurrency.AppExecutorUtil.getAppScheduledExecutorService()
+            .schedule(check, PASTE_WAIT, java.util.concurrent.TimeUnit.MILLISECONDS)
+    }
+
+    /** Whether the submission is in the history. For a caller that holds the lock. */
+    private fun listed(submission: Submission): Boolean = saved.submissions.any { it === submission }
+
+    /**
+     * Stops a submitter that was started and is not followed: one whose submission went before it was
+     * there to be stopped. A handler stops its process only once it was told to start.
+     */
+    private fun stop(handler: OSProcessHandler) {
+        handler.destroyProcess()
+        handler.startNotify()
+    }
+
     var sound: Boolean
         get() = synchronized(lock) { saved.sound }
         set(value) = synchronized(lock) { saved.sound = value }
@@ -182,16 +213,27 @@ class Submissions(private val project: Project) : PersistentStateComponent<Submi
         for (old in dropped) {
             old.handler.destroyProcess()
         }
+        added?.invoke(submission)
         try {
+            // Between here and the moment its submitter is there to be stopped, a submission can be taken
+            // out of the history, by the user or by the limit, and the project can close. Then nothing is
+            // started; what was started all the same is stopped, and is never followed.
+            if (synchronized(lock) { disposed || !listed(submission) }) {
+                changed()
+                return
+            }
             val entry = Running(OSProcessHandler(commandLine))
+            started?.invoke(submission, entry.handler)
             val late = synchronized(lock) {
-                if (!disposed) {
+                val gone = disposed || !listed(submission)
+                if (!gone) {
                     running[submission] = entry
                 }
-                disposed
+                gone
             }
             if (late) {
-                entry.handler.destroyProcess()
+                stop(entry.handler)
+                changed()
                 return
             }
             entry.handler.addProcessListener(object : ProcessListener {
@@ -217,14 +259,18 @@ class Submissions(private val project: Project) : PersistentStateComponent<Submi
             })
             entry.handler.startNotify()
         } catch (e: Exception) {
-            synchronized(lock) {
+            val shown = synchronized(lock) {
                 submission.outcome = Outcome.FAILED.name
                 submission.status = "Could not start ${commandLine.exePath}: ${e.message}. Install submitter from " +
                     "https://github.com/EgorKulikov/submitter where the IDE finds it on its PATH (on Windows that " +
                     "is the Windows one, also for a project inside WSL), or give its command as submitterCommand " +
                     "in chelper.properties"
+                !disposed && listed(submission)
             }
-            judged(Outcome.FAILED)
+            // a failure of a submission that is not shown any more is nobody's news
+            if (shown) {
+                judged(Outcome.FAILED)
+            }
         }
         changed()
         ApplicationManager.getApplication().invokeLater({
@@ -262,7 +308,7 @@ class Submissions(private val project: Project) : PersistentStateComponent<Submi
         announce?.let { judged(it) }
         if (stale) {
             // a submitter that asks through the IDE says so right away; one that does not would wait for ever
-            com.intellij.util.concurrency.AppExecutorUtil.getAppScheduledExecutorService().schedule({
+            afterPasteWait(Runnable {
                 // looked at and given up in one step under the lock: a question that arrives is either
                 // before it, and the tool is not given up, or after it, and is no question any more
                 var given = false
@@ -273,7 +319,7 @@ class Submissions(private val project: Project) : PersistentStateComponent<Submi
                 if (given) {
                     entry.handler.destroyProcess()
                 }
-            }, PASTE_WAIT, java.util.concurrent.TimeUnit.MILLISECONDS)
+            })
         }
         answer(submission, entry)
     }
@@ -288,7 +334,11 @@ class Submissions(private val project: Project) : PersistentStateComponent<Submi
             val question = synchronized(lock) {
                 if (running[submission] === entry) entry.output.takeQuestion() else null
             } ?: return@invokeLater
-            val reply = (answerer ?: ::ask)(project, submission.task, question)
+            // whether the tool is still there to be answered: it may go while a dialog is up
+            val waiting = { synchronized(lock) { !disposed && running[submission] === entry && !entry.output.isOver } }
+            val custom = answerer
+            val reply = if (custom != null) custom(project, submission.task, question) else
+                ask(project, submission.task, question, waiting)
             // an answer that cannot be one is no answer: the tool says what it makes of that
             val line = question.line(reply) ?: "null"
             ApplicationManager.getApplication().executeOnPooledThread {
@@ -332,8 +382,32 @@ class Submissions(private val project: Project) : PersistentStateComponent<Submi
         /** How long a tool that waits for a paste is given to ask for it through the IDE instead, ms. */
         private const val PASTE_WAIT = 2000L
 
-        /** The dialog for a question of the submitter; null if the user gave no answer. */
-        private fun ask(project: Project, task: String, question: SubmitterOutput.Question): String? {
+        /**
+         * Asks for a paste until what is pasted is one, or nothing is. A paste that is none is asked for
+         * again only while the tool still waits for it: one that has gone meanwhile is asked nothing more.
+         *
+         * @param dialog shows the text and returns what was pasted, null if nothing was
+         * @return the paste, or null for no answer
+         */
+        internal fun askForPaste(message: String, question: SubmitterOutput.Question, waiting: () -> Boolean,
+                                 dialog: (String) -> String?): String? {
+            var text = message
+            while (waiting()) {
+                val pasted = dialog(text) ?: return null
+                if (question.line(pasted) != null) {
+                    return pasted
+                }
+                text = "$message\n\nThat was not a JSON array: copy all of what the extension exports."
+            }
+            return null
+        }
+
+        /**
+         * The dialog for a question of the submitter; null if the user gave no answer.
+         *
+         * @param waiting whether the tool still waits for the answer
+         */
+        private fun ask(project: Project, task: String, question: SubmitterOutput.Question, waiting: () -> Boolean): String? {
             val title = if (question.site.isEmpty()) "Submitting $task" else "Submitting $task: ${question.site}"
             val message = listOf(question.detail, question.text).filter { it.isNotBlank() }.joinToString("\n\n")
             return when (question.kind) {
@@ -346,18 +420,8 @@ class Submissions(private val project: Project) : PersistentStateComponent<Submi
                     val chosen = com.intellij.openapi.ui.Messages.showChooseDialog(project, message, title, null, options, options[0])
                     if (chosen < 0) null else chosen.toString()
                 }
-                "paste" -> {
-                    var text = message
-                    while (true) {
-                        val pasted = com.intellij.openapi.ui.Messages.showMultilineInputDialog(project, text, title, null, null, null)
-                            ?: return null
-                        if (question.line(pasted) != null) {
-                            return pasted
-                        }
-                        text = "$message\n\nThat was not a JSON array: copy all of what the extension exports."
-                    }
-                    @Suppress("UNREACHABLE_CODE")
-                    null
+                "paste" -> askForPaste(message, question, waiting) { text ->
+                    com.intellij.openapi.ui.Messages.showMultilineInputDialog(project, text, title, null, null, null)
                 }
                 else -> com.intellij.openapi.ui.Messages.showInputDialog(project, message, title, null)
             }

@@ -3,6 +3,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { downloadAndUnzipVSCode, resolveCliPathFromVSCodeExecutablePath, runTests } from '@vscode/test-electron';
+import { defaultPython } from '../../src/commands';
 
 /**
  * Runs the scenario of ../e2e, see suite.ts, in a real Visual Studio Code: for Python, C++ and Rust, each
@@ -27,15 +28,22 @@ interface Step {
     step: string;
     status: string;
     note?: string;
+    /** Of a step that was skipped: that it is not one a machine with all the tools would have run. */
+    allowed?: boolean;
 }
 
 function isThere(command: string): boolean {
     return cp.spawnSync(command, ['--version'], { stdio: 'ignore' }).error === undefined;
 }
 
-/** What of the tools of a language is not here, or null. */
+/**
+ * What of the tools of a language is not here, or null. Python is looked for under the name the extension
+ * starts it by; the C++ compiler is cmake's to find on Windows, where it is not on the PATH, and what the
+ * walk does with the compiler itself is left out there, see suite.ts.
+ */
 function missing(language: string): string | null {
-    const needed = language === 'rust' ? ['cargo'] : language === 'cpp' ? ['cmake', 'c++'] : ['python3'];
+    const needed = language === 'rust' ? ['cargo'] : language === 'cpp' ? (process.platform === 'win32' ? ['cmake'] : ['cmake', 'c++'])
+        : [defaultPython()];
     const absent = needed.filter(command => !isThere(command));
     return absent.length === 0 ? null : absent.join(', ');
 }
@@ -135,7 +143,7 @@ async function main(): Promise<void> {
     for (const [language, steps] of results) {
         for (const step of steps) {
             // where the tools are required, a step that was left out is a step that did not pass
-            failed = failed || step.status === 'failed' || (REQUIRE_TOOLS && step.status !== 'passed');
+            failed = failed || step.status === 'failed' || (REQUIRE_TOOLS && step.status !== 'passed' && step.allowed !== true);
             console.log(`[chelper e2e] ${language.padEnd(6)} ${step.step.padEnd(26)} ${step.status.toUpperCase()}` +
                 (step.note === undefined ? '' : ': ' + step.note.split('\n').slice(0, step.status === 'failed' ? 30 : 1).join('\n    ')));
         }

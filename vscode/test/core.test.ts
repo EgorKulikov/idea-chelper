@@ -10,8 +10,8 @@ import { Properties } from '../src/properties';
 import { LANGUAGES, Settings, Workspace, language } from '../src/workspace';
 import * as starter from '../src/starter';
 import * as tasks from '../src/tasks';
-import { debugConfiguration, kill, pythonCommand, runCommand, splitArguments, submissionCommand, testerEnvironment,
-    testsCommand } from '../src/commands';
+import { debugConfiguration, defaultPython, kill, pythonCommand, runCommand, splitArguments, submissionCommand,
+    testerEnvironment, testsCommand, testsLeft } from '../src/commands';
 import { parseMessage, plain, storedTest } from '../src/teamcity';
 import { Listener, answer, parseTask } from '../src/listener';
 
@@ -64,7 +64,9 @@ function available(command: string): boolean {
  */
 const REQUIRE_TOOLS = (process.env.CHELPER_REQUIRE_TOOLS ?? '') !== '';
 const CARGO = available('cargo');
-const PYTHON = available('python3');
+/** Python as the extension starts it where the project does not say: the name it has on this machine. */
+const PYTHON_NAME = defaultPython();
+const PYTHON = available(PYTHON_NAME);
 if (CARGO && !process.env.CARGO_TARGET_DIR) {
     // a new project builds its crates anew: with one place for all the runs, the one the integration
     // tests use too, only the first is long
@@ -209,7 +211,7 @@ test('Rust: the manifest of a package becomes one of a workspace, and tasks are 
     const archived = files(workspace.archive);
     assert.deepEqual(archived.map(file => path.basename(file)), ['a_sum.json', 'a_sum.rs', 'a_sum_stress.rs']);
     assert.throws(() => tasks.restore(workspace, path.join(workspace.archive, archived[2])), /it is the stress of the task a_sum: restore a_sum.rs/);
-    assert.deepEqual(tasks.restore(workspace, path.join(workspace.archive, archived[1])), { task: 'a_sum', described: true });
+    assert.deepEqual(tasks.restore(workspace, path.join(workspace.archive, archived[1])), { task: 'a_sum', described: true, notices: [] });
     assert.equal(fs.readFileSync(workspace.mainFile('a_sum'), 'utf8'), main);
     assert.ok(fs.readFileSync(path.join(root, 'Cargo.toml'), 'utf8').includes('    "tasks/a_sum",\n'));
     assert.equal(fs.readFileSync(path.join(workspace.taskDirectory('a_sum'), 'tests', '1.ans'), 'utf8'), '3\n1\n');
@@ -267,9 +269,10 @@ test('Rust: a project whose tester is a library keeps its ways', () => {
     assert.ok(fs.existsSync(path.join(root, 'algo_lib/tests/a_sum/1.in')));
     const archived = files(workspace.archive);
     assert.deepEqual(archived.map(file => path.basename(file)), ['a_sum.json', 'a_sum.rs', 'a_sum_stress.rs']);
-    // the stress set is restored only if the solution names it as its module
+    // the stress set is no module the solution names: it is a file of the task, listed, and restored where it was
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(workspace.archive, archived[0]), 'utf8')).files, ['src/stress.rs']);
     tasks.restore(workspace, path.join(workspace.archive, archived[1]));
-    assert.deepEqual(files(path.join(workspace.taskDirectory('a_sum'), 'src')), ['main.rs']);
+    assert.deepEqual(files(path.join(workspace.taskDirectory('a_sum'), 'src')), ['main.rs', 'stress.rs']);
     assert.equal(fs.readFileSync(workspace.mainFile('a_sum'), 'utf8'), main);
     // a test of that name is not written over, whichever of its two halves is there
     assert.throws(() => tasks.archive(workspace, 'a_sum', 'solutionAndTests'),
@@ -323,6 +326,11 @@ test('C++: a task, its names, its commands, archive and restore', () => {
     assert.deepEqual(testerEnvironment(workspace, 'a_sum', {}), { CHELPER_TEAMCITY: '1', CHELPER_SKIP_TESTS: '2' });
     assert.deepEqual(testerEnvironment(workspace, 'a_sum', { tests: ['1', '_2'] }), { CHELPER_TEAMCITY: '1', CHELPER_TESTS: '1,_2' });
     assert.deepEqual(testerEnvironment(workspace, 'a_sum', { stress: true, report: false }), { CHELPER_STRESS: '1' });
+    // a task that is run whole is run as it is; with a test left out, what is left is named, less what is switched off
+    assert.equal(testsLeft(workspace, 'a_sum', () => false), undefined);
+    assert.deepEqual(testsLeft(workspace, 'a_sum', name => name === '10'), ['1', '11', '_2', '_10', 'big']);
+    assert.deepEqual(testsLeft(workspace, 'a_sum', name => name === '2'), ['1', '10', '11', '_2', '_10', 'big']);
+    assert.deepEqual(testsLeft(workspace, 'a_sum', () => true), []);
 
     // archived as it is with its tests, and restored from the archive
     workspace.settings.enableUnitTests = true;
@@ -336,7 +344,7 @@ test('C++: a task, its names, its commands, archive and restore', () => {
     assert.deepEqual(archived.map(name => path.basename(name)), ['a_sum.cpp', 'a_sum.json', 'a_sum_stress.cpp']);
     assert.match(archived[0], /^\d{4}\/\d{2}\/\d{4}\.\d{2}\.\d{2} - Codeforces - Probe Round\/a_sum\.cpp$/);
     assert.throws(() => tasks.restore(workspace, path.join(workspace.archive, archived[2])), /it is the stress of the task a_sum: restore a_sum.cpp/);
-    assert.deepEqual(tasks.restore(workspace, path.join(workspace.archive, archived[0])), { task: 'a_sum', described: true });
+    assert.deepEqual(tasks.restore(workspace, path.join(workspace.archive, archived[0])), { task: 'a_sum', described: true, notices: [] });
     assert.equal(fs.readFileSync(workspace.mainFile('a_sum'), 'utf8'), main);
     assert.ok(fs.existsSync(stress));
     assert.deepEqual(tasks.testNames(workspace, 'a_sum'), ['1', '2', '10', '11', '_2', '_10', 'big']);
@@ -386,6 +394,12 @@ test('small things', () => {
     assert.equal(parseTask('nothing'), null);
 });
 
+/** The stored tests a run reported as started, in the order it started them. */
+function started(output: string): string[] {
+    return output.split('\n').map(parseMessage).filter(message => message?.kind === 'testStarted')
+        .map(message => storedTest(message!.attributes.locationHint)?.test ?? '?');
+}
+
 test('Rust: a task is run for real, and again as a test of the library', { skip: skipWithout(CARGO) }, () => {
     needs(CARGO, 'cargo');
     const workspace = project('rust');
@@ -408,11 +422,18 @@ test('Rust: a task is run for real, and again as a test of the library', { skip:
     // a wrong answer is a failed test, and a stress run keeps the test that failed: the scenario of ../../e2e
     const scenario = JSON.parse(fs.readFileSync(path.join(__dirname, '..', '..', '..', 'e2e', 'scenario.json'), 'utf8'));
     const answer = path.join(workspace.taskDirectory(task), 'tests', '1.ans');
+    // two stored tests, one of them with a wrong answer: the tests that are chosen are the ones that are run
     fs.writeFileSync(answer, scenario.wrong.answer);
+    fs.writeFileSync(path.join(workspace.taskDirectory(task), 'tests', '2.in'), '1\n10 20\n');
+    fs.writeFileSync(path.join(workspace.taskDirectory(task), 'tests', '2.ans'), '30\n');
     const failed = run(runCommand(workspace, task, null), testerEnvironment(workspace, task, { tests: ['1'] }));
     assert.notEqual(failed.status, 0);
+    assert.deepEqual(started(failed.stdout), ['1']);
     const failure = failed.stdout.split('\n').map(parseMessage).find(message => message?.kind === 'testFailed')!;
     assert.deepEqual([failure.attributes.type, failure.attributes.expected, failure.attributes.actual], ['comparisonFailure', '3\n2\n', '3\n1\n']);
+    const chosen = run(runCommand(workspace, task, null), testerEnvironment(workspace, task, { tests: ['2'] }));
+    assert.equal(chosen.status, 0, chosen.stdout + chosen.stderr);
+    assert.deepEqual(started(chosen.stdout), ['2']);
     fs.writeFileSync(answer, TASK.tests[0].output);
     const stressFiles: { file: string; text: string }[] = scenario.languages.rust.stressFiles;
     assert.deepEqual(stressFiles.map(file => path.join(workspace.root, file.file)),
@@ -442,7 +463,7 @@ test('Rust: a task is run for real, and again as a test of the library', { skip:
 });
 
 test('Python: a task is run for real, by the command the extension starts', { skip: skipWithout(PYTHON) }, () => {
-    needs(PYTHON, 'python3');
+    needs(PYTHON, PYTHON_NAME);
     const workspace = project('python');
     const made = tasks.create(workspace, TASK);
     const file = workspace.mainFile(made.task);
@@ -466,11 +487,21 @@ test('Python: a task is run for real, by the command the extension starts', { sk
     assert.equal(made2.status, 0, made2.stdout + made2.stderr);
     const submission = fs.readFileSync(workspace.submissionFile, 'utf8');
     assert.ok(submission.includes('def add(a, b):') && !submission.includes('unused') && !submission.includes('library.add'), submission);
+    // two stored tests, one of them with a wrong answer: the tests that are chosen are the ones that are run
     fs.writeFileSync(path.join(workspace.taskDirectory(made.task), 'tests', '1.ans'), '3\n2\n');
+    fs.writeFileSync(path.join(workspace.taskDirectory(made.task), 'tests', '2.in'), '1\n10 20\n');
+    fs.writeFileSync(path.join(workspace.taskDirectory(made.task), 'tests', '2.ans'), '30\n');
     const failed = run(runCommand(workspace, made.task, null), testerEnvironment(workspace, made.task, { tests: ['1'] }));
     assert.notEqual(failed.status, 0);
+    assert.deepEqual(started(failed.stdout), ['1']);
     const failure = failed.stdout.split('\n').map(parseMessage).find(message => message?.kind === 'testFailed')!;
     assert.deepEqual([failure.attributes.type, failure.attributes.expected, failure.attributes.actual], ['comparisonFailure', '3\n2\n', '3\n1\n']);
+    const chosen = run(runCommand(workspace, made.task, null), testerEnvironment(workspace, made.task, { tests: ['2'] }));
+    assert.equal(chosen.status, 0, chosen.stdout + chosen.stderr);
+    assert.deepEqual(started(chosen.stdout), ['2']);
+    const every = run(runCommand(workspace, made.task, null), testerEnvironment(workspace, made.task, {}));
+    assert.notEqual(every.status, 0);
+    assert.deepEqual(started(every.stdout), ['1', '2']);
 });
 
 test('how a task is interacted with: the choice, and what the tool makes of it', () => {
@@ -502,7 +533,7 @@ test('how a task is interacted with: the choice, and what the tool makes of it',
     assert.ok(!fs.existsSync(part('interactor')));
 
     if (REQUIRE_TOOLS) {
-        needs(PYTHON, 'python3');
+        needs(PYTHON, PYTHON_NAME);
     }
     if (PYTHON) {
         // the first run doubles what it reads, the second adds one to what the first printed
@@ -687,7 +718,9 @@ test('archive: a module and a part of one name, and the files of an external int
     assert.deepEqual(fs.readFileSync(path.join(root, 'algo_lib', 'tests', 'a_sum', 'data.bin')), binary);
 
     // restored, the files are back under their names, and the list is not in the task
-    assert.deepEqual(tasks.restore(workspace, path.join(folder, 'a_sum.rs')), { task: 'a_sum', described: true });
+    // and the one who restores it is told that it runs a command that came with the archive
+    assert.deepEqual(tasks.restore(workspace, path.join(folder, 'a_sum.rs')), { task: 'a_sum', described: true,
+        notices: ['the task runs a program of its own as its interactor: python3 tool.py {solution}'] });
     assert.deepEqual(files(directory), ['Cargo.toml', 'build.rs', 'data.bin', 'src/bin/a_sum_stress.rs', 'src/helper.rs', 'src/main.rs',
         'task.json', 'tests/1.ans', 'tests/1.in', 'tool.py']);
     assert.deepEqual(fs.readFileSync(path.join(directory, 'data.bin')), binary);
@@ -724,12 +757,207 @@ test('archive: a module and a part of one name, and the files of an external int
     tasks.restore(python, path.join(place, 'a_sum.py'));
     assert.deepEqual(files(task), ['checker.py', 'main.py', 'notes.txt', 'task.json', 'tests/1.ans', 'tests/1.in', 'tool.py']);
     assert.ok(!fs.readFileSync(path.join(task, 'task.json'), 'utf8').includes('"files"'));
-    // with no external interactor the directory is the solution and its parts, as it was
+    // with no external interactor the files of the directory are files of the task all the same
     fs.rmSync(python.archive, { recursive: true });
     assert.deepEqual(tasks.setInteraction(python, 'a_sum', 'NONE', ''), []);
+    assert.deepEqual(tasks.archive(python, 'a_sum', 'solution'), []);
+    assert.deepEqual(files(python.archive).map(file => path.basename(file)), ['a_sum.json', 'a_sum.py', 'a_sum_checker.py', 'a_sum_notes.txt', 'a_sum_tool.py']);
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(python.archive, files(python.archive)[0]), 'utf8')).files, ['notes.txt', 'tool.py']);
+    assert.deepEqual(tasks.restore(python, path.join(place, 'a_sum.py')).notices, []);
+});
+
+/** The names of the files under a directory, whatever folder each is in. */
+function names(directory: string): string[] {
+    return fs.existsSync(directory) ? files(directory).map(file => path.basename(file)) : [];
+}
+
+test('archive: every file of a task is archived, listed and restored', () => {
+    const python = project('python');
+    assert.equal(tasks.create(python, TASK).task, 'a_sum');
+    const task = python.taskDirectory('a_sum');
+    tasks.createPart(python, 'a_sum', 'checker');
+    // a source that is no part, a file of another kind, and one whose name in the archive ends in .json
+    fs.writeFileSync(path.join(task, 'helper.py'), 'def help():\r\n    pass\r\n');
+    fs.writeFileSync(path.join(task, 'helper.h'), '// h\n');
+    fs.writeFileSync(path.join(task, 'data.json'), '{}\n');
+    fs.writeFileSync(path.join(task, 'data.txt'), 'data\n');
+    fs.mkdirSync(path.join(task, 'more'));
+    fs.writeFileSync(path.join(task, 'more', 'one.txt'), '1\n');
+    assert.deepEqual(tasks.archive(python, 'a_sum', 'solution'), []);
+    const folder = tasks.archiveFolder(python, { group: TASK.group });
+    const shown = path.relative(python.root, folder).split(path.sep).join('/');
+    const all = ['a_sum.json', 'a_sum.py', 'a_sum_checker.py', 'a_sum_data.json', 'a_sum_data.txt', 'a_sum_helper.h', 'a_sum_helper.py'];
+    assert.deepEqual(names(python.archive), all);
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(folder, 'a_sum.json'), 'utf8')).files, ['data.json', 'data.txt', 'helper.h', 'helper.py']);
+    assert.equal(fs.readFileSync(path.join(folder, 'a_sum_helper.py'), 'utf8'), 'def help():\r\n    pass\r\n', 'a file is archived as it is');
+    assert.deepEqual(tasks.restore(python, path.join(folder, 'a_sum.py')), { task: 'a_sum', described: true, notices: [] });
+    assert.deepEqual(files(task), ['checker.py', 'data.json', 'data.txt', 'helper.h', 'helper.py', 'main.py', 'task.json', 'tests/1.ans', 'tests/1.in']);
+    assert.ok(!fs.readFileSync(path.join(task, 'task.json'), 'utf8').includes('"files"'));
+    // over its own earlier archive a task is archived again, its a_sum_data.json is no task
+    assert.deepEqual(tasks.archive(python, 'a_sum', 'solution'), []);
+    assert.deepEqual(names(python.archive), all);
+    tasks.restore(python, path.join(folder, 'a_sum.py'));
+
+    // a task whose name is the name of a file of another task of the folder
+    const other = tasks.create(python, { ...TASK, name: 'A Sum Helper', url: 'https://codeforces.com/contest/1/problem/H' }).task;
+    assert.equal(other, 'a_sum_helper');
+    assert.throws(() => tasks.archive(python, other, 'solution'),
+        new Error(`the archive ${shown} has a_sum_helper.py as a file of the task a_sum: rename this task`));
+    assert.ok(python.hasTask(other));
+    assert.deepEqual(names(python.archive), all, 'nothing was written');
+    assert.equal(fs.readFileSync(path.join(folder, 'a_sum_helper.py'), 'utf8'), 'def help():\r\n    pass\r\n');
+    // and the other way round: a file that would be written over a task that is there
+    fs.rmSync(python.archive, { recursive: true });
+    assert.deepEqual(tasks.archive(python, other, 'solution'), []);
+    assert.deepEqual(names(python.archive), ['a_sum_helper.json', 'a_sum_helper.py']);
+    assert.throws(() => tasks.archive(python, 'a_sum', 'solution'),
+        new Error(`it would be archived over the task a_sum_helper that is in ${shown} already: rename helper.h`));
+    assert.ok(python.hasTask('a_sum'));
+    assert.deepEqual(names(python.archive), ['a_sum_helper.json', 'a_sum_helper.py'], 'nothing was written');
+    // src/<name> is a place of a Rust task: elsewhere such a name is not followed
+    fs.rmSync(python.archive, { recursive: true });
+    fs.rmSync(path.join(task, 'helper.py'));
     tasks.archive(python, 'a_sum', 'solution');
-    assert.deepEqual(files(python.archive).map(file => path.basename(file)), ['a_sum.json', 'a_sum.py', 'a_sum_checker.py', 'a_sum_tool.py']);
-    assert.ok(!fs.readFileSync(path.join(python.archive, files(python.archive)[0]), 'utf8').includes('"files"'));
+    const described = JSON.parse(fs.readFileSync(path.join(folder, 'a_sum.json'), 'utf8'));
+    described.files = ['src/helper.h', 'data.txt'];
+    fs.writeFileSync(path.join(folder, 'a_sum.json'), JSON.stringify(described));
+    tasks.restore(python, path.join(folder, 'a_sum.py'));
+    assert.deepEqual(files(task), ['checker.py', 'data.txt', 'main.py', 'task.json', 'tests/1.ans', 'tests/1.in']);
+
+    // Rust: the files of src that are no modules the solution names are listed as src/<name>
+    const rust = project('rust');
+    const root = rust.root;
+    rust.settings.enableUnitTests = true;
+    rust.settings.testDirectory = 'algo_lib/tests';
+    assert.equal(tasks.create(rust, TASK).task, 'a_sum');
+    const directory = rust.taskDirectory('a_sum');
+    const main = fs.readFileSync(rust.mainFile('a_sum'), 'utf8');
+    fs.writeFileSync(rust.mainFile('a_sum'), 'mod helper;\n' + main);
+    fs.writeFileSync(path.join(directory, 'src', 'helper.rs'), 'pub fn help() {}\n');
+    fs.writeFileSync(path.join(directory, 'src', 'extra.rs'), 'pub fn extra() {}\r\n');
+    fs.writeFileSync(path.join(directory, 'src', 'data.txt'), 'of src\n');
+    // one of the directory whose name in the archive is that of one of src is not kept
+    fs.writeFileSync(path.join(directory, 'data.txt'), 'of the directory\n');
+    fs.writeFileSync(path.join(directory, 'notes.txt'), 'notes\n');
+    // a file of src called as a part the task has, named by the solution or not: one name of the archive
+    tasks.createPart(rust, 'a_sum', 'stress');
+    fs.writeFileSync(path.join(directory, 'src', 'stress.rs'), 'pub fn mine() {}\n');
+    for (const mode of ['solution', 'solutionAndTests'] as tasks.ArchiveMode[]) {
+        assert.throws(() => tasks.archive(rust, 'a_sum', mode),
+            /^Error: it has both the module src\/stress\.rs and the part a_sum_stress\.rs, which would be archived under one name: rename the module$/);
+    }
+    assert.ok(rust.hasTask('a_sum') && !fs.existsSync(rust.archive) && !fs.existsSync(path.join(root, 'algo_lib', 'examples')), 'nothing was written');
+    fs.rmSync(path.join(directory, 'src', 'stress.rs'));
+    assert.deepEqual(tasks.archive(rust, 'a_sum', 'solutionAndTests'), []);
+    const place = tasks.archiveFolder(rust, { group: TASK.group });
+    assert.deepEqual(names(rust.archive),
+        ['a_sum.json', 'a_sum.rs', 'a_sum_data.txt', 'a_sum_extra.rs', 'a_sum_helper.rs', 'a_sum_notes.txt', 'a_sum_stress.rs']);
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(place, 'a_sum.json'), 'utf8')).files, ['notes.txt', 'src/data.txt', 'src/extra.rs']);
+    assert.equal(fs.readFileSync(path.join(place, 'a_sum_data.txt'), 'utf8'), 'of src\n');
+    assert.equal(fs.readFileSync(path.join(place, 'a_sum_extra.rs'), 'utf8'), 'pub fn extra() {}\r\n');
+    // kept as a test, the task has the files of its directory next to its description
+    assert.deepEqual(files(path.join(root, 'algo_lib', 'tests', 'a_sum')), ['notes.txt', 'task.json', 'tests/1.ans', 'tests/1.in']);
+    assert.deepEqual(tasks.restore(rust, path.join(place, 'a_sum.rs')).notices, []);
+    assert.deepEqual(files(directory), ['Cargo.toml', 'build.rs', 'notes.txt', 'src/bin/a_sum_stress.rs', 'src/data.txt', 'src/extra.rs',
+        'src/helper.rs', 'src/main.rs', 'task.json', 'tests/1.ans', 'tests/1.in']);
+    assert.equal(fs.readFileSync(path.join(directory, 'src', 'data.txt'), 'utf8'), 'of src\n');
+
+    // the line of the member is found as a new task looks for it, whatever else is on it
+    const manifest = path.join(root, 'Cargo.toml');
+    const listed = fs.readFileSync(manifest, 'utf8');
+    assert.ok(listed.includes('    "tasks/a_sum",\n'), listed);
+    fs.writeFileSync(manifest, listed.replace('    "tasks/a_sum",\n', '  "tasks/a_sum" , # mine\n'));
+    if (MODES) {
+        // a directory that cannot be deleted: the task is archived and out of the workspace, and that is said
+        fs.chmodSync(rust.tasks, 0o555);
+        let problems: string[];
+        try {
+            problems = tasks.archive(rust, 'a_sum', 'solution');
+        } finally {
+            fs.chmodSync(rust.tasks, 0o755);
+        }
+        assert.equal(problems.length, 1);
+        assert.match(problems[0], /^the task was archived, but its directory could not be deleted: .*(EACCES|EPERM).*; delete tasks\/a_sum yourself$/);
+        assert.ok(fs.existsSync(directory), 'the directory is still there');
+        assert.ok(!fs.readFileSync(manifest, 'utf8').includes('a_sum'));
+        assert.ok(names(rust.archive).includes('a_sum.rs'));
+    } else {
+        assert.deepEqual(tasks.archive(rust, 'a_sum', 'solution'), []);
+        assert.ok(!fs.readFileSync(manifest, 'utf8').includes('a_sum'));
+    }
+    // what is left of such a directory, with no description and no solution in it, is no task that is there already
+    fs.rmSync(directory, { recursive: true, force: true });
+    fs.mkdirSync(path.join(directory, 'tests'), { recursive: true });
+    fs.writeFileSync(path.join(directory, 'tests', '1.out'), 'left\n');
+    const left = new Error('there is a directory tasks/a_sum left of a task that was archived: delete it');
+    assert.throws(() => tasks.create(rust, TASK), left);
+    assert.throws(() => tasks.restore(rust, path.join(place, 'a_sum.rs')), left);
+    assert.ok(!fs.readFileSync(manifest, 'utf8').includes('a_sum'));
+    assert.deepEqual(files(directory), ['tests/1.out'], 'it is left as it is');
+    fs.rmSync(directory, { recursive: true });
+    assert.equal(tasks.restore(rust, path.join(place, 'a_sum.rs')).task, 'a_sum');
+    assert.ok(fs.readFileSync(manifest, 'utf8').includes('    "tasks/a_sum",\n'));
+});
+
+test('a part is untouched while its lines are those of its template', () => {
+    const workspace = project('python');
+    tasks.create(workspace, TASK);
+    const file = tasks.createPart(workspace, 'a_sum', 'stress');
+    const template = fs.readFileSync(file, 'utf8');
+    assert.ok(tasks.isUntouched(workspace, 'a_sum', 'stress'));
+    // the ends of the lines and the end of the file are an editor's, and a checkout's
+    fs.writeFileSync(file, template.replace(/\r/g, '').split('\n').map(line => line + ' \t\r').join('\n') + '\n  \n\n');
+    assert.ok(tasks.isUntouched(workspace, 'a_sum', 'stress'));
+    fs.writeFileSync(file, template.replace(/\s+$/, ''));
+    assert.ok(tasks.isUntouched(workspace, 'a_sum', 'stress'));
+    // what is in a line is its writer's: the indentation, and the spaces inside
+    fs.writeFileSync(file, ' ' + template);
+    assert.ok(!tasks.isUntouched(workspace, 'a_sum', 'stress'));
+    const spaced = template.replace(/(\S) (\S)/, '$1  $2');
+    assert.notEqual(spaced, template);
+    fs.writeFileSync(file, spaced);
+    assert.ok(!tasks.isUntouched(workspace, 'a_sum', 'stress'));
+    fs.writeFileSync(file, '\n' + template);
+    assert.ok(!tasks.isUntouched(workspace, 'a_sum', 'stress'), 'a blank line that is not at the end is a line');
+    fs.writeFileSync(file, template.replace(/\n/, '\n\n'));
+    assert.ok(!tasks.isUntouched(workspace, 'a_sum', 'stress'));
+
+    if (MODES) {
+        // a description that cannot be saved: the interactor that was made for it goes again, one that was there stays
+        const description = path.join(workspace.taskDirectory('a_sum'), 'task.json');
+        const before = fs.readFileSync(description, 'utf8');
+        const part = path.join(workspace.taskDirectory('a_sum'), 'interactor.py');
+        fs.chmodSync(description, 0o444);
+        try {
+            assert.throws(() => tasks.setInteraction(workspace, 'a_sum', 'CUSTOM', ''), /EACCES|EPERM/);
+            assert.ok(!fs.existsSync(part), 'the part that was made is gone again');
+            fs.writeFileSync(part, '# mine\n');
+            assert.throws(() => tasks.setInteraction(workspace, 'a_sum', 'CUSTOM', ''), /EACCES|EPERM/);
+            assert.equal(fs.readFileSync(part, 'utf8'), '# mine\n');
+        } finally {
+            fs.chmodSync(description, 0o644);
+        }
+        assert.equal(fs.readFileSync(description, 'utf8'), before);
+    }
+});
+
+test('a file a task is to read or write is a name and nothing more', () => {
+    const streams = (input: unknown, output: unknown) => {
+        const task = tasks.normalize({ ...TASK, input, output });
+        return [task.input, task.output];
+    };
+    assert.deepEqual(streams({ type: 'file', fileName: 'in put.txt' }, { type: 'file', fileName: 'output.txt' }),
+        [{ type: 'file', fileName: 'in put.txt', pattern: null }, { type: 'file', fileName: 'output.txt', pattern: null }]);
+    for (const name of ['../input.txt', 'a/b.txt', 'a\\b.txt', 'C:input.txt', '..', '.', 'a..b', '', '  ', null, undefined]) {
+        assert.deepEqual(streams({ type: 'file', fileName: name }, { type: 'file', fileName: name, pattern: 'kept' }),
+            [{ type: 'stdin', fileName: null, pattern: null }, { type: 'stdout', fileName: null, pattern: 'kept' }], String(name));
+    }
+    // it is the file that is not opened: a stream of another kind is left as it is
+    assert.deepEqual(streams({ type: 'regex', fileName: 'a/b', pattern: '.*\\.in' }, { type: 'stdout', fileName: '../x' }),
+        [{ type: 'regex', fileName: 'a/b', pattern: '.*\\.in' }, { type: 'stdout', fileName: '../x', pattern: null }]);
+    for (const name of ['a.txt', '.hidden', 'a b', 'ünï.txt']) {
+        assert.ok(tasks.isBareFileName(name), name);
+    }
 });
 
 // ---- the listener ----
@@ -843,9 +1071,10 @@ test('a run that is stopped is asked to end, and killed if it does not', { skip:
     const start = (script: string) => {
         const child = cp.spawn('sh', ['-c', script, mark], { detached: true, stdio: ['ignore', 'pipe', 'ignore'] });
         const ready = new Promise<void>(resolve => child.stdout!.once('data', () => resolve()));
+        const exited = new Promise<void>(resolve => child.once('exit', () => resolve()));
         const closed = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(resolve =>
             child.on('close', (code, signal) => resolve({ code, signal })));
-        return { child, ready, closed };
+        return { child, ready, exited, closed };
     };
     const groupIsGone = (pid: number) => {
         try {
@@ -874,6 +1103,19 @@ test('a run that is stopped is asked to end, and killed if it does not', { skip:
         await new Promise(resolve => setTimeout(resolve, 100));
     }
     assert.ok(groupIsGone(deaf.child.pid!), 'nothing of its group is left');
-    // one that has ended is left alone
+    // one that has ended, with all it started, is left alone
     kill(deaf.child);
+    // one that has ended and left a program behind that has its output still: what is left of its group is ended
+    const gone = start('sleep 60 & echo ready; exit 0');
+    await gone.ready;
+    await gone.exited;
+    assert.ok(!groupIsGone(gone.child.pid!), 'a program of the group is still there');
+    began = Date.now();
+    kill(gone.child, 300);
+    assert.deepEqual(await gone.closed, { code: 0, signal: null });
+    assert.ok(Date.now() - began < 10000, 'the output was closed because the program that had it was ended');
+    for (let i = 0; i < 50 && !groupIsGone(gone.child.pid!); i++) {
+        await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    assert.ok(groupIsGone(gone.child.pid!), 'nothing of its group is left');
 });

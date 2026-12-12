@@ -21,8 +21,8 @@ public class %InteractorClass% implements Interactor {
         // a first line "first", as statements show it, is not sent twice
         String test = input;
         int lineEnd = test.indexOf('\n');
-        if (lineEnd != -1 && test.substring(0, lineEnd).trim().equals("first")) {
-            test = test.substring(lineEnd + 1);
+        if ((lineEnd == -1 ? test : test.substring(0, lineEnd)).trim().equals("first")) {
+            test = lineEnd == -1 ? "" : test.substring(lineEnd + 1);
         }
 
         // the first run reads "first" and the test
@@ -30,6 +30,10 @@ public class %InteractorClass% implements Interactor {
         solution.toSolution.write(("first\n" + test).getBytes(StandardCharsets.UTF_8));
         solution.toSolution.close();
         String first = new String(solution.fromSolution.readAllBytes(), StandardCharsets.UTF_8);
+        if (runner.failed()) {
+            // the first run threw: there is no second one, and the tester says what was thrown
+            return new Verdict(Verdict.VerdictType.RTE, "first run");
+        }
 
         // the second run, the solution started anew, reads "second" and what the first run printed
         String header = "second\n";

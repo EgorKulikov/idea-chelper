@@ -67,6 +67,9 @@ class SubmitterOutput {
     var waitsForPaste = false
         private set
 
+    /** Whether [waitsForPaste] is set by a line that is not ended yet, and may still become another line. */
+    private var promptPending = false
+
     /** Set once the tool is gone, or given up: what it asks from then on is asked of nobody. */
     var isOver = false
         private set
@@ -236,6 +239,19 @@ class SubmitterOutput {
             status = line.toString().trim()
             changed = true
         }
+        // A tool that asks for a paste and waits need not end the line it asks with: the question is
+        // known by the text that is there. If the line goes on, it was none.
+        if (line.isNotBlank()) {
+            val prompt = !asks && !isOver && line.toString().trim() == PASTE_PROMPT
+            if (prompt && !waitsForPaste) {
+                waitsForPaste = true
+                promptPending = true
+                changed = true
+            } else if (!prompt && promptPending) {
+                waitsForPaste = false
+                promptPending = false
+            }
+        }
         return changed
     }
 
@@ -247,9 +263,13 @@ class SubmitterOutput {
         }
         addToLog(text)
         // one that asks through the IDE prints the same line, before or after its question arrives here
-        if (!asks && text.trim() == "Paste the JSON cookies array:") {
+        if (!asks && !isOver && text.trim() == PASTE_PROMPT) {
             waitsForPaste = true
+        } else if (promptPending) {
+            // the line that looked like the question went on to be another
+            waitsForPaste = false
         }
+        promptPending = false
         val url = URL.find(text)
         if (url != null) {
             if (!sawEvents && Web.isWebAddress(url.groupValues[1])) {
@@ -330,6 +350,9 @@ class SubmitterOutput {
 
     companion object {
         const val PREFIX = "##submitter "
+
+        /** What a submitter that cannot ask through the IDE prints before it waits for cookies to be pasted. */
+        const val PASTE_PROMPT = "Paste the JSON cookies array:"
         const val NOT_LOGGED_IN = "Not logged in, and this submitter cannot ask for a login here: update it, or " +
             "run `submitter login <address of the problem>` in a terminal"
         private const val LOG_LIMIT = 8000

@@ -298,6 +298,62 @@ class SubmissionsTest : BasePlatformTestCase() {
         }
     }
 
+    /** A tool that asks for a paste without ending the line, as one that waits on that line does, is seen to wait. */
+    fun testAPromptThatIsNotEndedIsSeen() {
+        val waiting = SubmitterOutput()
+        assertTrue(waiting.standardOutput("Paste the JSON cookies array: "))
+        assertTrue(waiting.waitsForPaste)
+        assertTrue(waiting.giveUpWaitingForPaste())
+        assertEquals(SubmitterOutput.NOT_LOGGED_IN, waiting.status)
+        // a line that goes on to be another was no question
+        val other = SubmitterOutput()
+        other.standardOutput("Paste the JSON cookies array:")
+        assertTrue(other.waitsForPaste)
+        other.standardOutput(" or press Enter")
+        assertFalse(other.waitsForPaste)
+        other.standardOutput("\n")
+        assertFalse(other.waitsForPaste)
+        assertFalse(other.giveUpWaitingForPaste())
+        // however it arrives, and ended or not
+        val pieces = SubmitterOutput()
+        "Paste the JSON cookies array:".forEach { pieces.standardOutput(it.toString()) }
+        assertTrue(pieces.waitsForPaste)
+        pieces.standardOutput("\n")
+        assertTrue(pieces.waitsForPaste)
+        // one that has asked through the IDE prints the same, and is not taken for one that waits
+        val asked = SubmitterOutput()
+        asked.standardError(ask)
+        asked.standardOutput("Paste the JSON cookies array:")
+        assertFalse(asked.waitsForPaste)
+        val asks = SubmitterOutput()
+        asks.standardOutput("Paste the JSON cookies array:")
+        asks.standardError(ask)
+        assertFalse(asks.waitsForPaste)
+        asks.standardOutput("\n")
+        assertFalse(asks.waitsForPaste)
+    }
+
+    /** A paste that was none is asked for again only of a tool that still waits for it. */
+    fun testAPasteIsNotAskedForAgainOfAToolThatIsGone() {
+        val question = SubmitterOutput.Question("paste", "Paste the JSON cookies array", emptyList(), "", "atcoder")
+        val shown = ArrayList<String>()
+        val pasted = ArrayDeque(listOf("not json", "{\"an\": \"object\"}", "[]"))
+        assertEquals("[]", Submissions.askForPaste("Paste", question, { true }) { shown.add(it); pasted.removeFirst() })
+        assertEquals(3, shown.size)
+        assertEquals("Paste", shown[0])
+        assertTrue(shown[2], shown[1] == shown[2] && shown[2].startsWith("Paste\n\nThat was not a JSON array"))
+        // no answer is no answer
+        assertNull(Submissions.askForPaste("Paste", question, { true }) { null })
+        // the tool went while the dialog was up: what was pasted is none, and nothing more is asked
+        shown.clear()
+        var waiting = true
+        assertNull(Submissions.askForPaste("Paste", question, { waiting }) { shown.add(it); waiting = false; "not json" })
+        assertEquals(1, shown.size)
+        // and it is asked nothing if it went before
+        assertNull(Submissions.askForPaste("Paste", question, { false }) { shown.add(it); "[]" })
+        assertEquals(1, shown.size)
+    }
+
     /**
      * A stand-in for the submitter, for sh: it asks only if it was told that it may, the way the real one
      * is told, and takes for an answer only the line an answer is, which it checks to the letter. Its
@@ -325,7 +381,7 @@ class SubmissionsTest : BasePlatformTestCase() {
             exit 1 ;;
         */cookies)
             echo 'Paste the JSON cookies array:'
-            sleep 1
+            while [ ! -f "@CHELPER_TEST_GO" ]; do sleep 0.05 2>/dev/null || sleep 1; done
             ask '{"event":"ask","kind":"paste","text":"Paste the JSON cookies array"}'
             [ "@answer" = '[]' ] || fail "the cookies came as @answer"
             echo '##submitter {"event":"verdict","outcome":"accepted","text":"asked and answered"}' >&2 ;;
@@ -345,12 +401,19 @@ class SubmissionsTest : BasePlatformTestCase() {
         try {
             val script = File(directory, "submitter.sh")
             script.writeText(standIn)
+            // the stand-in that prints what an old submitter prints goes on to ask once this file is there
+            val go = File(directory, "go")
+            // The wait for a tool that wants a paste is the test's: the checks that would run when the
+            // time is up are kept, and run when the test has seen what it is to see before them.
+            val checks = java.util.concurrent.CopyOnWriteArrayList<Runnable>()
+            submissions.afterPasteWait = { check -> checks.add(check) }
             // The stand-in run the way the plugin runs the submitter: with what the plugin passes, where it
             // runs it and in the environment it gives it. Being a script, it is run by the shell.
             fun run(task: String, play: String) {
                 val line = net.egork.chelper.actions.SubmitAction.submitterCommandLine(directory.path, "sh",
                     "https://example.com/$play", "kotlin", File(directory, "Main.kt").path)
                 line.parametersList.addAt(0, script.path)
+                line.withEnvironment("CHELPER_TEST_GO", go.path)
                 submissions.submit(task, "https://example.com/$play", line)
             }
             val asked = ArrayList<String>()
@@ -389,23 +452,34 @@ class SubmissionsTest : BasePlatformTestCase() {
             assertEquals(emptyList<String>(), asked)
 
             // One that prints what an old one prints and then asks, as a new one does, is not given up:
-            // not when it has asked, and not while the answer is being thought about for longer than an
-            // old one is waited for.
+            // not when it has asked, and not while the answer is being thought about when the time an
+            // old one is waited for is up.
             submissions.answerer = { _, _, question ->
                 asked.add(question.kind)
-                Thread.sleep(2500)
+                checks.forEach { it.run() }
                 "[]"
             }
             run("B. Cookies", "cookies")
+            until("it is seen to wait for a paste") { checks.size == 1 }
+            go.writeText("")
             until("the verdict comes") { submissions.submissions.first().outcome().isFinal }
             assertEquals("asked and answered", submissions.submissions.first().status)
             assertEquals(Outcome.ACCEPTED, submissions.submissions.first().outcome())
             assertEquals(listOf("paste"), asked)
+            assertEquals(1, checks.size)
 
-            // a submitter that waits for cookies without asking the IDE is not waited for
-            submissions.submit("C. Old", "", GeneralCommandLine("sh", "-c", "echo 'Paste the JSON cookies array:'; read cookies; echo never"))
-            until("it is given up") { submissions.submissions.first().outcome().isFinal }
-            assertEquals(SubmitterOutput.NOT_LOGGED_IN, submissions.submissions.first().status)
+            // a submitter that waits for cookies without asking the IDE is not waited for: not one that
+            // ends the line it asks with, and not one that waits on that line
+            for ((number, prompt) in listOf("echo 'Paste the JSON cookies array:'", "printf 'Paste the JSON cookies array: '").withIndex()) {
+                submissions.submit("C. Old", "", GeneralCommandLine("sh", "-c", "$prompt; read cookies; echo never"))
+                until("it is seen to wait for a paste") { checks.size == number + 2 }
+                assertEquals(Outcome.PENDING, submissions.submissions.first().outcome())
+                assertEquals(1, submissions.followed)
+                checks.last().run()
+                assertEquals(prompt, Outcome.FAILED, submissions.submissions.first().outcome())
+                assertEquals(prompt, SubmitterOutput.NOT_LOGGED_IN, submissions.submissions.first().status)
+                until("it is stopped") { submissions.followed == 0 }
+            }
 
             // one that is not there
             submissions.submit("D. Missing", "", GeneralCommandLine("chelper-no-such-submitter", "x"))
@@ -428,18 +502,59 @@ class SubmissionsTest : BasePlatformTestCase() {
         // not the project's own instance: that one has to live on for the other tests
         val submissions = Submissions(project)
         submissions.sound = false
-        val marker = File.createTempFile("chelper-submitter", ".txt")
-        marker.delete()
-        submissions.submit("A. Slow", "", GeneralCommandLine("sh", "-c", "sleep 3; echo done > '${marker.path}'"))
+        val started = ArrayList<com.intellij.execution.process.OSProcessHandler>()
+        submissions.started = { _, handler -> started.add(handler) }
+        submissions.submit("A. Slow", "", GeneralCommandLine("sh", "-c", "exec sleep 60"))
         assertEquals(Outcome.PENDING, submissions.submissions.single().outcome())
+        assertEquals(1, submissions.followed)
         submissions.dispose()
-        Thread.sleep(4000)
-        assertFalse("the submitter was stopped with the project", marker.exists())
+        assertEquals(0, submissions.followed)
+        assertTrue("the submitter was stopped with the project", started.single().waitFor(15000))
         // and nothing is started for a project that is gone
-        submissions.submit("B. Late", "", GeneralCommandLine("sh", "-c", "echo done > '${marker.path}'"))
-        Thread.sleep(500)
-        assertFalse(marker.exists())
+        submissions.submit("B. Late", "", GeneralCommandLine("sh", "-c", "exit 0"))
+        assertEquals(1, started.size)
+        assertEquals(0, submissions.followed)
         assertEquals(1, submissions.submissions.size)
+    }
+
+    /**
+     * A submission that is taken out of the history before its submitter is there to be stopped: nothing
+     * is started for it, and what was started all the same is stopped and never followed.
+     */
+    fun testASubmissionRemovedBeforeItsSubmitterIsThere() {
+        if (missing(test, Tools.noShell())) {
+            return
+        }
+        val submissions = Submissions(project)
+        submissions.sound = false
+        try {
+            var changes = 0
+            submissions.addListener { changes++ }
+            val started = ArrayList<com.intellij.execution.process.OSProcessHandler>()
+            submissions.started = { _, handler -> started.add(handler) }
+            // removed before the submitter is started
+            submissions.added = { submissions.remove(it) }
+            submissions.submit("A. Gone", "", GeneralCommandLine("sh", "-c", "exec sleep 60"))
+            assertEquals(0, started.size)
+            assertEquals(0, submissions.followed)
+            assertTrue(submissions.submissions.isEmpty())
+            // removed once it was started, before it could be found to be stopped
+            submissions.added = null
+            submissions.started = { submission, handler -> started.add(handler); submissions.remove(submission) }
+            submissions.submit("B. Gone", "", GeneralCommandLine("sh", "-c", "exec sleep 60"))
+            assertEquals(1, started.size)
+            assertEquals(0, submissions.followed)
+            assertTrue(submissions.submissions.isEmpty())
+            assertTrue("the submitter that was started is stopped", started.single().waitFor(15000))
+            assertTrue(changes > 0)
+            // and one that is not removed is followed as ever
+            submissions.started = null
+            submissions.submit("C. Stays", "", GeneralCommandLine("sh", "-c", "echo Accepted"))
+            until("the verdict comes") { submissions.submissions.single().outcome().isFinal }
+            assertEquals(Outcome.ACCEPTED, submissions.submissions.single().outcome())
+        } finally {
+            submissions.dispose()
+        }
     }
 
     fun testHistory() {
@@ -494,12 +609,18 @@ class SubmissionsTest : BasePlatformTestCase() {
 
         if (shell) {
             // stopping a submission takes it away without a verdict; the history has a limit
-            submissions.submit("E. Slow", "", GeneralCommandLine("sh", "-c", "sleep 30; echo Accepted"))
+            var stopped: com.intellij.execution.process.OSProcessHandler? = null
+            submissions.started = { _, handler -> stopped = handler }
+            submissions.submit("E. Slow", "", GeneralCommandLine("sh", "-c", "exec sleep 60"))
+            submissions.started = null
             val slow = submissions.submissions[0]
             assertEquals(Outcome.PENDING, slow.outcome())
+            assertEquals(1, submissions.followed)
             submissions.remove(slow)
             assertFalse(submissions.submissions.contains(slow))
-            Thread.sleep(300)
+            assertEquals(0, submissions.followed)
+            assertTrue("its submitter is stopped", stopped!!.waitFor(15000))
+            PlatformTestUtil.dispatchAllEventsInIdeEventQueue()
             assertEquals("a stopped submission stays as it was", Outcome.PENDING, slow.outcome())
             repeat(205) { submissions.submit("F$it", "", GeneralCommandLine("sh", "-c", "exit 0")) }
             assertEquals(200, submissions.submissions.size)

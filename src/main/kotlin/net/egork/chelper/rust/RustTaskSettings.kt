@@ -87,7 +87,7 @@ object RustTaskSettings {
      * said to be.
      *
      * The part of the new way is made first: if it cannot be, that is what is returned and the task is as
-     * it was.
+     * it was. So it is if the description cannot be saved then: the part that was just made goes again.
      *
      * @return what could not be done
      * @throws java.io.IOException if the description cannot be read or saved
@@ -99,9 +99,15 @@ object RustTaskSettings {
     private fun setInteractionLocked(workspace: RustWorkspace, task: String, interaction: Interaction, command: String): List<String> {
         val problems = ArrayList<String>()
         val description = descriptionToChange(workspace, task)
+        // the part that is made here, to be taken away again if the description cannot be saved
+        var made: Path? = null
         interaction.part?.let { part ->
             try {
-                createPart(workspace, task, part)
+                val there = hasPart(workspace, task, part)
+                val file = createPart(workspace, task, part)
+                if (!there) {
+                    made = file
+                }
             } catch (e: Exception) {
                 return listOf("Could not create $part${workspace.sourceExtension}: ${e.message}")
             }
@@ -115,7 +121,17 @@ object RustTaskSettings {
         } else {
             description.remove("externalInteractor")
         }
-        RustTasks.save(workspace, task, description)
+        try {
+            RustTasks.save(workspace, task, description)
+        } catch (e: Exception) {
+            made?.let {
+                try {
+                    Files.deleteIfExists(it)
+                } catch (ignored: Exception) {
+                }
+            }
+            throw e
+        }
         for (other in Interaction.values()) {
             val part = other.part ?: continue
             if (other != interaction && hasPart(workspace, task, part)) {
@@ -202,11 +218,16 @@ object RustTaskSettings {
         return file
     }
 
-    /** Whether the part is still what its template gives: created, but not written yet. */
+    /**
+     * Whether the part is still what its template gives now: created, but not written yet. The two are
+     * compared line by line, without the carriage returns and the spaces and tabs at the ends of the
+     * lines, and without the blank lines at the end of the file. Indentation and the whitespace inside a
+     * line count.
+     */
     fun isUntouched(workspace: RustWorkspace, task: String, part: String): Boolean {
         val mine = RustWorkspace.readOrNull(partFile(workspace, task, part)) ?: return false
         val template = partTemplate(workspace, task, part) ?: return false
-        fun normalized(text: String) = text.replace(Regex("\\s+"), " ").trim()
+        fun normalized(text: String) = text.replace("\r", "").split('\n').map { it.trimEnd(' ', '\t') }.dropLastWhile { it.isEmpty() }
         return normalized(mine) == normalized(template)
     }
 
@@ -423,13 +444,20 @@ object RustTaskSettings {
 
     /**
      * Gets a task ready for the Stress Test button: its stress part is created from the template if it has
-     * none, and the task is ready once that file is more than the template.
+     * none, and the task is ready once that file is more than the template. Works with files, under the
+     * lock of the tasks: not for the UI thread.
+     *
+     * @throws java.io.IOException if the task is not there any more, archived meanwhile: nothing is made of it then
      */
-    fun prepareStress(workspace: RustWorkspace, task: String): Stress {
+    @Throws(java.io.IOException::class)
+    fun prepareStress(workspace: RustWorkspace, task: String): Stress = synchronized(workspace.tasksLock) {
         if (STRESS !in parts(workspace)) {
             return Stress.NO_TEMPLATE
         }
+        if (!workspace.hasTask(task)) {
+            throw java.io.IOException("there is no such task any more")
+        }
         createPart(workspace, task, STRESS)
-        return if (isUntouched(workspace, task, STRESS)) Stress.NOT_WRITTEN else Stress.READY
+        if (isUntouched(workspace, task, STRESS)) Stress.NOT_WRITTEN else Stress.READY
     }
 }

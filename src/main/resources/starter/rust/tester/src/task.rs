@@ -283,7 +283,7 @@ pub fn split_command(line: &str) -> Result<Vec<String>, String> {
         }
     }
     if quote.is_some() {
-        return Err("No closing quotation".to_string());
+        return Err("no closing quotation".to_string());
     }
     if begun {
         arguments.push(argument);
@@ -297,17 +297,30 @@ impl Task {
     /// them at its end, the way an interactor is started, unless it is a testing tool.
     pub fn command(&self, command: &[String], input: &Path, kept: &Path, answer: &Path) -> (PathBuf, Vec<OsString>) {
         let files = [input, kept, answer];
-        let solution = self.solution.to_string_lossy();
         let tool = matches!(self.interaction, Interaction::Tool(_));
         let named = command.iter().any(|argument| FILES.iter().any(|file| argument.contains(file)));
+        // the solution is one program here; a command of several arguments would be several
+        let mut values = vec![(SOLUTION, self.solution.to_string_lossy().into_owned())];
+        values.extend(FILES.iter().zip(files).map(|(placeholder, file)| (*placeholder, file.to_string_lossy().into_owned())));
         let mut arguments: Vec<OsString> = Vec::new();
         for argument in command {
-            // the solution is one program here; a command of several arguments would be several
-            let mut argument = argument.replace(SOLUTION, &solution);
-            for (placeholder, file) in FILES.iter().zip(files) {
-                argument = argument.replace(placeholder, &file.to_string_lossy());
+            // In one pass, from left to right: what was put in is not looked into again, so a path
+            // that itself has a placeholder in it stays as it is.
+            let mut filled = String::new();
+            let mut rest = argument.as_str();
+            while let Some(c) = rest.chars().next() {
+                match values.iter().find(|(placeholder, _)| rest.starts_with(placeholder)) {
+                    Some((placeholder, value)) => {
+                        filled.push_str(value);
+                        rest = &rest[placeholder.len()..];
+                    }
+                    None => {
+                        filled.push(c);
+                        rest = &rest[c.len_utf8()..];
+                    }
+                }
             }
-            arguments.push(argument.into());
+            arguments.push(filled.into());
         }
         if !named && !tool {
             arguments.extend(files.iter().map(|file| file.as_os_str().to_os_string()));
@@ -406,6 +419,10 @@ pub fn check(task: &Task, input: &Path, answer: &Path, output: &Path) -> Verdict
 
 /// Runs the solution on a test that is a file, its output going to a file.
 pub fn run_classic(task: &Task, input: &Path, answer: &Path, output: &Path) -> Verdict {
+    // an output that cannot be written, a directory being in its place, is said to be that
+    if let Err(error) = std::fs::File::create(output) {
+        return Verdict::new(Kind::RuntimeError, format!("{} could not be written: {error}", output.display()));
+    }
     let started = Instant::now();
     let mut solution = Process::start(
         &task.solution,

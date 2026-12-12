@@ -507,9 +507,13 @@ public class SolutionGenerator {
         template = template.replace("%MainClass%", task.mainClass).replace("%TaskClass%", className);
         // what comes from outside goes in last: nothing in it is a placeholder
         template = Snippets.fillLine(template, "Author", Utilities.getData(project).author);
-        template = template.replace("%Pattern%", literal(task.input.fileName));
-        template = template.replace("%InputFile%", literal(task.input.getFileName(task.name, ".in")));
-        template = template.replace("%OutputFile%", literal(task.output.getFileName(task.name, ".out")));
+        // in one pass: a placeholder inside a value, a file name that is "%OutputFile%", stays what it is
+        final Map<String, String> values = new HashMap<String, String>();
+        values.put("%Pattern%", literal(task.input.fileName));
+        values.put("%InputFile%", literal(task.input.getFileName(task.name, ".in")));
+        values.put("%OutputFile%", literal(task.output.getFileName(task.name, ".out")));
+        template = java.util.regex.Pattern.compile("%(Pattern|InputFile|OutputFile)%").matcher(template)
+                .replaceAll(match -> java.util.regex.Matcher.quoteReplacement(values.get(match.group())));
         List<PsiElement> entryPoints = new ArrayList<PsiElement>();
         if (!ownStreams) {
             entryPoints.add(MainFileTemplate.getInputConstructor(project));

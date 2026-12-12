@@ -244,7 +244,9 @@ to the archive, and into the test a task archived with its tests becomes (what t
 sources and tests is copied there).
 
 What differs from the other languages, the solution being a part of the tester and not a program: no run is
-stopped for taking too long, and where an interactor is given "one time limit more" to ask for the next
+stopped for taking too long (a solution that loops makes the test wait until you stop it, with an interactor as
+without one; only a run that does not end after its input has, and a testing tool that does not end, are
+given up on, after half a minute), and where an interactor is given "one time limit more" to ask for the next
 run after a run has ended by itself, that is two seconds. A testing tool is given, in the place of
 `{solution}`, a small python script that passes everything on to the solution, so python has to be
 installed; the dialogue is shown for it too. A solution that throws is a runtime error, naming the run

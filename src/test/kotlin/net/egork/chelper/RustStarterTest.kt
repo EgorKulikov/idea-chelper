@@ -220,6 +220,67 @@ class RustStarterTest : JavaCodeInsightFixtureTestCase() {
         assertNotSame(first, second)
         assertSame(first.tasksLock, second.tasksLock)
         assertSame(project.getService(RustWorkspace.Holder::class.java).tasksLock, second.tasksLock)
+        // and so is the lock of the builds: every task writes its submission to the one file
+        assertSame(first.buildLock, second.buildLock)
+        assertSame(project.getService(RustWorkspace.Holder::class.java).buildLock, second.buildLock)
+    }
+
+    /** What was read of the settings before they were forgotten is not kept as the settings. */
+    fun testALookThatLostToForgetIsNotKept() {
+        RustActions.configure(project, RustSettings(), true)
+        val holder = project.getService(RustWorkspace.Holder::class.java)
+        val properties = File(root, "chelper.properties")
+        assertEquals("archive", holder.workspace!!.settings.archiveDirectory)
+        holder.forget()
+        // the settings change, and are forgotten, right after the first look at them
+        var looks = 0
+        holder.detected = {
+            if (++looks == 1) {
+                properties.writeText(properties.readText() + "archiveDirectory=kept\n")
+                holder.forget()
+            }
+        }
+        try {
+            assertEquals("the look that lost is taken again", "kept", holder.workspace!!.settings.archiveDirectory)
+            assertEquals(2, looks)
+            assertEquals("and what is kept is what is there", "kept", holder.workspace!!.settings.archiveDirectory)
+            assertEquals(2, looks)
+        } finally {
+            holder.detected = null
+        }
+    }
+
+    /** Edit Task: a part that was made, the one of the interactor among them, is opened to be written. */
+    fun testEditTaskOpensThePartOfTheInteractor() {
+        RustActions.configure(project, RustSettings(), true)
+        val workspace = RustWorkspace.of(project)!!
+        RustTasks.create(workspace, RustTasks.parse(task))
+        val settings = RustTaskSettings.read(workspace, "a_sum")
+        assertEquals(emptySet<String>(), settings.create)
+        settings.interaction = RustTaskSettings.Interaction.CUSTOM
+        val editors = com.intellij.openapi.fileEditor.FileEditorManager.getInstance(project)
+        fun open() = editors.openFiles.map { it.name }.sorted()
+        fun settled(what: String, condition: () -> Boolean) {
+            val end = System.currentTimeMillis() + 30000
+            while (!condition()) {
+                assertTrue("it did not happen: $what, with ${open()} open", System.currentTimeMillis() < end)
+                com.intellij.testFramework.PlatformTestUtil.dispatchAllEventsInIdeEventQueue()
+                Thread.sleep(20)
+            }
+        }
+        // as the action does it: off the UI thread
+        val application = com.intellij.openapi.application.ApplicationManager.getApplication()
+        application.executeOnPooledThread { RustActions.writeSettings(workspace, "a_sum", settings) }
+        settled("the interactor is open") { open() == listOf("a_sum_interactor.rs") }
+        assertEquals(RustTaskSettings.Interaction.CUSTOM, RustTaskSettings.read(workspace, "a_sum").interaction)
+        // another way, and a part asked for: the new parts are opened, the one that went is not
+        val again = RustTaskSettings.read(workspace, "a_sum")
+        again.interaction = RustTaskSettings.Interaction.RUN_TWICE
+        again.create = setOf("checker")
+        application.executeOnPooledThread { RustActions.writeSettings(workspace, "a_sum", again) }
+        settled("the new parts are open") { open().containsAll(listOf("a_sum_checker.rs", "a_sum_run_twice.rs")) }
+        assertFalse(File(root, "tasks/a_sum/src/bin/a_sum_interactor.rs").exists())
+        editors.openFiles.forEach { editors.closeFile(it) }
     }
 
     /** What is archived of a task, and what is not: see the rules of RustTasks.archive. */
@@ -273,6 +334,7 @@ class RustStarterTest : JavaCodeInsightFixtureTestCase() {
         File(archive, "a_sum_Cargo.toml").writeText("not a manifest\n")
         val restored = RustTasks.restore(workspace, File(archive, "a_sum.rs").toPath())
         assertEquals("a_sum", restored.task)
+        assertEquals(listOf("the task runs a program of its own as its interactor: python3 judge.py {input}"), restored.notices)
         assertEquals(listOf("Cargo.toml", "build.rs", "data.bin", "judge.py", "src", "task.json", "tests"), directory.list()!!.sorted())
         assertEquals("import sys\r\nsys.exit(0)\r\n", File(directory, "judge.py").readText())
         assertTrue(byteArrayOf(0, 13, 10, -1).contentEquals(File(directory, "data.bin").readBytes()))
@@ -286,11 +348,17 @@ class RustStarterTest : JavaCodeInsightFixtureTestCase() {
         assertEquals("it cannot be archived with tests: there is a test called a_sum already. " +
             "Archive it without them", refused("a second test") { RustTasks.archive(workspace, "a_sum", RustTasks.Archive.SOLUTION_AND_TESTS) })
 
-        // a task with no program of the setters keeps only its sources, and its description lists nothing
+        // the files of a task are archived whether it has a program of the setters or not
         assertEquals(emptyList<String>(), RustTaskSettings.setInteraction(workspace, "a_sum", RustTaskSettings.Interaction.NONE, ""))
+        assertEquals(emptyList<String>(), RustTasks.archive(workspace, "a_sum", RustTasks.Archive.SOLUTION))
+        assertEquals("[\"data.bin\",\"judge.py\"]", RustTasks.parse(File(archive, "a_sum.json").readText()).get("files").toString())
+        assertFalse(File(root, "Cargo.toml").readText().contains("tasks/a_sum"))
+        // and one with none but its sources lists nothing
+        assertEquals(emptyList<String>(), RustTasks.restore(workspace, File(archive, "a_sum.rs").toPath()).notices)
+        File(directory, "data.bin").delete()
+        File(directory, "judge.py").delete()
         RustTasks.archive(workspace, "a_sum", RustTasks.Archive.SOLUTION)
         assertFalse(File(archive, "a_sum.json").readText().contains("\"files\""))
-        assertFalse(File(root, "Cargo.toml").readText().contains("tasks/a_sum"))
     }
 
     /** The workspace forgets a task before the files of the task go. */

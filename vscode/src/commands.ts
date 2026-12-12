@@ -1,7 +1,7 @@
 import * as cp from 'child_process';
 import * as path from 'path';
 import { Workspace } from './workspace';
-import { Description, disabledTests, load } from './tasks';
+import { Description, disabledTests, load, testNames } from './tasks';
 
 /**
  * The commands a project is run by. Building and testing are the business of the project: a cargo
@@ -43,7 +43,12 @@ export function splitArguments(value: string): string[] {
 /** The command that runs Python for a Python project: what the settings say, or the name it has here. */
 export function pythonCommand(workspace: Workspace, platform: string = process.platform): string[] {
     const given = splitArguments(workspace.settings.arguments);
-    return given.length > 0 ? given : [platform === 'win32' ? 'python' : 'python3'];
+    return given.length > 0 ? given : [defaultPython(platform)];
+}
+
+/** What Python is called where nothing says otherwise: `python3`, and `python` on Windows. */
+export function defaultPython(platform: string = process.platform): string {
+    return platform === 'win32' ? 'python' : 'python3';
 }
 
 function isRelease(description: Description | null): boolean {
@@ -154,6 +159,22 @@ export function testerEnvironment(workspace: Workspace, task: string, options: R
     return variables;
 }
 
+/**
+ * The stored tests to run of a task that was chosen whole, with some of its tests left out: undefined if
+ * none is left out, for the task to be run as it is, and the names of the ones that are left otherwise.
+ * A tester runs the tests it is given the names of whether they are switched off or not, which is for a
+ * test that was chosen itself: the ones that are switched off are not among what is left of a task.
+ */
+export function testsLeft(workspace: Workspace, task: string, isLeftOut: (test: string) => boolean): string[] | undefined {
+    const stored = testNames(workspace, task);
+    const left = stored.filter(name => !isLeftOut(name));
+    if (left.length === stored.length) {
+        return undefined;
+    }
+    const skipped = disabledTests(workspace, task);
+    return left.filter(name => !skipped.includes(name));
+}
+
 /** The sites the submitter tool knows; for the rest the submission is copied to the clipboard. */
 export const SUBMITTER_SITES = new Set(['codeforces', 'codechef', 'ucup', 'eolymp', 'toph', 'yandex', 'uoj', 'kattis',
     'atcoder', 'luogu', 'kep', 'repovive', 'yosupo', 'doj', 'samcoding']);
@@ -229,13 +250,19 @@ export const STOP_GRACE = 2000;
  * does not reach, and it is the tester that knows of those and ends them when it is asked to end. What is
  * still there after the grace period is killed. On Windows the tree of the program is ended by taskkill,
  * and the program itself if that could not be done.
+ *
+ * A program that has ended may have left some of what it started behind, in its group: the group is
+ * signalled whether its leader is still there or not. On Windows there is no tree to end by then.
  */
 export function kill(process: cp.ChildProcess, grace = STOP_GRACE): void {
     const pid = process.pid;
-    if (pid === undefined || process.exitCode !== null || process.signalCode !== null) {
+    if (pid === undefined) {
         return;
     }
     if (globalThis.process.platform === 'win32') {
+        if (process.exitCode !== null || process.signalCode !== null) {
+            return;
+        }
         const itself = () => {
             if (process.exitCode === null && process.signalCode === null) {
                 process.kill();

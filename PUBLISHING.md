@@ -21,8 +21,8 @@ The workflow:
 
 1. runs the tests (`tests.yml`);
 2. `./gradlew publishPlugin -PchelperVersion=<version> [-PchelperChannel=beta]`;
-3. packages the extension with that version, `vsce publish --oidc` and `ovsx publish` (with `--pre-release`
-   for a beta);
+3. packages the extension with that version in a job that cannot publish, then `vsce publish --oidc` and
+   `ovsx publish` (with `--pre-release` for a beta) from jobs that only take the package;
 4. creates a GitHub release with the plugin zip and the vsix.
 
 A marketplace whose secret or switch is missing is skipped, so the steps below can be done one at a time.
@@ -82,6 +82,17 @@ and that flag has to go.
 - [ ] Decide: are odd/even minors fine, with 5.2.0 as the first stable version? The alternative is separate
       version numbers for the plugin and the extension.
 - [ ] Decide: betas only from tags, or also from every push to a `beta` branch?
+
+## Before a tag is pushed
+
+The workflow runs the tests of `tests.yml` and `verifyPlugin`, and nothing that needs a real IDE: RustRover
+and CLion need a licence where they run. So, on a machine that has one:
+
+- [ ] `e2e/docker/run.sh all` passes (the real IDEs with the plugin installed, the extension in a real
+      editor);
+- [ ] New Task and Edit Task were opened once in an IDE: the Interactor choice and its command field show
+      as they should (no test opens these dialogs);
+- [ ] one submission was made through the plugin with a submitter that asks for its login here.
 
 ## Trying it
 

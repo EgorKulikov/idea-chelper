@@ -104,7 +104,7 @@ endforeach()
 # the tasks that are kept as tests
 if(CHELPER_TESTS)
     enable_testing()
-    file(GLOB CHELPER_TEST_SOURCES CONFIGURE_DEPENDS ${CHELPER_TESTS}/*/*.cpp)
+    file(GLOB CHELPER_TEST_SOURCES CONFIGURE_DEPENDS ${CHELPER_TESTS}/*/*.cpp ${CHELPER_TESTS}/*/task.json)
     file(GLOB CHELPER_TEST_MAINS ${CHELPER_TESTS}/*/main.cpp)
     set(CHELPER_TEST_TARGETS chelper_tester)
     foreach(SOURCE ${CHELPER_TEST_MAINS})
@@ -116,6 +116,18 @@ if(CHELPER_TESTS)
             COMMAND chelper_tester $<TARGET_FILE_DIR:chelper_tester> ${DIRECTORY} test.${TASK})
         # a task that cannot be run with nobody there to type is skipped, and ctest says that it was
         set_tests_properties(${TASK} PROPERTIES ENVIRONMENT "CHELPER_KEPT=1" SKIP_RETURN_CODE 77)
+    endforeach()
+    # a directory that has the description of a task and no solution cannot be run: it is not left
+    # out, it is a test that was skipped, and ctest says so
+    file(GLOB CHELPER_TEST_DESCRIPTIONS ${CHELPER_TESTS}/*/task.json)
+    foreach(DESCRIPTION ${CHELPER_TEST_DESCRIPTIONS})
+        get_filename_component(DIRECTORY ${DESCRIPTION} DIRECTORY)
+        get_filename_component(TASK ${DIRECTORY} NAME)
+        if(NOT EXISTS ${DIRECTORY}/main.cpp)
+            add_test(NAME ${TASK}
+                COMMAND ${CMAKE_COMMAND} -E echo "skipped ${TASK}: it has a task.json, but there is no main.cpp")
+            set_tests_properties(${TASK} PROPERTIES SKIP_REGULAR_EXPRESSION "^skipped ")
+        endif()
     endforeach()
     # what `cmake -DACTION=tests -P tools/chelper.cmake` builds before it runs the tests
     add_custom_target(chelper_tests DEPENDS ${CHELPER_TEST_TARGETS})

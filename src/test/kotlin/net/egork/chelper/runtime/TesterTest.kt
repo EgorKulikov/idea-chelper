@@ -259,6 +259,62 @@ class DeafTask {
     fun run(inp: Reader, out: Printer) = solve(1, inp, out)
 }
 
+/**
+ * Run twice, and the first run takes its time to end after it has printed: an interactor that does not
+ * wait for it has ended by then. With `crash` the second run fails.
+ */
+class SlowEndTask {
+    fun run(inp: Reader, out: Printer) {
+        if (inp.next() == "first") {
+            out.line("x".repeat(inp.int()))
+            out.flush()
+            Thread.sleep(1500)
+        } else {
+            if (crash) {
+                throw IllegalStateException("boom")
+            }
+            out.line(inp.next().length * 2)
+        }
+    }
+
+    companion object {
+        @Volatile
+        var crash = false
+    }
+}
+
+/** Says back the line it reads, as it is. */
+class LineTask {
+    fun run(input: InputStream, output: OutputStream) {
+        val line = BufferedReader(InputStreamReader(input)).readLine()
+        val out = PrintWriter(output)
+        out.println("[$line]")
+        out.flush()
+    }
+}
+
+/** What the run twice templates do: two runs, and none after a first one that failed. */
+class TwoRunsInteractor : Interactor {
+    override fun interact(input: String, expected: String?, runner: SolutionRunner): Verdict {
+        var solution = runner.run()
+        solution.toSolution.write("first\n$input".toByteArray())
+        solution.toSolution.close()
+        val first = solution.fromSolution.readBytes().toString(Charsets.UTF_8)
+        if (runner.failed()) {
+            return Verdict(Verdict.VerdictType.RTE, "first run")
+        }
+        solution = runner.run()
+        solution.toSolution.write("second\n$first".toByteArray())
+        solution.toSolution.close()
+        return runner.check(input, expected, solution.fromSolution.readBytes().toString(Charsets.UTF_8))
+    }
+}
+
+class FirstOnlyInteractor : Interactor {
+    override fun interact(input: String, expected: String?, runner: SolutionRunner): Verdict =
+        runner.runTwice(input, expected, false)
+}
+
 /** Starts the solution, reads its answer and starts it again, as an interactor of one's own may. */
 class RestartingInteractor : Interactor {
     override fun interact(input: String, expected: String?, runner: SolutionRunner): Verdict {
@@ -489,17 +545,30 @@ class TesterTest : TestCase() {
     }
 
     /**
-     * Whether a program a test needs is there: the test returns at once if it is not. Where every test has
-     * to run, in CI, the environment variable CHELPER_REQUIRE_TOOLS is set, and the test fails instead.
+     * Whether something a test needs is there: the test, or the part of it that needs the thing, is left
+     * out if it is not, and a line "skipped: <test> needs <what>" says so, so that a run in which it was
+     * not tested does not read as one in which it passed. Where every test has to run, in CI, the
+     * environment variable CHELPER_REQUIRE_TOOLS is set, and the test fails instead of being left out.
+     * Not so for what is `optional` on this platform, which is what no installation can supply (a POSIX
+     * shell on Windows): that is left out, with its line, also when CHELPER_REQUIRE_TOOLS is set.
      */
-    private fun needs(tool: String, found: Boolean): Boolean {
-        if (!found && !System.getenv("CHELPER_REQUIRE_TOOLS").isNullOrEmpty()) {
-            fail("$tool is needed by this test and is not there; CHELPER_REQUIRE_TOOLS is set, so it is not skipped")
+    private fun needs(what: String, found: Boolean, optional: Boolean = false): Boolean {
+        if (found) {
+            return true
         }
-        return found
+        if (!optional && !System.getenv("CHELPER_REQUIRE_TOOLS").isNullOrEmpty()) {
+            fail("$what is needed by this test and is not there; CHELPER_REQUIRE_TOOLS is set, so it is not skipped")
+        }
+        // to the console itself: a test may have what is printed going elsewhere
+        java.io.PrintStream(java.io.FileOutputStream(java.io.FileDescriptor.out), true)
+            .println("skipped: $name needs $what" + if (optional) " (not on this platform)" else "")
+        return false
     }
 
     private fun hasPython() = needs("python3", pythonFound)
+
+    /** For what is written as a shell script, or starts `sh`: there is none on Windows. */
+    private fun posix() = needs("a POSIX shell, /bin/sh", unix, optional = true)
 
     /**
      * Runs what would wait for ever if the tester were wrong, in a thread of its own: the test then fails
@@ -576,7 +645,7 @@ class TesterTest : TestCase() {
     }
 
     fun testExternalInteractor() {
-        if (!unix) {
+        if (!posix()) {
             return
         }
         DoubleTask.broken = false
@@ -692,13 +761,14 @@ sys.exit(0 if sys.stdin.readline().strip() == open(sys.argv[1][9:]).read().strip
         }
         external(DoubleTask::class.java, "./no_such_interactor {input}", mapOf(), Test("21\n", null)) { ok, output, _ ->
             assertFalse(output, ok)
-            assertTrue(output, output.contains("the interactor could not be started"))
+            assertTrue(output, output.contains("Wrong Answer (the interactor could not be started: "))
+            assertTrue(output, output.contains("no_such_interactor ("))
         }
         external(DoubleTask::class.java, "python3 'interactor.py", mapOf(), Test("21\n", null)) { ok, output, _ ->
             assertFalse(output, ok)
             assertTrue(output, output.contains("Wrong Answer (externalInteractor of task.json is not a command: no closing quotation)"))
         }
-        if (unix) {
+        if (posix()) {
             // a backslash makes the next character an ordinary one, a space here; in double quotes only a "
             // or a backslash, and not at all in single ones
             val escaped = """
@@ -710,7 +780,7 @@ sys.stdin.readline()
             external(DoubleTask::class.java, "python3 by\\ name.py a\\ b \"say \\\"hi\\\" c:\\\\d\" '\\\"' {input}",
                 mapOf("by name.py" to escaped), Test("21\n", null)) { ok, output, _ -> assertTrue(output, ok) }
         }
-        if (unix) {
+        if (posix()) {
             // a program named with a path is the one in the directory of the task
             val script = "#!/bin/sh\nread n < \"\$1\"\necho \"\$n\"\nread got\n[ \"\$got\" = \"\$((n * 2))\" ]\n"
             external(DoubleTask::class.java, "./interactor.sh", mapOf("interactor.sh" to script), Test("21\n", null)) { ok, output, _ ->
@@ -786,7 +856,8 @@ if got != str(2 * int(n)):
         // and then it is not: its input has ended, and asking after that is too late
         external(TwiceTask::class.java, "python3 twice.py $late {input}", mapOf("twice.py" to twice), Test("5\n", null)) { ok, output, _ ->
             assertFalse(output, ok)
-            assertTrue(output, output.contains("Wrong Answer (##chelper next came too late: run 1 had ended more than "))
+            assertTrue(output, output.contains("Wrong Answer (##chelper next came too late: run 1 had ended more than " +
+                "a time limit before, and the interactor was given the end of its input)"))
             assertFalse(output, output.contains("--- run 2 ---"))
         }
         // one that neither asks nor ends is not waited for for ever
@@ -794,9 +865,145 @@ if got != str(2 * int(n)):
         val started = System.currentTimeMillis()
         external(TwiceTask::class.java, "python3 deaf.py", mapOf("deaf.py" to deaf), Test("5\n", null)) { ok, output, _ ->
             assertFalse(output, ok)
-            assertTrue(output, output.contains("Wrong Answer (the solution has ended and the interactor has not)"))
+            assertTrue(output, output.contains("Wrong Answer (the interactor did not end after the solution had)"))
             // the time it has to ask and twice that more: 12 s
             assertTrue("took ${System.currentTimeMillis() - started} ms", System.currentTimeMillis() - started < 60000)
+        }
+    }
+
+    /** Sends the first run its input, asks for the next run, sends that one its input, and ends: it waits for nothing. */
+    private val hasty = """
+import sys
+n = open(sys.argv[1]).read().split()[0]
+print("first")
+print(n)
+print("##chelper next")
+print("second")
+print("x" * int(n))
+"""
+
+    fun testNextRunAskedForByAnInteractorThatEndsIsStarted() {
+        if (!hasPython()) {
+            return
+        }
+        // the first run is still finishing when the interactor has ended with 0: the second one is started
+        // all the same, and reads what the interactor printed for it
+        SlowEndTask.crash = false
+        bounded(120) {
+            external(SlowEndTask::class.java, "python3 hasty.py {input}", mapOf("hasty.py" to hasty), Test("5\n", null)) { ok, output, _ ->
+                assertTrue(output, ok)
+                val dialogue = output.lines().filter { it.startsWith("< ") || it.startsWith("> ") || it.startsWith("--- ") }
+                assertEquals(output, listOf("< first", "< 5", "> xxxxx", "--- run 2 ---", "< second", "< xxxxx", "> 10"), dialogue)
+            }
+        }
+        // and what it does is the verdict: one that fails is a failed test, the run named
+        SlowEndTask.crash = true
+        try {
+            bounded(120) {
+                external(SlowEndTask::class.java, "python3 hasty.py {input}", mapOf("hasty.py" to hasty), Test("5\n", null)) { ok, output, _ ->
+                    assertFalse(output, ok)
+                    assertTrue(output, output.contains("--- run 2 ---"))
+                    assertTrue(output, output.contains("RunTime Error (run 2: IllegalStateException)"))
+                }
+            }
+        } finally {
+            SlowEndTask.crash = false
+        }
+    }
+
+    fun testWhatAProgramOfTheSettersLeftBehindIsStopped() {
+        if (!posix()) {
+            return
+        }
+        // the interactor starts a program, which also holds what the interactor prints to, and ends by
+        // itself with that program still there
+        val script = "#!/bin/sh\nsleep 300 &\necho \$! > left.pid\nread n < \"\$1\"\necho \"\$n\"\nread got\nsleep 0.5\n" +
+            "[ \"\$got\" = \"\$((n * 2))\" ]\n"
+        DoubleTask.broken = false
+        bounded(60) {
+            external(DoubleTask::class.java, "./interactor.sh", mapOf("interactor.sh" to script), Test("21\n", null)) { ok, output, directory ->
+                assertTrue(output, ok)
+                val left = ProcessHandle.of(File(directory, "left.pid").readText().trim().toLong())
+                val until = System.currentTimeMillis() + 5000
+                while (left.isPresent && left.get().isAlive && System.currentTimeMillis() < until) {
+                    Thread.sleep(20)
+                }
+                assertFalse("the program the interactor left behind is still running", left.isPresent && left.get().isAlive)
+            }
+        }
+    }
+
+    fun testOnlyTheLineItselfAsksForTheNextRun() {
+        if (!hasPython()) {
+            return
+        }
+        // with a space at its end it is a line like any other, and the solution reads it
+        val spaced = "import sys\nprint('##chelper next ', flush=True)\ngot = sys.stdin.readline()\n" +
+            "sys.exit(0 if got.rstrip('\\r\\n') == '[##chelper next ]' else 'got ' + got)\n"
+        external(LineTask::class.java, "python3 spaced.py", mapOf("spaced.py" to spaced), Test("5\n", null)) { ok, output, _ ->
+            assertTrue(output, ok)
+            assertTrue(output, output.lines().contains("< ##chelper next "))
+            assertFalse(output, output.contains("--- run 2 ---"))
+        }
+        // with a carriage return, as a program on Windows ends its lines, it is the line
+        TwiceTask.multi = false
+        val returned = twice.replace("print(\"##chelper next\")", "sys.stdout.write(\"##chelper next\\r\\n\")")
+        assertTrue(returned != twice)
+        external(TwiceTask::class.java, "python3 twice.py early {input}", mapOf("twice.py" to returned), Test("5\n", null)) { ok, output, _ ->
+            assertTrue(output, ok)
+            assertTrue(output, output.contains("--- run 2 ---"))
+            assertFalse(output, output.contains("##chelper"))
+        }
+    }
+
+    fun testPlaceholdersAreLookedForInTheArguments() {
+        // each argument in one pass: what was put in is not looked into again
+        val program = Class.forName("net.egork.chelper.tester.ExternalProgram")
+        val command = program.getDeclaredMethod("command", List::class.java, Map::class.java, List::class.java, File::class.java)
+        command.isAccessible = true
+        val files = linkedMapOf("{input}" to "/t/{answer}/{solution}/in", "{output}" to "/t/out", "{answer}" to "/t/ans")
+        assertEquals(listOf("prog", "/t/{answer}/{solution}/in/t/ans", "py", "s.py", "x=py s.py", "{inputs", "/t/out"),
+            command.invoke(null, listOf("prog", "{input}{answer}", "{solution}", "x={solution}", "{inputs", "{output}"), files,
+                listOf("py", "s.py"), File(".")))
+        // an interactor that names none of the files gets the three, one that names any gets none
+        assertEquals(listOf("prog", "a", "/t/{answer}/{solution}/in", "/t/out", "/t/ans"),
+            command.invoke(null, listOf("prog", "a"), files, null, File(".")))
+        assertEquals(listOf("prog", "-a/t/ans"), command.invoke(null, listOf("prog", "-a{answer}"), files, null, File(".")))
+        val isTool = program.getDeclaredMethod("isTool", List::class.java)
+        isTool.isAccessible = true
+        assertEquals(true, isTool.invoke(null, listOf("tool", "--run={solution}")))
+        assertEquals(false, isTool.invoke(null, listOf("tool", "{input}")))
+        if (!hasPython()) {
+            return
+        }
+        // quotes inside a placeholder are gone when it is looked for: {in""put} is the test, and
+        // {sol""ution} makes the command one of a testing tool
+        DoubleTask.broken = false
+        val named = """
+import sys
+assert len(sys.argv) == 3 and sys.argv[1].startswith("--answer=") and sys.argv[1].endswith("answer.txt"), sys.argv
+print(int(open(sys.argv[2]).read()))
+sys.exit(0 if sys.stdin.readline().strip() == open(sys.argv[1][9:]).read().strip() else 7)
+"""
+        external(DoubleTask::class.java, "python3 named.py --answer={ans\"\"wer} {in''put}", mapOf("named.py" to named),
+            Test("21\n", "42\n")) { ok, output, _ -> assertTrue(output, ok) }
+        external(DoubleTask::class.java, "python3 tool.py {input} {sol\"\"ution}", mapOf("tool.py" to tool), Test("21\n", null)) { ok, output, _ ->
+            assertTrue(output, ok)
+            assertTrue(output, output.lines().contains("accepted"))
+        }
+    }
+
+    fun testFirstRunThatFailsIsTheLast() {
+        // what the run twice templates do with a first run that threw: there is no second one
+        interacted(CrashTask::class.java, TwoRunsInteractor::class.java, null, mapOf(), Test("5\n", null)) { ok, output, _ ->
+            assertFalse(output, ok)
+            assertFalse(output, output.contains("--- run 2 ---"))
+            assertTrue(output, output.contains("RunTime Error (NumberFormatException)"))
+        }
+        // a test that is the line "first" and nothing else, with no line end: the line is dropped, not sent twice
+        interacted(LineTask::class.java, FirstOnlyInteractor::class.java, null, mapOf(), Test("first", null)) { ok, output, _ ->
+            assertEquals(output, listOf("< first", "> [first]", "--- run 2 ---", "< second", "< [first]", "> [second]"),
+                output.lines().filter { it.startsWith("< ") || it.startsWith("> ") || it.startsWith("--- ") })
         }
     }
 
@@ -869,7 +1076,7 @@ for run in runs:
             external(DoubleTask::class.java, "python3 forever.py {solution}", mapOf("forever.py" to forever), Test("21\n", null)) { ok, output, _ ->
                 assertFalse(output, ok)
                 assertTrue(output, output.lines().contains("started"))
-                assertTrue(output, output.contains("Wrong Answer (the testing tool did not end in "))
+                assertTrue(output, Regex("Wrong Answer \\(the testing tool was stopped after \\d+\\.\\d{3}s\\)").containsMatchIn(output))
             }
         }
     }
@@ -915,7 +1122,7 @@ sys.exit(1)
             assertTrue(output, output.contains("Wrong Answer (goes on\nand on\nwrong answer: expected 42, got 43)"))
         }
         DoubleTask.broken = false
-        if (unix) {
+        if (posix()) {
             // as a part of an argument the solution is its command in one string
             external(DoubleTask::class.java, "sh -c 'exec python3 tool.py {input} {solution}'", mapOf("tool.py" to tool), Test("21\n", null)) { ok, output, _ ->
                 assertTrue(output, ok)
@@ -966,7 +1173,7 @@ sys.exit(0 if second.strip() == str(2 * int(n)) else "the second run printed " +
 
     fun testExternalInteractorProblems() {
         assertFalse(run(DoubleTask::class.java, TestType.SINGLE, MissingProgramInteractor::class.java, Test("1\n", null)))
-        if (unix && hasPython()) {
+        if (posix() && hasPython()) {
             lastMessage = ""
             bridgeLeft = true
             assertFalse(run(DoubleTask::class.java, TestType.SINGLE, BrokenToolInteractor::class.java, Test("1\n", null)))
@@ -976,7 +1183,7 @@ sys.exit(0 if second.strip() == str(2 * int(n)) else "the second run printed " +
     }
 
     fun testExternalInteractorDoesNotWaitForAStuckSolution() {
-        if (!unix) {
+        if (!posix()) {
             return
         }
         // the interactor has rejected the answer and exited; the solution never finishes on its own
@@ -995,7 +1202,7 @@ sys.exit(0 if second.strip() == str(2 * int(n)) else "the second run printed " +
     }
 
     fun testExternalTestingTool() {
-        if (!unix || !hasPython()) {
+        if (!posix() || !hasPython()) {
             return
         }
         DoubleTask.broken = false

@@ -144,6 +144,17 @@ class PluginTest : LightJavaCodeInsightFixtureTestCase() {
         assertFalse(source, source.contains("neverCalled"))
         assertFalse(source, source.contains("import lib."))
 
+        // the names of the files of a task go in in one pass: one that reads like a placeholder stays what it is
+        val named = Task(
+            "TaskA", TestType.SINGLE, StreamConfiguration(StreamConfiguration.StreamType.CUSTOM, "%OutputFile%"),
+            StreamConfiguration(StreamConfiguration.StreamType.CUSTOM, "out\"put.txt"), arrayOfNulls<Test>(0),
+            "main", "", "Main", "main.TaskA", TokenChecker::class.java.canonicalName, "", arrayOfNulls<String>(0),
+            "2026.12.05", "Test", true, "lib.io.Reader", "lib.io.Writer", false, false
+        )
+        val template = ReadAction.compute<String, RuntimeException> { SolutionGenerator.createMainClassTemplate(named, project).apply() }
+        assertTrue(template, template.contains("new java.io.FileInputStream(\"%OutputFile%\")"))
+        assertTrue(template, template.contains("new java.io.FileOutputStream(\"out\\\"put.txt\")"))
+
         // the full path used when a task is run: file written to the output directory and reformatted
         TaskUtilities.createSourceFile(task, project)
         val main = net.egork.chelper.util.FileUtilities.getFile(project, "output/Main.java")
@@ -213,6 +224,26 @@ class PluginTest : LightJavaCodeInsightFixtureTestCase() {
         assertEquals("Main", careful.mainClass)
         assertNull(careful.url)
         assertTrue(careful.interactive)
+
+        // The name of a file a task reads or writes is a name and nothing more, as for the other
+        // languages: with one that is not, the task reads and writes the standard streams.
+        fun streams(input: String, output: String) = parser.parse(payload
+            .replace("\"input\":{\"type\":\"stdin\"}", "\"input\":$input")
+            .replace("\"output\":{\"type\":\"stdout\"}", "\"output\":$output")).single()
+        val files = streams("{\"type\":\"file\",\"fileName\":\"input.txt\"}", "{\"type\":\"file\",\"fileName\":\"out put.txt\"}")
+        assertEquals(StreamConfiguration.StreamType.CUSTOM, files.input.type)
+        assertEquals("input.txt", files.input.fileName)
+        assertEquals(StreamConfiguration.StreamType.CUSTOM, files.output.type)
+        assertEquals("out put.txt", files.output.fileName)
+        for (name in listOf("../input.txt", "a/b.txt", "a\\\\b.txt", "C:input.txt", "..", ".", " ", "")) {
+            val elsewhere = streams("{\"type\":\"file\",\"fileName\":\"$name\"}", "{\"type\":\"file\",\"fileName\":\"$name\"}")
+            assertEquals(name, StreamConfiguration.StreamType.STANDARD, elsewhere.input.type)
+            assertEquals(name, StreamConfiguration.StreamType.STANDARD, elsewhere.output.type)
+        }
+        val unnamed = streams("{\"type\":\"file\"}", "{\"type\":\"file\",\"fileName\":7}")
+        assertEquals(StreamConfiguration.StreamType.STANDARD, unnamed.input.type)
+        assertEquals(StreamConfiguration.StreamType.CUSTOM, unnamed.output.type)
+        assertEquals("7", unnamed.output.fileName)
         assertEquals("net.egork.chelper.tester.StdinInteractor", careful.interactor)
 
         assertTrue(parser.parse("not json").isEmpty())

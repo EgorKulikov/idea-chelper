@@ -8,6 +8,11 @@
 # "build" only builds the task, for a debugger to start. The project is built in build/<config>, configured the first time with the CONFIGURE arguments
 # (for instance -G "MinGW Makefiles", or -DCMAKE_CXX_COMPILER=clang++). What the tester is asked
 # for goes through the environment, see tools/tester.cpp.
+#
+# One of these at a time configures and builds in a build/<config>: the script holds a lock on the
+# directory while it does (build/<config>/cmake.lock), and another one started meanwhile, for
+# another task, from a terminal or for a debugger, waits for it, ten minutes at most. The lock is
+# let go before the tests are run: tasks run side by side.
 get_filename_component(CHELPER_ROOT "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
 include("${CMAKE_CURRENT_LIST_DIR}/settings.cmake")
 if(NOT ACTION)
@@ -25,8 +30,13 @@ set(BUILD "${CHELPER_ROOT}/build/${DIRECTORY}")
 # configured the first time, and again when a task or a part of one has come or gone
 file(GLOB SOURCES "${CHELPER_TASKS}/*/*.cpp")
 if(CHELPER_TESTS)
-    file(GLOB TEST_SOURCES "${CHELPER_TESTS}/*/*.cpp")
+    file(GLOB TEST_SOURCES "${CHELPER_TESTS}/*/*.cpp" "${CHELPER_TESTS}/*/task.json")
     list(APPEND SOURCES "tests:" ${TEST_SOURCES})
+endif()
+file(MAKE_DIRECTORY "${BUILD}")
+file(LOCK "${BUILD}" DIRECTORY GUARD PROCESS TIMEOUT 600 RESULT_VARIABLE LOCKED)
+if(NOT LOCKED EQUAL 0)
+    message(FATAL_ERROR "${BUILD} is being built by another run that does not end (${LOCKED})")
 endif()
 set(CONFIGURED "")
 set(CONFIGURE_ARGUMENTS "")
@@ -68,6 +78,8 @@ if(NOT RESULT EQUAL 0)
     endif()
     message(FATAL_ERROR "${TASK} could not be built")
 endif()
+# built: what is run from here on is not in the way of another build
+file(LOCK "${BUILD}" DIRECTORY RELEASE)
 
 if(ACTION STREQUAL "run")
     if(CMAKE_HOST_WIN32)

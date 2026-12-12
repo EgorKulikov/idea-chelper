@@ -24,19 +24,28 @@ import java.util.Map;
 /**
  * A program of the problem setters run against the solution: what {@link SolutionRunner#externalInteractor}
  * does. It follows the contract the testers of the other languages follow (e2e/INTERACTION.md of the
- * plugin); the differences come from the solution being a thread of this process and not a program:
+ * plugin, whose part "Java and Kotlin" says the same as this comment); the differences come from the
+ * solution being a thread of this process and not a program:
  * <ul>
- * <li>the tester knows no time limit, so no run is stopped for taking too long while it is talked to, and
- * where the contract waits for a time limit {@link #TIME_LIMIT} stands for it;</li>
+ * <li>the tester knows no time limit and cannot stop a thread, so there is no deadline for the solution: one
+ * that loops, never answering the interactor or never ending, makes the test wait until the user stops it,
+ * as every test of a Java or Kotlin task does. No run is stopped for taking too long while it is talked to,
+ * and where the contract waits for a time limit {@link #TIME_LIMIT} stands for it;</li>
  * <li>a run that "ends with an error" is one that threw;</li>
  * <li>a run that was given the end of its input, the next one being asked for, and has not ended
  * {@link SolutionRunner#RUN_END_TIMEOUT} later never will: the test fails with "run N of the solution did
  * not end", a RunTime Error, there being no Time Limit among the verdicts here;</li>
+ * <li>an interactor that asks for the next run and ends while the run it ended is still finishing has that
+ * run started all the same, within the same wait: it reads what the interactor printed after the line, and
+ * is itself waited for that long;</li>
+ * <li>there are no process groups here: the programs a program of the setters starts are looked for while
+ * it runs, see {@link Family}, and all that were seen are killed with it, also the ones it left behind by
+ * ending itself;</li>
  * <li>a testing tool is given a small python script as the solution, which passes everything on to this
  * process, and the dialogue it has with the solution is shown;</li>
  * <li>a testing tool may run for {@link #TOOL_LIMIT}, which is the contract's "ten times the time limit and
  * ten seconds more" with {@link #TIME_LIMIT} for the time limit; one that has not ended by then is stopped,
- * and that is a wrong answer;</li>
+ * and that is a wrong answer, "the testing tool was stopped after Ss";</li>
  * <li>a testing tool that ends with 0 without ever having started the solution is a wrong answer here,
  * "the testing tool ended without running the solution", where the other testers, which do not see whether
  * the solution was started, accept: this is meant, a solution that was not run has not passed a test.</li>
@@ -91,19 +100,20 @@ final class ExternalProgram {
                 }
                 files.put(FILES[i], file.getPath());
             }
-            if (commandLine.contains(SOLUTION)) {
-                return tool(runner, commandLine, arguments, files, scratch);
+            if (isTool(arguments)) {
+                return tool(runner, arguments, files, scratch);
             }
-            ProcessBuilder builder = new ProcessBuilder(command(arguments, commandLine, files, null,
-                    runner.taskDirectory())).directory(runner.taskDirectory());
+            List<String> command = command(arguments, files, null, runner.taskDirectory());
+            ProcessBuilder builder = new ProcessBuilder(command).directory(runner.taskDirectory());
             builder.environment().put("PYTHONUNBUFFERED", "1");
             Process process;
             try {
                 process = builder.start();
             } catch (IOException e) {
-                return new Verdict(Verdict.VerdictType.WA, "the interactor could not be started: " + e.getMessage());
+                return new Verdict(Verdict.VerdictType.WA, "the interactor could not be started: " + command.get(0)
+                        + " (" + e.getMessage() + ")");
             }
-            return new Dialogue(runner, process).see();
+            return new Dialogue(runner, new Family(process)).see();
         } finally {
             delete(scratch);
         }
@@ -171,30 +181,42 @@ final class ExternalProgram {
         return arguments;
     }
 
+    /** Whether the command is one of a testing tool: an argument of it has the solution in it. */
+    static boolean isTool(List<String> arguments) {
+        for (String argument : arguments) {
+            if (argument.contains(SOLUTION)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /**
-     * The command for a test. A testing tool is given the command of the solution; an interactor that
-     * names none of the files gets them as testlib has it.
+     * The command for a test, made of the arguments the command line was split into: the placeholders are
+     * looked for in them and not in the line. A testing tool is given the command of the solution; an
+     * interactor that names none of the files gets them as testlib has it.
      */
-    static List<String> command(List<String> arguments, String commandLine, Map<String, String> files,
-                                List<String> solution, File directory) {
+    static List<String> command(List<String> arguments, Map<String, String> files, List<String> solution,
+                                File directory) {
+        Map<String, String> values = new LinkedHashMap<String, String>(files);
+        if (solution != null) {
+            // as a part of an argument: the command as one string, as a shell would be given it
+            StringBuilder joined = new StringBuilder();
+            for (String part : solution) {
+                joined.append(joined.length() == 0 ? "" : " ").append(quoted(part));
+            }
+            values.put(SOLUTION, joined.toString());
+        }
         List<String> command = new ArrayList<String>();
         boolean named = false;
         for (String argument : arguments) {
-            for (Map.Entry<String, String> file : files.entrySet()) {
-                argument = argument.replace(file.getKey(), file.getValue());
-                named |= commandLine.contains(file.getKey());
+            for (String file : files.keySet()) {
+                named |= argument.contains(file);
             }
             if (solution != null && SOLUTION.equals(argument)) {
                 command.addAll(solution);
-            } else if (solution != null && argument.contains(SOLUTION)) {
-                // a part of an argument: the command as one string, as a shell would be given it
-                StringBuilder joined = new StringBuilder();
-                for (String part : solution) {
-                    joined.append(joined.length() == 0 ? "" : " ").append(quoted(part));
-                }
-                command.add(argument.replace(SOLUTION, joined));
             } else {
-                command.add(argument);
+                command.add(filled(argument, values));
             }
         }
         if (solution == null && !named) {
@@ -207,6 +229,37 @@ final class ExternalProgram {
             command.set(0, new File(directory, program).getPath());
         }
         return command;
+    }
+
+    /**
+     * An argument with the placeholders replaced, in one pass from left to right: what was put in is not
+     * looked into again, so a path that has "{answer}" in it stays as it is.
+     */
+    static String filled(String argument, Map<String, String> values) {
+        StringBuilder result = new StringBuilder();
+        int at = 0;
+        next:
+        while (at < argument.length()) {
+            if (argument.charAt(at) == '{') {
+                for (Map.Entry<String, String> value : values.entrySet()) {
+                    if (argument.startsWith(value.getKey(), at)) {
+                        result.append(value.getValue());
+                        at += value.getKey().length();
+                        continue next;
+                    }
+                }
+            }
+            result.append(argument.charAt(at++));
+        }
+        return result.toString();
+    }
+
+    /** A text no longer than a reason is: its first characters, none of them cut in two, and "..." */
+    static String cut(String text) {
+        if (text.codePointCount(0, text.length()) <= REASON_LIMIT) {
+            return text;
+        }
+        return text.substring(0, text.offsetByCodePoints(0, REASON_LIMIT)) + "...";
     }
 
     private static String quoted(String argument) {
@@ -253,10 +306,64 @@ final class ExternalProgram {
         file.delete();
     }
 
-    private static void stop(Process process) {
-        if (process.isAlive()) {
-            // with the programs it has started
-            process.descendants().forEach(ProcessHandle::destroyForcibly);
+    /**
+     * A program of the setters and the programs it starts, which are stopped with it. There are no process
+     * groups here, and a program that was started by one that has ended is no descendant of it any more: so
+     * the descendants are looked for from the moment the program is started and while it runs, often at
+     * first and every now and then after, and all that were ever seen are killed by {@link #stop()},
+     * whether the program itself is still there or not. (One that was started and left behind between two
+     * looks is missed: that is as far as this goes without groups.) A handle knows when its program was
+     * started, so a number that was given to another program since is not taken for it.
+     */
+    static final class Family {
+        final Process process;
+        private final java.util.Set<ProcessHandle> seen = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+        Family(final Process process) {
+            this.process = process;
+            look();
+            Thread watcher = new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    long started = System.nanoTime();
+                    while (process.isAlive()) {
+                        look();
+                        try {
+                            Thread.sleep(since(started) < 500 ? 2 : 50);
+                        } catch (InterruptedException e) {
+                            return;
+                        }
+                    }
+                }
+            }, "Descendants of the program");
+            watcher.setDaemon(true);
+            watcher.start();
+        }
+
+        private void look() {
+            try {
+                process.descendants().forEach(seen::add);
+            } catch (RuntimeException ignored) {
+                // the system does not tell
+            }
+        }
+
+        /** Stops the program and everything it was seen to have started, and what those have started. */
+        void stop() {
+            if (process.isAlive()) {
+                look();
+            }
+            for (ProcessHandle handle : new ArrayList<ProcessHandle>(seen)) {
+                try {
+                    if (handle.isAlive()) {
+                        handle.descendants().forEach(seen::add);
+                    }
+                } catch (RuntimeException ignored) {
+                }
+            }
+            for (ProcessHandle handle : seen) {
+                handle.destroyForcibly();
+            }
             process.destroyForcibly();
         }
     }
@@ -282,6 +389,8 @@ final class ExternalProgram {
         volatile boolean asked;
         /** Whether what it printed last is a line that has not ended. */
         volatile boolean inLine;
+        /** Whether the interactor had ended already when the run was started: it asked for it before. */
+        volatile boolean queued;
 
         Run(int number, SolutionRunner.Interaction interaction) {
             this.number = number;
@@ -292,6 +401,7 @@ final class ExternalProgram {
     /** The solution and an interactor, with the tester between them. */
     private static final class Dialogue {
         private final SolutionRunner runner;
+        private final Family family;
         private final Process process;
         private final PrintStream log;
         private final OutputStream toInteractor;
@@ -300,11 +410,14 @@ final class ExternalProgram {
         /** Whether the interactor was given the end of its input, a run having ended long enough ago. */
         private boolean late;
         private volatile Run current;
+        /** Whether the next run was asked for and is not started yet: the run before it is waited for. */
+        private volatile boolean restarting;
         private final Thread talker;
 
-        Dialogue(SolutionRunner runner, Process process) {
+        Dialogue(SolutionRunner runner, Family family) {
             this.runner = runner;
-            this.process = process;
+            this.family = family;
+            this.process = family.process;
             this.log = runner.log;
             this.toInteractor = process.getOutputStream();
             talker = new Thread(new Runnable() {
@@ -331,7 +444,7 @@ final class ExternalProgram {
             if (run != null) {
                 close(run.interaction.toSolution);
             }
-            stop(process);
+            family.stop();
         }
 
         private void startRun() {
@@ -419,7 +532,7 @@ final class ExternalProgram {
                     while ((end = pending.indexOf('\n')) != -1) {
                         String line = pending.substring(0, end);
                         pending = pending.substring(end + 1);
-                        if (lineStart && NEXT.equals(stripEnd(line))) {
+                        if (lineStart && isNext(line)) {
                             if (!nextRun()) {
                                 return;
                             }
@@ -429,7 +542,7 @@ final class ExternalProgram {
                         lineStart = true;
                     }
                     // a line that is not whole yet is sent on as it is, unless it may become the one that is not
-                    if (!pending.isEmpty() && !(lineStart && (NEXT.startsWith(pending) || NEXT.equals(stripEnd(pending))))) {
+                    if (!pending.isEmpty() && !(lineStart && (NEXT.startsWith(pending) || isNext(pending)))) {
                         forward(pending);
                         pending = "";
                         lineStart = false;
@@ -445,21 +558,30 @@ final class ExternalProgram {
             close(current.interaction.toSolution);
         }
 
-        private static String stripEnd(String line) {
-            int end = line.length();
-            while (end > 0 && Character.isWhitespace(line.charAt(end - 1))) {
-                end--;
-            }
-            return line.substring(0, end);
+        /**
+         * Whether the line is the one that asks for the next run: it is, with nothing around it but one
+         * carriage return at its end. With a space after it, it is a line for the solution.
+         */
+        private static boolean isNext(String line) {
+            return line.equals(NEXT) || line.length() == NEXT.length() + 1 && line.startsWith(NEXT) && line.endsWith("\r");
         }
 
         /** Ends the run of the solution and starts the next one. Returns whether there is one. */
         private boolean nextRun() {
+            restarting = true;
+            try {
+                return restart();
+            } finally {
+                restarting = false;
+            }
+        }
+
+        private boolean restart() {
             Run run = current;
             synchronized (lock) {
                 if (late) {
                     fail(Verdict.VerdictType.WA, NEXT + " came too late: run " + run.number + " had ended more than "
-                            + TIME_LIMIT / 1000 + " s before, and the interactor was given the end of its input");
+                            + "a time limit before, and the interactor was given the end of its input");
                     return false;
                 }
                 // from here on the input of the interactor stays open
@@ -467,17 +589,18 @@ final class ExternalProgram {
             }
             close(run.interaction.toSolution);
             long asked = System.nanoTime();
+            // The run is waited for also when the interactor has ended since it asked: the next run is
+            // started all the same, and reads what the interactor printed after the line.
             while (run.thread.isAlive()) {
                 try {
                     run.thread.join(50);
                 } catch (InterruptedException e) {
                     return false;
                 }
-                // an interactor that did not wait to be told of the end of the run is not waited for either
-                if (failure != null || !process.isAlive()) {
+                if (failure != null) {
                     return false;
                 }
-                // and a run that makes nothing of the end of its input is not waited for for ever
+                // a run that makes nothing of the end of its input is not waited for for ever
                 if (since(asked) > SolutionRunner.RUN_END_TIMEOUT) {
                     fail(Verdict.VerdictType.RTE, SolutionRunner.didNotEnd(run.number));
                     return false;
@@ -487,7 +610,8 @@ final class ExternalProgram {
                 fail(Verdict.VerdictType.RTE, name(run, "the solution failed"));
                 return false;
             }
-            // the line is a line of its own, also after a run that did not end its last one
+            // the line is a line of its own, also after a run that did not end its last one; an interactor
+            // that has ended does not take it
             byte[] line = ((run.inLine ? "\n" : "") + END + "\n").getBytes(StandardCharsets.ISO_8859_1);
             send(line, line.length);
             synchronized (lock) {
@@ -495,7 +619,9 @@ final class ExternalProgram {
                     return false;
                 }
                 try {
+                    boolean gone = !process.isAlive();
                     startRun();
+                    current.queued = gone;
                 } catch (SolutionRunner.RunDidNotEnd e) {
                     fail(Verdict.VerdictType.RTE, e.getMessage());
                     return false;
@@ -532,7 +658,7 @@ final class ExternalProgram {
             if (run.failed) {
                 fail(Verdict.VerdictType.RTE, name(run, "the solution failed"));
             } else {
-                fail(Verdict.VerdictType.WA, name(run, "the solution has ended and the interactor has not"));
+                fail(Verdict.VerdictType.WA, "the interactor did not end after the solution had");
             }
         }
 
@@ -554,15 +680,34 @@ final class ExternalProgram {
                     Thread.sleep(1);
                 }
                 // what the interactor printed last is passed on; something it started that still holds
-                // what it printed to is not waited for
-                talker.join(SolutionRunner.PUMP_TIMEOUT);
+                // what it printed to is not waited for. A next run that was asked for before the interactor
+                // ended is: the wait for the run before it has a limit of its own
+                long quiet = System.nanoTime();
+                while (talker.isAlive()) {
+                    if (restarting) {
+                        quiet = System.nanoTime();
+                    } else if (since(quiet) > SolutionRunner.PUMP_TIMEOUT) {
+                        break;
+                    }
+                    talker.join(5);
+                }
                 if (talker.isAlive()) {
                     close(current.interaction.toSolution);
                 }
-                // what the solution makes of the end of its input, within reason
-                current.thread.join(SolutionRunner.PUMP_TIMEOUT);
+                Run last = current;
+                if (last.queued && failure == null) {
+                    // it was started when the interactor had ended, and has what the interactor left it to
+                    // read: it is given the time a run has to end
+                    last.thread.join(SolutionRunner.RUN_END_TIMEOUT);
+                    if (last.thread.isAlive()) {
+                        fail(Verdict.VerdictType.RTE, SolutionRunner.didNotEnd(last.number));
+                    }
+                } else {
+                    // what the solution makes of the end of its input, within reason
+                    last.thread.join(SolutionRunner.PUMP_TIMEOUT);
+                }
             } finally {
-                stop(process);
+                family.stop();
             }
             int status = process.waitFor();
             close(toInteractor);
@@ -576,10 +721,7 @@ final class ExternalProgram {
             }
             if (status != 0) {
                 settle();
-                if (reason.length() > REASON_LIMIT) {
-                    reason = reason.substring(0, REASON_LIMIT) + "...";
-                }
-                return new Verdict(Verdict.VerdictType.WA, reason.isEmpty() ? "interactor: " + exitCode(status) : reason);
+                return new Verdict(Verdict.VerdictType.WA, reason.isEmpty() ? "interactor: " + exitCode(status) : cut(reason));
             }
             if (!reason.isEmpty()) {
                 log.println("interactor: " + reason);
@@ -606,8 +748,8 @@ final class ExternalProgram {
      * Runs a testing tool, which starts the solution itself: in the place of the solution it is given a
      * script that connects back to this process, once for every time the tool starts it.
      */
-    private static Verdict tool(SolutionRunner runner, String commandLine, List<String> arguments,
-                                Map<String, String> files, File scratch) throws IOException, InterruptedException {
+    private static Verdict tool(SolutionRunner runner, List<String> arguments, Map<String, String> files,
+                                File scratch) throws IOException, InterruptedException {
         final PrintStream log = runner.log;
         File bridge = new File(scratch, "solution.py");
         Files.write(bridge.toPath(), SolutionRunner.BRIDGE.getBytes(StandardCharsets.UTF_8));
@@ -615,16 +757,18 @@ final class ExternalProgram {
             boolean windows = System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("win");
             List<String> relay = Arrays.asList(windows ? "python" : "python3", bridge.getPath(),
                     Integer.toString(server.getLocalPort()));
-            ProcessBuilder builder = new ProcessBuilder(command(arguments, commandLine, files, relay,
-                    runner.taskDirectory())).directory(runner.taskDirectory()).redirectErrorStream(true)
+            List<String> command = command(arguments, files, relay, runner.taskDirectory());
+            ProcessBuilder builder = new ProcessBuilder(command).directory(runner.taskDirectory()).redirectErrorStream(true)
                     .redirectInput(ProcessBuilder.Redirect.from(new File(files.get(FILES[0]))));
             builder.environment().put("PYTHONUNBUFFERED", "1");
             final Process process;
             try {
                 process = builder.start();
             } catch (IOException e) {
-                return new Verdict(Verdict.VerdictType.WA, "the testing tool could not be started: " + e.getMessage());
+                return new Verdict(Verdict.VerdictType.WA, "the testing tool could not be started: " + command.get(0)
+                        + " (" + e.getMessage() + ")");
             }
+            final Family family = new Family(process);
             // what the tool prints is shown, and the end of it is the reason of its verdict: the last three
             // lines that are not empty, each no longer than a reason is
             final Deque<String> last = new ArrayDeque<String>();
@@ -658,7 +802,7 @@ final class ExternalProgram {
                         return;
                     }
                     synchronized (last) {
-                        last.add(text.length() > REASON_LIMIT ? text.substring(0, REASON_LIMIT) + "..." : text);
+                        last.add(cut(text));
                         if (last.size() > 3) {
                             last.remove();
                         }
@@ -682,8 +826,8 @@ final class ExternalProgram {
                         throw new InterruptedException();
                     }
                     if (since(started) > TOOL_LIMIT) {
-                        given = new Verdict(Verdict.VerdictType.WA, "the testing tool did not end in "
-                                + String.format(Locale.US, "%.1f", TOOL_LIMIT / 1000.) + " s and was stopped");
+                        given = new Verdict(Verdict.VerdictType.WA, "the testing tool was stopped after "
+                                + String.format(Locale.US, "%.3f", since(started) / 1000.) + "s");
                         break;
                     }
                     Socket next;
@@ -723,7 +867,7 @@ final class ExternalProgram {
                     } catch (IOException ignored) {
                     }
                 }
-                stop(process);
+                family.stop();
             }
             int status = process.waitFor();
             shown.join(SolutionRunner.PUMP_TIMEOUT);

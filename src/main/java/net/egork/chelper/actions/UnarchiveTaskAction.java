@@ -81,15 +81,20 @@ public class UnarchiveTaskAction extends CHelperAction {
      */
     private boolean restoreDirectory(VirtualFile taskFile, Project project) throws IOException {
         Task task = TaskFiles.load(VfsUtilCore.virtualToIoFile(taskFile));
-        if (task.location == null || FileUtilities.getFile(project, task.location) != null) {
-            Messenger.publishMessage("Directory " + task.location + " already exists, task is not restored",
+        if (!isInProject(task.location)) {
+            Messenger.publishMessage("The archived task does not say where in the project it was, task is not restored",
+                    NotificationType.ERROR);
+            return true;
+        }
+        if (FileUtilities.getFile(project, task.location) != null) {
+            Messenger.publishMessage("Directory " + Messenger.escape(task.location) + " already exists, task is not restored",
                     NotificationType.ERROR);
             return true;
         }
         int slash = task.location.lastIndexOf('/');
         VirtualFile parent = slash == -1 ? null : FileUtilities.createDirectoryIfMissing(project, task.location.substring(0, slash));
         if (parent == null) {
-            Messenger.publishMessage("Cannot create " + task.location, NotificationType.ERROR);
+            Messenger.publishMessage("Cannot create " + Messenger.escape(task.location), NotificationType.ERROR);
             return true;
         }
         VfsUtil.copy(this, taskFile.getParent(), parent);
@@ -97,18 +102,44 @@ public class UnarchiveTaskAction extends CHelperAction {
         return false;
     }
 
-    private boolean unarchiveTask(VirtualFile taskFile, Task task, Project project) throws IOException {
+    /**
+     * Whether what an archived task says of where it was is a place inside the project: a path from its
+     * root, with nothing in it that leads out. The description is a file that anybody may have written.
+     */
+    static boolean isInProject(String location) {
+        if (location == null || location.isEmpty() || location.startsWith("/") || location.contains("\\")
+                || location.matches("[A-Za-z]:.*")) {
+            return false;
+        }
+        for (String part : location.split("/", -1)) {
+            if (part.isEmpty() || ".".equals(part) || "..".equals(part)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Restores a task that was archived as a json file with its classes next to it. Where it goes is
+     * found out and checked before anything is written: a place inside the project, and one where no task
+     * of that name has its configuration, which would be written over.
+     *
+     * @return true if restoring should stop
+     */
+    public static boolean unarchiveTask(VirtualFile taskFile, Task task, Project project) throws IOException {
+        if (!isInProject(task.location)) {
+            Messenger.publishMessage("The archived task does not say where in the project it was, task is not restored",
+                    NotificationType.ERROR);
+            return true;
+        }
         VirtualFile baseDirectory = FileUtilities.getFile(project, task.location);
-        if (baseDirectory == null) {
+        VirtualFile projectDirectory = com.intellij.openapi.project.ProjectUtil.guessProjectDir(project);
+        if (baseDirectory == null || !baseDirectory.isDirectory() || projectDirectory == null
+                || !VfsUtilCore.isAncestor(projectDirectory, baseDirectory, false)) {
             Messenger.publishMessage("Directory where task was located is no longer exists",
                     NotificationType.ERROR);
             return true;
         }
-        FileUtilities.saveConfiguration(TaskUtilities.getTaskFileName(task.name), task, baseDirectory);
-        List<String> toCopy = new ArrayList<String>();
-        toCopy.add(task.taskClass);
-        toCopy.add(task.checkerClass);
-        Collections.addAll(toCopy, TaskUtilities.testAndGeneratorClasses(task));
         String aPackage = FileUtilities.getPackage(FileUtilities.getPsiDirectory(project, task.location));
         if (aPackage == null || aPackage.isEmpty()) {
             int result = JOptionPane.showOptionDialog(null, "Task location is not under source or in default" +
@@ -117,9 +148,34 @@ public class UnarchiveTaskAction extends CHelperAction {
                     IconLoader.getIcon("/icons/unarchive.png", UnarchiveTaskAction.class), null, null);
             if (result == JOptionPane.YES_OPTION) {
                 String defaultDirectory = Utilities.getData(project).defaultDirectory;
-                baseDirectory = FileUtilities.getFile(project, defaultDirectory);
+                VirtualFile directory = FileUtilities.getFile(project, defaultDirectory);
+                if (directory == null || !directory.isDirectory()) {
+                    Messenger.publishMessage("The default directory of the project is not there, task is not restored",
+                            NotificationType.ERROR);
+                    return true;
+                }
+                baseDirectory = directory;
                 aPackage = FileUtilities.getPackage(FileUtilities.getPsiDirectory(project, defaultDirectory));
                 task = task.setLocation(defaultDirectory);
+            }
+        }
+        // the configuration of a task that is there is not written over
+        String configuration = TaskUtilities.getTaskFileName(task.name);
+        if (configuration == null || baseDirectory.findChild(configuration) != null) {
+            Messenger.publishMessage("Task " + Messenger.escape(task.name) + " is in " + Messenger.escape(task.location) +
+                    " already, it is not restored", NotificationType.ERROR);
+            return true;
+        }
+        List<String> toCopy = new ArrayList<String>();
+        if (task.taskClass != null) {
+            toCopy.add(task.taskClass);
+        }
+        if (task.checkerClass != null) {
+            toCopy.add(task.checkerClass);
+        }
+        for (String testClass : TaskUtilities.testAndGeneratorClasses(task)) {
+            if (testClass != null) {
+                toCopy.add(testClass);
             }
         }
         for (String className : toCopy) {
@@ -139,9 +195,9 @@ public class UnarchiveTaskAction extends CHelperAction {
                 if (aPackage != null && !aPackage.isEmpty()) {
                     fileContent = CodeGenerationUtilities.changePackage(fileContent, aPackage);
                     String fqn = aPackage + "." + className;
-                    if (task.taskClass.equals(fullClassName)) {
+                    if (fullClassName.equals(task.taskClass)) {
                         task = task.setTaskClass(fqn);
-                    } else if (task.checkerClass.equals(fullClassName)) {
+                    } else if (fullClassName.equals(task.checkerClass)) {
                         task = task.setCheckerClass(fqn);
                     } else {
                         for (int i = 0; i < task.testClasses.length; i++) {
@@ -155,6 +211,8 @@ public class UnarchiveTaskAction extends CHelperAction {
                 FileUtilities.writeTextFile(baseDirectory, file.getName(), fileContent);
             }
         }
+        // the description goes last, as it is now: with the place and the classes the task has here
+        FileUtilities.saveConfiguration(configuration, task, baseDirectory);
         Utilities.createConfiguration(task, true, project);
         return false;
     }

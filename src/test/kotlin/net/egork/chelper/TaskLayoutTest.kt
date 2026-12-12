@@ -16,6 +16,7 @@ import net.egork.chelper.task.TaskFiles
 import net.egork.chelper.task.Test
 import net.egork.chelper.task.TestType
 import net.egork.chelper.util.FileUtilities
+import net.egork.chelper.util.TaskUtilities
 import net.egork.chelper.util.Utilities
 import java.io.File
 
@@ -483,6 +484,71 @@ class TaskLayoutTest : JavaCodeInsightFixtureTestCase() {
         } finally {
             directory.deleteRecursively()
         }
+    }
+
+    /**
+     * Restoring a task that was archived as a json file with its classes next to it: where it goes is what
+     * the file says, which is checked before anything is written, and no task that is there is written over.
+     */
+    fun testRestoringAnArchivedTaskWritesOverNoTask() {
+        val base = project.guessProjectDir()!!
+        val root = File(base.path)
+        runWriteAction {
+            PsiTestUtil.addSourceRoot(module, VfsUtil.createDirectoryIfMissing(base, "src"))
+            VfsUtil.createDirectoryIfMissing(base, "src/tasks")
+            VfsUtil.createDirectoryIfMissing(base, "archive/contest")
+        }
+        Utilities.addProjectData(
+            project,
+            ProjectData(
+                "lib.Reader", "lib.Writer", arrayOf("java.", "javax.", "com.sun."), "output", "", "archive",
+                "src/tasks", "test", false, false, ProjectData.CURRENT_LIBRARY_VERSION, false, true, "java"
+            )
+        )
+        val archived = Task(
+            "A. Sum", TestType.SINGLE, StreamConfiguration.STANDARD, StreamConfiguration.STANDARD, arrayOf(Test("1\n", "1\n")),
+            "src/tasks", "-Xmx256M", "Main", "elsewhere.ASum", TokenChecker::class.java.canonicalName, "",
+            arrayOfNulls<String>(0), null, "Contest", true, null, null, false, false
+        )
+        File(root, "archive/contest/ASum.java").writeText("package elsewhere;\n\npublic class ASum {\n}\n")
+        File(root, "archive/contest/A. Sum.json").writeText("{}")
+        base.refresh(false, true)
+        val file = base.findFileByRelativePath("archive/contest/A. Sum.json")!!
+        fun restore(task: Task): Boolean = runWriteAction { net.egork.chelper.actions.UnarchiveTaskAction.unarchiveTask(file, task, project) }
+        fun there() = File(root, "src/tasks").list()!!.sorted()
+
+        // a place that is not in the project: nothing is written, there or anywhere
+        val outside = File(root.parentFile, root.name + "-outside")
+        outside.mkdirs()
+        try {
+            for (location in listOf("../" + outside.name, "src/tasks/../../../" + outside.name, outside.path, "", "src//tasks", "src\\tasks")) {
+                assertTrue(location, restore(archived.setLocation(location)))
+                assertEquals(location, emptyList<String>(), outside.list()!!.toList())
+                assertEquals(location, emptyList<String>(), there())
+            }
+        } finally {
+            outside.deleteRecursively()
+        }
+        assertTrue("no place at all", restore(archived.setLocation(null)))
+        assertTrue("a place that is not there", restore(archived.setLocation("src/no_such")))
+        assertEquals(emptyList<String>(), there())
+
+        // a task of that name is there: its configuration is not written over, and neither are its classes
+        File(root, "src/tasks/A. Sum.json").writeText("mine")
+        base.refresh(false, true)
+        assertTrue(restore(archived))
+        assertEquals("mine", File(root, "src/tasks/A. Sum.json").readText())
+        assertEquals(listOf("A. Sum.json"), there())
+
+        // with nothing in the way the task is back, its class in the package of the place
+        runWriteAction { base.findFileByRelativePath("src/tasks/A. Sum.json")!!.delete(this) }
+        assertFalse(restore(archived))
+        base.refresh(false, true)
+        assertEquals(listOf("A. Sum.json", "ASum.java"), there())
+        assertTrue(File(root, "src/tasks/ASum.java").readText().startsWith("package tasks;"))
+        val restored = TaskUtilities.mapper.readValue(File(root, "src/tasks/A. Sum.json"), Task::class.java)
+        assertEquals("tasks.ASum", restored.taskClass)
+        assertEquals("src/tasks", restored.location)
     }
 
     fun testDirectoryNames() {

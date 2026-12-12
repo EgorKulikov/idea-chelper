@@ -29,7 +29,10 @@ pub struct Process {
     pub exit_code: i32,
     /// Empty for a program that ended well, otherwise how it ended.
     pub description: String,
+    /// For a program that could not be started: the program and, in brackets, what the system said.
+    pub not_started: Option<String>,
     /// For a program that is not of the project: it and the programs it starts, stopped together.
+    /// Gone once the program has ended: the group was stopped then, and is not named after that.
     group: Option<Group>,
     merged: Option<PipeReader>,
 }
@@ -51,24 +54,32 @@ impl Process {
         output: Stream,
         errors: Stream,
     ) -> Process {
-        match Self::spawn(directory, program, arguments, input, output, errors) {
-            Ok((child, merged)) => Process {
-                group: directory.and_then(|_| Group::of(&child)),
-                child: Some(child),
-                finished: false,
-                exit_code: -1,
-                description: String::new(),
-                merged,
-            },
-            Err(error) => Process {
-                child: None,
-                finished: true,
-                exit_code: -1,
-                description: format!("it could not be started: {} ({})", program.display(), error),
-                group: None,
-                merged: None,
-            },
+        let not_started = |why: String| Process {
+            child: None,
+            finished: true,
+            exit_code: -1,
+            description: format!("it could not be started: {} ({})", program.display(), why),
+            not_started: Some(format!("{} ({})", program.display(), why)),
+            group: None,
+            merged: None,
+        };
+        let (mut child, merged) = match Self::spawn(directory, program, arguments, input, output, errors) {
+            Ok(spawned) => spawned,
+            Err(error) => return not_started(error.to_string()),
+        };
+        let mut group = None;
+        if directory.is_some() {
+            group = match Group::of(&child) {
+                Ok(group) => group,
+                Err(why) => {
+                    // a program that cannot be stopped with what it starts is not run at all
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return not_started(why);
+                }
+            };
         }
+        Process { child: Some(child), finished: false, exit_code: -1, description: String::new(), not_started: None, group, merged }
     }
 
     fn spawn(
@@ -174,8 +185,10 @@ impl Process {
             Err(_) => self.description = "it was lost".to_string(),
         }
         self.finished = true;
-        // what it has started and left behind goes with it
-        if let Some(group) = &self.group {
+        // What it has started and left behind goes with it, now: the number of the group is the
+        // number of the program, which is free to be given to another from here on, so the group
+        // is forgotten at once, by the signal handler too.
+        if let Some(group) = self.group.take() {
             group.kill(false);
         }
         true
@@ -255,7 +268,8 @@ mod signals {
     const STOPPING: [i32; 3] = [1, 2, 15]; // SIGHUP, SIGINT, SIGTERM
     const SIG_DFL: usize = 0;
 
-    /// The group that is running, if one is: there is one at a time.
+    /// The group that is running, if one is: there is one at a time. It is set back to 0 when
+    /// the program of the group has ended, see `Group::drop`: the number is not the group's then.
     pub static RUNNING: AtomicI32 = AtomicI32::new(0);
 
     extern "C" fn stop_group(number: i32) {
@@ -292,11 +306,11 @@ impl Group {
         command.process_group(0);
     }
 
-    fn of(child: &Child) -> Option<Group> {
+    fn of(child: &Child) -> Result<Option<Group>, String> {
         let id = child.id() as i32;
         signals::watch();
         signals::RUNNING.store(id, std::sync::atomic::Ordering::SeqCst);
-        Some(Group { id })
+        Ok(Some(Group { id }))
     }
 
     /// Stops every program of the group; `running` is whether the program itself still runs.
@@ -370,7 +384,8 @@ mod job {
 impl Group {
     fn prepare(_command: &mut Command) {}
 
-    fn of(child: &Child) -> Option<Group> {
+    /// A program that cannot be put into a job is not one that was started: the error says why.
+    fn of(child: &Child) -> Result<Option<Group>, String> {
         use std::os::windows::io::AsRawHandle;
         let limits = job::Limits { limit_flags: job::KILL_ON_JOB_CLOSE, ..Default::default() };
         // SAFETY: calls of kernel32 with a structure of the size it is said to have and the
@@ -378,15 +393,16 @@ impl Group {
         unsafe {
             let created = job::CreateJobObjectW(std::ptr::null(), std::ptr::null());
             if created == 0 {
-                return None;
+                return Err(format!("no job for it: {}", std::io::Error::last_os_error()));
             }
             let size = std::mem::size_of::<job::Limits>() as u32;
             job::SetInformationJobObject(created, job::EXTENDED_LIMIT_INFORMATION, (&raw const limits).cast(), size);
             if job::AssignProcessToJobObject(created, child.as_raw_handle() as isize) == 0 {
+                let error = std::io::Error::last_os_error();
                 job::CloseHandle(created);
-                return None;
+                return Err(format!("it could not be put into a job: {error}"));
             }
-            Some(Group { job: created, process: child.id() })
+            Ok(Some(Group { job: created, process: child.id() }))
         }
     }
 
@@ -424,8 +440,8 @@ struct Group;
 impl Group {
     fn prepare(_command: &mut Command) {}
 
-    fn of(_child: &Child) -> Option<Group> {
-        None
+    fn of(_child: &Child) -> Result<Option<Group>, String> {
+        Ok(None)
     }
 
     fn kill(&self, _running: bool) {}

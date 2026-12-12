@@ -88,12 +88,24 @@ function today(): string {
     return `${now.getFullYear()}-${two(now.getMonth() + 1)}-${two(now.getDate())}`;
 }
 
+/**
+ * Whether the text is the name of a file and nothing more: no directory in it, no "..", no drive. The name
+ * of the file a task reads or writes comes from the browser and ends up in the source of the task.
+ */
+export function isBareFileName(name: string): boolean {
+    return name.trim() !== '' && !name.includes('/') && !name.includes('\\') && !name.includes('..') && name !== '.' &&
+        !/^[A-Za-z]:/.test(name);
+}
+
 function stream(source: Description | null, fallback: string): Description {
     const plain = (key: string) => {
         const value = source?.[key];
         return typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean' ? value : null;
     };
-    return { type: text(source, 'type', fallback), fileName: plain('fileName'), pattern: plain('pattern') };
+    const type = text(source, 'type', fallback);
+    // a file that is not just a name is not opened: the task reads and writes the standard streams
+    const named = type !== 'file' || isBareFileName(text(source, 'fileName'));
+    return { type: named ? type : fallback, fileName: named ? plain('fileName') : null, pattern: plain('pattern') };
 }
 
 /** Keeps the fields the tooling knows about, in its order. */
@@ -243,6 +255,24 @@ function isPartName(workspace: Workspace, name: string): boolean {
     return workspace.processTester && parts(workspace).some(part => name.endsWith('_' + part));
 }
 
+/** The directory of a task as it is shown: its path in the project, with forward slashes. */
+function shownPath(workspace: Workspace, file: string): string {
+    return path.relative(workspace.root, file).split(path.sep).join('/');
+}
+
+/**
+ * Whether the directory of the name is what is left of a task that was archived, when its directory could
+ * not be deleted: a directory with no description and no solution in it.
+ */
+function isLeftover(workspace: Workspace, name: string): boolean {
+    const directory = workspace.taskDirectory(name);
+    return isDirectory(directory) && !isFile(path.join(directory, 'task.json')) && !isFile(workspace.mainFile(name));
+}
+
+function leftover(workspace: Workspace, name: string): Error {
+    return new Error(`there is a directory ${shownPath(workspace, workspace.taskDirectory(name))} left of a task that was archived: delete it`);
+}
+
 function isSameTask(existing: Description, created: Description): boolean {
     const url = text(existing, 'url');
     if (url !== '' && text(created, 'url') !== '') {
@@ -293,6 +323,10 @@ function createFiles(workspace: Workspace, source: Description): Created {
         // a task that is there already is this task only if it says so; a name that is only in the way
         // of the build is no task
         if (listed(name) || fs.existsSync(workspace.taskDirectory(name))) {
+            if (isLeftover(workspace, name)) {
+                // not a task that is there already: there is nothing of it to open
+                throw leftover(workspace, name);
+            }
             const existing = load(workspace, name);
             if (existing === null || isSameTask(existing, task)) {
                 return { task: name, line: 0, column: 0, existed: true, problems: [] };
@@ -492,7 +526,9 @@ export function createPart(workspace: Workspace, task: string, part: string): st
 export function isUntouched(workspace: Workspace, task: string, part: string): boolean {
     const mine = readOrNull(partFile(workspace, task, part));
     const template = partTemplate(workspace, task, part);
-    const plain = (value: string) => value.replace(/\s+/g, ' ').trim();
+    // line by line, less what an editor or a checkout changes: the ends of the lines and the end of the file
+    const plain = (value: string) => value.split('\n').map(line => line.replace(/\r/g, '').replace(/[ \t]+$/, '')).join('\n')
+        .replace(/\n+$/, '');
     return mine !== null && template !== null && plain(mine) === plain(template);
 }
 
@@ -554,6 +590,7 @@ export function setInteraction(workspace: Workspace, task: string, interaction: 
         throw new Error(`task.json of ${task} cannot be read: it is not valid JSON. Fix or delete it first`);
     }
     const wanted = INTERACTIONS.find(known => known.id === interaction)?.part ?? null;
+    const made = wanted !== null && !isFile(partFile(workspace, task, wanted)) ? partFile(workspace, task, wanted) : null;
     if (wanted !== null) {
         try {
             createPart(workspace, task, wanted);
@@ -571,7 +608,19 @@ export function setInteraction(workspace: Workspace, task: string, interaction: 
     } else {
         delete changed.externalInteractor;
     }
-    save(workspace, task, changed);
+    try {
+        save(workspace, task, changed);
+    } catch (error) {
+        // the task is as it was: the part that was made for the new way goes again
+        if (made !== null) {
+            try {
+                fs.rmSync(made, { force: true });
+            } catch {
+                // the error that is reported is the one of the description
+            }
+        }
+        throw error;
+    }
     for (const other of INTERACTIONS) {
         const part = other.part;
         if (part === null || other.id === interaction) {
@@ -796,26 +845,23 @@ function archivedDescription(workspace: Workspace, name: string, task: Descripti
     return { ...(task ?? {}), tests };
 }
 
-/**
- * The files of an external interactor: when the description names a command for one, the other regular
- * files directly in the directory of the task are part of the task, the program of the problem setters.
- * "Other" is what is not the description, nor what the task is built by (Cargo.toml and build.rs of a
- * Rust one), nor the solution and the parts where those are in the directory itself.
- */
-function setterFiles(workspace: Workspace, name: string, task: Description | null): string[] {
-    if (text(task, 'externalInteractor').trim() === '') {
-        return [];
-    }
-    const directory = workspace.taskDirectory(name);
-    const extension = workspace.sourceExtension;
-    const own = new Set(workspace.language.id === 'rust' ? ['task.json', 'Cargo.toml', 'build.rs']
-        : ['task.json', 'main' + extension, ...parts(workspace).map(part => part + extension)]);
-    return fs.readdirSync(directory).filter(file => !own.has(file) && isFile(path.join(directory, file))).sort();
-}
-
 /** Whether a name listed as a file of a task is just the name of a file, and so stays in its directory. */
 function isPlainName(name: unknown): name is string {
     return typeof name === 'string' && name !== '' && name !== '.' && name !== '..' && !name.includes('/') && !name.includes('\\');
+}
+
+/**
+ * Where a name of the `files` of an archived task is of: a plain name is a file of the directory of the
+ * task, and `src/<plain name>`, for a Rust task, one of its sources. Anything else is not followed: null.
+ */
+function listedFile(workspace: Workspace, listed: unknown): { name: string; inSources: boolean } | null {
+    if (isPlainName(listed)) {
+        return { name: listed, inSources: false };
+    }
+    if (workspace.language.id === 'rust' && typeof listed === 'string' && listed.startsWith('src/') && isPlainName(listed.slice(4))) {
+        return { name: listed.slice(4), inSources: true };
+    }
+    return null;
 }
 
 /** Where the solution of a task is archived: `<archive>/<year>/<month>/<date> - <contest>/`. */
@@ -826,34 +872,158 @@ export function archiveFolder(workspace: Workspace, task: Description | null): s
     return path.join(workspace.archive, given[1], given[2], folder);
 }
 
+/** A file of a task as it goes to the archive. */
+interface Archived {
+    /** The file of the task. */
+    from: string;
+    /** Its name in the folder of the archive. */
+    as: string;
+    /** As the `files` of the archived description name it, for the files that are named there. */
+    listed: string | null;
+}
+
 /**
- * Removes a task. Unless it is just deleted, the solution is kept in the archive, with the other source
- * files of the task as `<task>_<file>` and its description with its tests as `<task>.json`. A task with
- * an external interactor has the other files of its directory archived the same way, see [setterFiles],
- * and named in the `files` of the archived description, for Restore Task to bring them back. With tests,
- * the task also becomes a test: a C++ or Python one by being kept as it is in the directory of the tests,
- * a Rust one as an example of the crate that directory is in, with its description and tests in the
- * directory (through the library_test template instead, in a project whose tester is a library).
+ * What of a task goes to the archive next to its solution, each file under the name `<task>_<file>`.
+ *
+ * The sources that Restore Task finds by itself are not listed: the parts of the task, and for Rust the
+ * modules its main.rs declares. Every other regular file of the directory of the task is a file of the
+ * task and is listed by its name; for Rust so is every other file of `src`, as `src/<name>`. What is not
+ * a file of the task: its description, what a Rust task is built by (Cargo.toml and build.rs), and the
+ * tester.rs of a project whose tester is a library. A file whose name in the archive is taken already is
+ * not kept; directories are not kept.
  */
-export function archive(workspace: Workspace, name: string, mode: ArchiveMode): void {
+function archivedFiles(workspace: Workspace, name: string, main: string[]): Archived[] {
     const rust = workspace.language.id === 'rust';
     const directory = workspace.taskDirectory(name);
+    const sources = workspace.sourceDirectory(name);
+    const extension = workspace.sourceExtension;
+    const regular = (where: string) => fs.readdirSync(where).filter(file => isFile(path.join(where, file))).sort();
+    const result: Archived[] = [];
+    const candidates: Archived[] = [];
+    const own = new Set(['task.json']);
+    if (rust) {
+        own.add('Cargo.toml').add('build.rs');
+        const declared = declaredModules(main.join('\n'));
+        for (const file of regular(sources)) {
+            if (file === 'main' + extension || (file === 'tester.rs' && !workspace.processTester)) {
+                continue;
+            }
+            const from = path.join(sources, file);
+            if (file.endsWith(extension) && declared.includes(file.slice(0, -extension.length))) {
+                result.push({ from, as: `${name}_${file}`, listed: null });
+            } else {
+                candidates.push({ from, as: `${name}_${file}`, listed: 'src/' + file });
+            }
+        }
+    } else {
+        own.add('main' + extension);
+    }
+    // where the tester of a Rust project is a library, a part is a module as any other: see above
+    for (const part of rust && !workspace.processTester ? [] : parts(workspace)) {
+        const from = partFile(workspace, name, part);
+        if (isFile(from)) {
+            // a part that is a program has the name of the task in its own already
+            result.push({ from, as: `${name}_${part}${extension}`, listed: null });
+            if (!rust) {
+                own.add(part + extension);
+            }
+        }
+    }
+    for (const file of regular(directory)) {
+        if (!own.has(file)) {
+            candidates.push({ from: path.join(directory, file), as: `${name}_${file}`, listed: file });
+        }
+    }
+    const taken = new Set([name + extension, name + '.json', ...result.map(file => file.as)]);
+    for (const file of candidates) {
+        if (!taken.has(file.as)) {
+            taken.add(file.as);
+            result.push(file);
+        }
+    }
+    return result;
+}
+
+/**
+ * A name in the folder of a contest belongs to one task. Refuses a task one of whose files would be
+ * written over another archived task of the folder, the task X by a file `X.<anything>`, and a task
+ * whose own name is there as a file of another task.
+ */
+function checkNames(workspace: Workspace, name: string, folder: string, written: Archived[]): void {
+    if (!isDirectory(folder)) {
+        return;
+    }
+    const extension = workspace.sourceExtension;
+    const shown = shownPath(workspace, folder);
+    // what an earlier archive of this task has left there is its own
+    const mine = new Set<string>();
+    try {
+        const earlier = JSON.parse(readOrNull(path.join(folder, name + '.json')) ?? 'null');
+        for (const listed of Array.isArray(earlier?.files) ? earlier.files : []) {
+            const file = listedFile(workspace, listed);
+            if (file !== null) {
+                mine.add(`${name}_${file.name}`);
+            }
+        }
+    } catch {
+        // a description that cannot be read lists nothing
+    }
+    for (const file of written) {
+        // every dot of the name is tried: a_b.tar.gz is over the task a_b as much as over a task a_b.tar
+        for (let dot = file.as.indexOf('.'); dot !== -1; dot = file.as.indexOf('.', dot + 1)) {
+            const other = file.as.slice(0, dot);
+            if (other !== '' && other !== name && isFile(path.join(folder, other + '.json')) && !mine.has(other + '.json')) {
+                throw new Error(`it would be archived over the task ${other} that is in ${shown} already: ` +
+                    `rename ${path.relative(workspace.taskDirectory(name), file.from).split(path.sep).join('/')}`);
+            }
+        }
+    }
+    if (isFile(path.join(folder, name + extension)) && !isFile(path.join(folder, name + '.json'))) {
+        // the shortest of them, as the plugin names it
+        const owner = fs.readdirSync(folder).filter(file => file.endsWith('.json') && file.length > 5 &&
+            name.startsWith(file.slice(0, -5) + '_') && isFile(path.join(folder, file)))
+            .sort((a, b) => a.length - b.length || (a < b ? -1 : a > b ? 1 : 0))[0];
+        if (owner !== undefined) {
+            throw new Error(`the archive ${shown} has ${name}${extension} as a file of the task ${owner.slice(0, -5)}: rename this task`);
+        }
+    }
+}
+
+/**
+ * Removes a task. Unless it is just deleted, the solution is kept in the archive, with the parts of the
+ * task and the other files of its directory as `<task>_<file>`, see [archivedFiles], and its description
+ * with its tests as `<task>.json`; the files Restore Task would not find by itself are named in the
+ * `files` of that description. With tests, the task also becomes a test: a C++ or Python one by being
+ * kept as it is in the directory of the tests, a Rust one as an example of the crate that directory is
+ * in, with its description and tests in the directory (through the library_test template instead, in a
+ * project whose tester is a library).
+ *
+ * Everything is checked before anything is written; then the archive is written, then what is kept as a
+ * test, then the task leaves the cargo workspace, and its directory is deleted last. A directory that
+ * cannot be deleted does not undo the archive: that is returned, as a problem to tell of.
+ */
+export function archive(workspace: Workspace, name: string, mode: ArchiveMode): string[] {
+    const rust = workspace.language.id === 'rust';
+    const directory = workspace.taskDirectory(name);
+    // what is moved, not copied, to where the task is kept as a test: after the task has left the workspace
+    let move: (() => void) | null = null;
     if (mode !== 'delete') {
         const main = lines(workspace.mainFile(name));
         const task = load(workspace, name);
         const folder = archiveFolder(workspace, task);
         const extension = workspace.sourceExtension;
-        // the parts that are programs have the name of the task in theirs already
+        // the parts that are programs, which are examples of the library next to a task that is kept as one
         const programs = workspace.processTester
             ? parts(workspace).map(part => partFile(workspace, name, part)).filter(file => isFile(file)) : [];
-        // a module and a part of one name would be one file of the archive
-        for (const module of workspace.processTester ? declaredModules(main.join('\n')) : []) {
-            if (isFile(path.join(workspace.sourceDirectory(name), module + extension)) &&
-                programs.includes(partFile(workspace, name, module))) {
-                throw new Error(`it has both the module src/${module}.rs and the part ${name}_${module}.rs, ` +
+        // a file of the sources and a part of one name would be one file of the archive
+        for (const part of workspace.processTester ? parts(workspace) : []) {
+            if (isFile(partFile(workspace, name, part)) && isFile(path.join(workspace.sourceDirectory(name), part + extension))) {
+                throw new Error(`it has both the module src/${part}.rs and the part ${name}_${part}.rs, ` +
                     'which would be archived under one name: rename the module');
             }
         }
+        const written = archivedFiles(workspace, name, main);
+        checkNames(workspace, name, folder, written);
         // the test is made first: a task that cannot become one is left as it is
         let kept: string | null = null;
         let test: string | null = null;
@@ -905,36 +1075,24 @@ export function archive(workspace: Workspace, name: string, mode: ArchiveMode): 
                 }
             }
         }
-        // the files of an external interactor are archived as they are; the other sources as their lines
-        const setters = setterFiles(workspace, name, task);
-        const sources = fs.readdirSync(workspace.sourceDirectory(name)).filter(file =>
-            isFile(path.join(workspace.sourceDirectory(name), file)) && file.endsWith(extension) &&
-            file !== 'main' + extension && file !== 'tester.rs' && !(setters.includes(file) && !rust));
-        // a file whose name in the archive is taken, by a module or a part, is not kept
-        const taken = new Set([name + extension, name + '.json', ...sources.map(file => `${name}_${file}`),
-            ...programs.map(file => path.basename(file))]);
-        const files = setters.filter(file => {
-            const free = !taken.has(`${name}_${file}`);
-            taken.add(`${name}_${file}`);
-            return free;
-        });
+        const files = written.map(file => file.listed).filter((listed): listed is string => listed !== null).sort();
         const description = archivedDescription(workspace, name, task);
         delete description.files;
         if (files.length > 0) {
             description.files = files;
         }
+        // the archive: the sources that are found again by their names as their lines, the files as they are
         fs.mkdirSync(folder, { recursive: true });
         writeLines(path.join(folder, name + extension), main);
         fs.writeFileSync(path.join(folder, name + '.json'), JSON.stringify(description, null, 2) + '\n');
-        for (const file of sources) {
-            writeLines(path.join(folder, `${name}_${file}`), lines(path.join(workspace.sourceDirectory(name), file)));
+        for (const file of written) {
+            if (file.listed === null) {
+                writeLines(path.join(folder, file.as), lines(file.from));
+            } else {
+                fs.copyFileSync(file.from, path.join(folder, file.as));
+            }
         }
-        for (const file of programs) {
-            writeLines(path.join(folder, path.basename(file)), lines(file));
-        }
-        for (const file of files) {
-            fs.copyFileSync(path.join(directory, file), path.join(folder, `${name}_${file}`));
-        }
+        // what is kept as a test is written or copied; what is moved there is moved further down
         if (example !== null) {
             const tests = workspace.libraryTests!;
             const sources = keptSources(tests);
@@ -945,9 +1103,11 @@ export function archive(workspace: Workspace, name: string, mode: ArchiveMode): 
                 fs.copyFileSync(file, path.join(sources, path.basename(file)), fs.constants.COPYFILE_EXCL);
             }
             fs.writeFileSync(path.join(tests, name, 'task.json'), JSON.stringify(description, null, 2) + '\n');
-            // the tester runs the command of an external interactor there
-            for (const file of files) {
-                fs.copyFileSync(path.join(directory, file), path.join(tests, name, file));
+            // the tester runs the command of an external interactor there: the files of the directory go with it
+            for (const file of written) {
+                if (file.listed !== null && !file.listed.includes('/')) {
+                    fs.copyFileSync(file.from, path.join(tests, name, file.listed));
+                }
             }
             if (isDirectory(path.join(directory, 'tests'))) {
                 for (const file of fs.readdirSync(path.join(directory, 'tests'))) {
@@ -961,7 +1121,7 @@ export function archive(workspace: Workspace, name: string, mode: ArchiveMode): 
             const tests = workspace.libraryTests!;
             fs.mkdirSync(tests, { recursive: true });
             fs.writeFileSync(path.join(tests, name + '.rs'), test);
-            fs.renameSync(path.join(directory, 'tests'), path.join(tests, name));
+            move = () => fs.renameSync(path.join(directory, 'tests'), path.join(tests, name));
         }
         if (kept !== null) {
             // the task as it is: its sources, its description and its tests, less what a run left
@@ -981,11 +1141,23 @@ export function archive(workspace: Workspace, name: string, mode: ArchiveMode): 
         }
     }
     if (rust) {
-        // first, so that a directory that cannot be deleted does not leave a member without its files
+        // before the directory goes, so that one that cannot be deleted does not leave a member without its
+        // files; the line of the member is found the way a new task looks for it
         const manifest = path.join(workspace.root, 'Cargo.toml');
-        writeLines(manifest, lines(manifest).filter(line => line.trim() !== `"${workspace.member(name)}",`));
+        writeLines(manifest, lines(manifest).filter(line => !line.includes(`"${workspace.member(name)}"`)));
     }
-    fs.rmSync(directory, { recursive: true, force: true });
+    move?.();
+    try {
+        fs.rmSync(directory, { recursive: true, force: true });
+    } catch (error) {
+        if (mode === 'delete') {
+            // nothing of the task was kept: that it is still there is what went wrong
+            throw error;
+        }
+        return [`the task was archived, but its directory could not be deleted: ${(error as Error).message}; ` +
+            `delete ${shownPath(workspace, directory)} yourself`];
+    }
+    return [];
 }
 
 /**
@@ -1009,14 +1181,18 @@ export interface Restored {
     task: string;
     /** Whether its description and tests were in the archive. */
     described: boolean;
+    /** What whoever restored it is to be told of the task: it is there all the same. */
+    notices: string[];
 }
 
 /**
  * Brings an archived task back: it is made again from the archived solution, `<task>.<ext>`, with the
  * files archived next to it as `<task>_<file>`, and with the description and the tests of `<task>.json`.
- * The files that description lists as `files`, those of an external interactor, are copied back to the
- * directory of the task under their names; the list itself is not kept in the task. An archive without that file gives a task with no tests, of the contest and the date the folder is
- * named after. The archive is left as it is.
+ * The files that description lists as `files` are copied back under their names, to the directory of the
+ * task or, the ones listed as `src/<name>` of a Rust task, to its sources; the list itself is not kept in
+ * the task. An archive without that file gives a task with no tests, of the contest and the date the
+ * folder is named after. The archive is left as it is. A task that runs a program of its own as its
+ * interactor is restored as any other, and said to be one: the command came with the archive.
  */
 export function restore(workspace: Workspace, file: string): Restored {
     const fileName = path.basename(file);
@@ -1045,6 +1221,9 @@ export function restore(workspace: Workspace, file: string): Restored {
     const manifestFile = path.join(workspace.root, 'Cargo.toml');
     const manifest = rust ? lines(manifestFile) : [];
     const directory = workspace.taskDirectory(name);
+    if (isLeftover(workspace, name)) {
+        throw leftover(workspace, name);
+    }
     if (fs.existsSync(directory) || manifest.some(line => line.includes(`"${workspace.member(name)}"`))) {
         throw new Error(`there is a task ${name} already`);
     }
@@ -1145,14 +1324,16 @@ export function restore(workspace: Workspace, file: string): Restored {
             fs.writeFileSync(path.join(directory, 'src', 'tester.rs'), filled);
         }
         save(workspace, name, description);
-        for (const listedFile of listed) {
-            // a name that is not just a name is not followed out of the directory; nothing is written over
-            if (!isPlainName(listedFile)) {
+        for (const one of listed) {
+            // a name that is not just a name is not followed out of the task; nothing is written over
+            const found = listedFile(workspace, one);
+            if (found === null) {
                 continue;
             }
-            const archived = path.join(folder, `${name}_${listedFile}`);
-            if (isFile(archived) && !fs.existsSync(path.join(directory, listedFile))) {
-                fs.copyFileSync(archived, path.join(directory, listedFile));
+            const archived = path.join(folder, `${name}_${found.name}`);
+            const restored = path.join(found.inSources ? workspace.sourceDirectory(name) : directory, found.name);
+            if (isFile(archived) && !fs.existsSync(restored)) {
+                fs.copyFileSync(archived, restored);
             }
         }
         if (rust) {
@@ -1162,5 +1343,9 @@ export function restore(workspace: Workspace, file: string): Restored {
         fs.rmSync(directory, { recursive: true, force: true });
         throw error;
     }
-    return { task: name, described: stored !== null };
+    const command = text(description, 'externalInteractor').trim();
+    return {
+        task: name, described: stored !== null,
+        notices: command === '' ? [] : [`the task runs a program of its own as its interactor: ${command}`],
+    };
 }

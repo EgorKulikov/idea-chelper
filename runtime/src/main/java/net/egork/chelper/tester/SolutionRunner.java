@@ -112,6 +112,8 @@ public final class SolutionRunner {
 
     private Thread thread;
     private Pipe toSolution;
+    /** What the running solution prints to. */
+    private Pipe fromSolution;
     private volatile Throwable failure;
     private volatile int failedRun;
     private volatile int runs;
@@ -152,8 +154,11 @@ public final class SolutionRunner {
             int stuck = runs;
             abandoned = stuck;
             thread.interrupt();
+            // nobody reads what it prints from now on: it is dropped, not kept
+            fromSolution.abandon();
             thread = null;
             toSolution = null;
+            fromSolution = null;
             throw new RunDidNotEnd(stuck);
         }
         final int number = ++runs;
@@ -168,6 +173,7 @@ public final class SolutionRunner {
         final Pipe to = new Pipe("< ");
         final Pipe from = new Pipe("> ");
         toSolution = to;
+        fromSolution = from;
         thread = new Thread(new Runnable() {
             @Override
             public void run() {
@@ -227,6 +233,14 @@ public final class SolutionRunner {
         return thread == null || !thread.isAlive();
     }
 
+    /**
+     * Whether a run of the solution has thrown: there is no next run after it. An interactor that runs the
+     * solution several times returns when it sees this, and the tester says what was thrown.
+     */
+    public boolean failed() {
+        return failure != null;
+    }
+
     /** The checker of the task applied to an output. */
     public Verdict check(String input, String expected, String output) throws Exception {
         this.output = output;
@@ -274,8 +288,9 @@ public final class SolutionRunner {
     public Verdict runTwice(String input, String expected, boolean multiNumber) throws Exception {
         String test = input;
         int lineEnd = test.indexOf('\n');
-        if (lineEnd != -1 && "first".equals(test.substring(0, lineEnd).trim())) {
-            test = test.substring(lineEnd + 1);
+        if ("first".equals((lineEnd == -1 ? test : test.substring(0, lineEnd)).trim())) {
+            // also when it is all there is, with no line end
+            test = lineEnd == -1 ? "" : test.substring(lineEnd + 1);
         }
         String first = exchange("first\n" + test);
         if (failure != null) {
@@ -503,8 +518,10 @@ public final class SolutionRunner {
     void shutdown() {
         interactorDone = true;
         Thread running;
+        Pipe printed;
         synchronized (this) {
             running = thread;
+            printed = fromSolution;
             if (toSolution != null) {
                 toSolution.close();
             }
@@ -517,6 +534,10 @@ public final class SolutionRunner {
             }
             if (running.isAlive()) {
                 running.interrupt();
+                // it is given up on: what it goes on printing is dropped
+                if (printed != null) {
+                    printed.abandon();
+                }
             }
         }
     }

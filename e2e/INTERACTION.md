@@ -10,7 +10,8 @@ Decided in this order:
 1. `task.json` has a non-empty string `"externalInteractor"`: a command line of the problem setters'
    program (split the way a shell splits it, quotes keep an argument together), run in the directory of
    the task.
-   - With `{solution}` in it, it is a **testing tool** that starts the solution itself (Kattis, Code Jam).
+   - With `{solution}` in one of its arguments, it is a **testing tool** that starts the solution itself
+     (Kattis, Code Jam).
    - Without, it is an **external interactor**, used in the place of the interactor part.
 2. The task has the part `run_twice`: a **run twice** task. The part is an interactor (below); when it
    accepts, what the *last* run of the solution printed is checked as the output of the test (by the checker
@@ -46,7 +47,8 @@ A solution may also end by itself before the interactor asks for the next run: r
 then asking is the natural order. So when a run ends with no error and nothing was asked for, the input of
 the interactor is kept open for one time limit more; then it is given the end of its input, and a
 `##chelper next` after that is a wrong answer that says it came too late. After a run that ended with an
-error the input of the interactor ends at once.
+error or took longer than the time limit the input of the interactor ends at once (there is no next run
+after such a run: a `##chelper next` then is that Runtime Error or Time Limit, not "too late").
 
 Neither line is passed on to the solution or shown as part of the dialogue; the dialogue shows a line
 `--- run 2 ---` in its place. When the interactor ends, the solution is given the end of its input and
@@ -68,37 +70,74 @@ for the next run, reads what the first run printed up to `##chelper end`, sends 
 ends with 0. A constant at its top says that the test starts with the number of test cases, which the second
 run is then given too after `second`.
 
+All five templates (`run_twice.rs`, `run_twice.cpp`, `run_twice.py`, `RunTwiceClass.template`,
+`RunTwiceClassKotlin.template`) agree on this:
+
+- The first line of the test is dropped if it is `first` once the white space around it is removed, whether
+  or not a line end follows it.
+- A line the template reads is `##chelper end` only if it equals it after the line end and one trailing `\r`
+  are removed.
+- A first run that failed ends the test: no second run is started.
+
 ## Details all three agree on
 
 - The interactor part is used whatever `"interactive"` says.
 - A run is named ("run 2: ...") in a Time Limit or Runtime Error of a run twice task always, of another
-  task once the solution was started again.
+  task once the solution was started again: a `##chelper next` after which no run was started names nothing.
 - The reason of an interactor's wrong answer is what it wrote to the standard error (the first 2000
   characters), or `interactor: exit code N` if it wrote nothing. The reason of a testing tool's is the last
-  three lines it printed that are not empty.
+  three lines it printed that are not empty, each cut to its first 2000 characters, or
+  `testing tool: exit code N` if it printed nothing.
+- Where a text is cut to 2000 characters, characters are counted and not bytes, no character is cut in two,
+  and `...` follows what is left.
 - A testing tool gets no arguments appended: only the placeholders are replaced.
 - A program of the setters is started with `PYTHONUNBUFFERED=1`, so that what a Python one prints comes in
   the order it was printed. One named with a path is looked for in the directory of the task, a bare name
   on the PATH.
+- `PYTHONUNBUFFERED=1` is set for the program of the setters only: the solution and the parts of the task
+  are started with the environment the tester has.
 - An interactor that cannot be started, or does not end after the solution has, is a wrong answer saying so.
+- An interactor does not end after the solution has if, the process of a run having exited, it has not taken
+  all that the run printed (and the line `##chelper end`, once it asked for the next run) one time limit
+  and two seconds later, or if it is still running two seconds after its input was ended.
+- A program that cannot be started is told from one that ends with the exit code 127: only a failure the
+  system reports when the program is started (of exec on POSIX, of CreateProcess or of putting the program
+  into its job on Windows) is "could not be started"; a program that says nothing and ends with 127 is
+  `interactor: exit code 127`.
 - `externalInteractor` is split as a POSIX shell splits it: single quotes are literal; inside double quotes
   a backslash escapes only `"` and `\`; outside quotes it escapes the next character. On Windows a backslash
   is literal except before `"`. An unmatched quote makes every test a Wrong Answer
   "externalInteractor of task.json is not a command: …".
+- The placeholders `{input}`, `{output}`, `{answer}` and `{solution}` are looked for and replaced in the
+  arguments `externalInteractor` was split into, never in its text, and every argument is gone through
+  once, from left to right: `{in""put}` is the placeholder `{input}`, and a path that was put in is not
+  looked into again, so one that contains `{answer}` stays as it is.
+- A line the interactor prints is `##chelper next` only if it equals it after one trailing `\r` is removed:
+  `##chelper next ` with a space at its end is data and is passed on to the solution.
 - `externalInteractor` is the property of that name of the root object of task.json only.
 - `tests/<name>.out` of a test is removed when the test starts, for every kind of task; it is written for a
   classic task as before, for a run twice task only when the part accepted (the last run's output), and
   never for a testing tool.
+- If `tests/<name>.out` cannot be written (a directory is in its place), the verdict is a Runtime Error
+  whose reason is `<the file> could not be written: <what the system said>`: nothing is graded as if it had
+  been written.
 - A program of the setters (testing tool, external interactor) is started in a process group of its own (a
   job on Windows), and the group is killed when the program ends or is stopped, on every path.
-- After a program has ended, what it printed is read for at most one second more: a test always ends with
+- The group is killed at the moment the tester takes the exit status of the program, and its id is not
+  used after that: no signal is sent later to a group id that may have been given to another program.
+- The time of a run is taken when the process of the solution exits, not when what it printed has been
+  read or delivered.
+- After a program has exited, what it printed is read for at most one second more: a test always ends with
   a verdict, also when a program that was started by the solution, the interactor or the tool keeps a pipe open.
+- The one second bounds only the reading from a program that has exited: what was read of a run is always
+  delivered to the interactor in full, however slowly the interactor takes it (the limits of the interactor
+  above are what bounds that), and all of it is what a run twice task keeps as the output.
 - The standard output and the standard error of a testing tool are one stream, so "the last three lines"
   are in the order they were written.
 - A `##chelper next` is honoured also when the interactor ends before the run it ends has: the next run is
   started and reads what the interactor printed after that line.
-- `##chelper end` is delivered under the limits: an interactor that does not read it is one that does not
-  end after the solution has.
+- `##chelper end` is delivered under the limits, which are watched while it is being written: an interactor
+  that does not read it is one that does not end after the solution has.
 - When the solution failed (Runtime Error, Time Limit) and the interactor then does not end, the verdict
   is the solution's failure.
 - A console run is a Runtime Error if the solution ends with a non-zero exit code, or does not end within
@@ -106,3 +145,55 @@ run is then given too after `second`.
 - The `tests` action (tasks kept as tests) never waits for typed input: a console task is skipped with a
   line saying so, and every skipped task (also one with no program to run) is counted and named in the
   summary, e.g. "All N tasks passed, M skipped: a, b" (for C++ the summary is ctest's "did not run" list).
+
+## The words
+
+The reason of a verdict is the same text in the three testers (and in the JVM one where it has the
+situation), so that one test can look for it. `N` is the number of a run, `S` seconds with three decimals
+(`4.012`), `<program>` the first argument of the command as the tester looked for it, `<why>` what the
+system said, which differs between systems. A reason about a run starts with `run N: ` (or is `run N` alone)
+where runs are named.
+
+| Situation | Verdict | Reason |
+|---|---|---|
+| `##chelper next` after the input of the interactor was ended | Wrong Answer | `##chelper next came too late: run N had ended more than a time limit before, and the interactor was given the end of its input` |
+| The interactor does not end after the solution has | Wrong Answer | `the interactor did not end after the solution had` |
+| The interactor cannot be started | Wrong Answer | `the interactor could not be started: <program> (<why>)` |
+| The testing tool cannot be started | Wrong Answer | `the testing tool could not be started: <program> (<why>)` |
+| `externalInteractor` has an unmatched quote | Wrong Answer | `externalInteractor of task.json is not a command: no closing quotation` |
+| The interactor rejects and wrote nothing to the standard error | Wrong Answer | `interactor: exit code N` |
+| The testing tool rejects and printed nothing | Wrong Answer | `testing tool: exit code N` |
+| The testing tool runs longer than it may | Time Limit (JVM: Wrong Answer) | `the testing tool was stopped after Ss` |
+| A run is stopped at twice the time limit (two seconds more, if that is longer) | Time Limit | `stopped after Ss` |
+| A console run does not end within two seconds after the end of its input | Runtime Error | `the solution did not end after its input had, and was stopped` |
+| `tests/<name>.out` cannot be written | Runtime Error | `<the file> could not be written: <why>` |
+| The checker runs for more than a minute | Wrong Answer | `the checker did not finish in a minute` |
+| The run twice template never read `##chelper end` (its standard error) | | `the first run was not ended with ##chelper end` |
+
+The lines of the `tests` action for a task that is not run are `skipped <task>: <why it is>`, with
+
+- `the solution is talked to in the console, and nobody types here` for a console task,
+- `it has a task.json, but there is no <the program>` for a directory with no program to run, the program
+  being `main.py`, `main.cpp` or `example <task>.rs`.
+
+## Java and Kotlin
+
+The JVM tester (`runtime/`, the class `ExternalProgram` for a program of the setters) follows the above
+where it can. The solution is a thread of the tester and not a process, so:
+
+- There is no time limit and no Time Limit verdict: no run is stopped for taking too long, and a solution
+  that loops, never answering an external interactor or never ending, makes the test wait until the user
+  stops it, as every JVM test does.
+- Where the contract waits for a time limit, the constant `ExternalProgram.TIME_LIMIT` (two seconds) stands
+  for it, and an interactor whose input was ended has two of them to end.
+- A run that was given the end of its input because the next one was asked for and has not ended thirty
+  seconds later (`SolutionRunner.RUN_END_TIMEOUT`) is a Runtime Error `run N of the solution did not end`.
+- A `##chelper next` of an interactor that then ends while the run it ended is still finishing is honoured
+  within that same wait: the next run is started, reads what the interactor printed after the line, and is
+  itself waited for that long.
+- A run is named in a Runtime Error once the solution was started again, in every kind of task.
+- The programs a program of the setters starts are found by looking at its descendants from the moment it
+  is started and while it runs (there are no process groups); all that were seen are killed when it ends or
+  is stopped, on every path, also the ones it left behind by ending itself.
+- A testing tool that ends with 0 and never started the solution is a Wrong Answer
+  `the testing tool ended without running the solution`.

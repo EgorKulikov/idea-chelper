@@ -83,15 +83,13 @@ pub fn names_from(variable: &str) -> Vec<String> {
         .collect()
 }
 
+/// A text no longer than is printed: its first `PRINT_LIMIT` characters, counted as characters and
+/// not as bytes, and "..." if that is not all of it.
 pub fn trimmed(text: &str) -> String {
-    if text.len() <= PRINT_LIMIT {
-        return text.to_string();
+    match text.char_indices().nth(PRINT_LIMIT) {
+        Some((end, _)) => format!("{}...", &text[..end]),
+        None => text.to_string(),
     }
-    let mut end = PRINT_LIMIT;
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    format!("{}...", &text[..end])
 }
 
 /// The start of a text, without the line ends at its end.

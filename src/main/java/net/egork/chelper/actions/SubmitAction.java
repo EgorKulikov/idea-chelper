@@ -57,7 +57,7 @@ public class SubmitAction extends CHelperAction {
                 return;
             }
             if (!TaskUtilities.isWebAddress(url)) {
-                Messenger.publishMessage("Not a web address: " + url.trim(), NotificationType.ERROR);
+                Messenger.publishMessage("Not a web address: " + Messenger.escape(url.trim()), NotificationType.ERROR);
                 return;
             }
             task = task.setUrl(url.trim());
@@ -83,8 +83,9 @@ public class SubmitAction extends CHelperAction {
             String text = FileUtilities.readTextFile(source);
             java.awt.datatransfer.StringSelection selection = new java.awt.datatransfer.StringSelection(text == null ? "" : text);
             java.awt.Toolkit.getDefaultToolkit().getSystemClipboard().setContents(selection, selection);
-            Messenger.publishMessage("The submitter tool does not support this site; the submission of " + task.name +
-                    " was copied to the clipboard", NotificationType.WARNING);
+            // the name of a task comes from the browser, and the message is HTML
+            Messenger.publishMessage("The submitter tool does not support this site; the submission of " +
+                    Messenger.escape(task.name) + " was copied to the clipboard", NotificationType.WARNING);
             return;
         }
         String language = "kt".equals(source.getExtension()) ? data.kotlinSubmitLanguage : data.javaSubmitLanguage;

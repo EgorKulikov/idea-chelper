@@ -183,29 +183,47 @@ object RustActions {
     fun submit(workspace: RustWorkspace) {
         val project = workspace.project
         val task = requireTask(workspace) ?: return
-        val description = RustTasks.load(workspace, task)
-        var url = description?.get("url")?.takeIf { !it.isJsonNull }?.asString ?: ""
-        val name = description?.get("name")?.takeIf { !it.isJsonNull }?.asString ?: ""
-        if (!Web.isWebAddress(url)) {
-            url = Messages.showInputDialog(project, "The task has no URL yet. Problem page:", "Submit Solution", null)
-                ?.trim() ?: ""
-            if (url.isEmpty()) {
-                return
-            }
-            if (!Web.isWebAddress(url)) {
-                Messenger.publishMessage("Not a web address: $url", NotificationType.ERROR)
-                return
-            }
-            if (description != null) {
-                // the description as it is now, not as it was before the question
-                try {
-                    RustTaskSettings.setUrl(workspace, task, url)
-                } catch (e: Exception) {
-                    Messenger.publishMessage("Could not save the address to $task: ${Messenger.escape(e.message)}",
-                        NotificationType.WARNING)
+        val application = ApplicationManager.getApplication()
+        // the description is a file: it is read, and written, off the UI thread, which only asks and shows
+        application.executeOnPooledThread {
+            val description = RustTasks.load(workspace, task)
+            val stored = description?.get("url")?.takeIf { it.isJsonPrimitive }?.asString ?: ""
+            val name = description?.get("name")?.takeIf { it.isJsonPrimitive }?.asString ?: ""
+            application.invokeLater({
+                if (Web.isWebAddress(stored)) {
+                    submit(workspace, task, name, stored)
+                    return@invokeLater
                 }
-            }
+                val url = Messages.showInputDialog(project, "The task has no URL yet. Problem page:", "Submit Solution", null)
+                    ?.trim() ?: ""
+                if (url.isEmpty()) {
+                    return@invokeLater
+                }
+                if (!Web.isWebAddress(url)) {
+                    Messenger.publishMessage("Not a web address: ${Messenger.escape(url)}", NotificationType.ERROR)
+                    return@invokeLater
+                }
+                if (description == null) {
+                    submit(workspace, task, name, url)
+                    return@invokeLater
+                }
+                application.executeOnPooledThread {
+                    // the description as it is now, not as it was before the question
+                    try {
+                        RustTaskSettings.setUrl(workspace, task, url)
+                    } catch (e: Exception) {
+                        Messenger.publishMessage("Could not save the address to $task: ${Messenger.escape(e.message)}",
+                            NotificationType.WARNING)
+                    }
+                    application.invokeLater({ submit(workspace, task, name, url) }, project.disposed)
+                }
+            }, project.disposed)
         }
+    }
+
+    /** Builds the task and hands its submission to the submitter. For the UI thread. */
+    private fun submit(workspace: RustWorkspace, task: String, name: String, url: String) {
+        val project = workspace.project
         build(workspace, task) { source ->
             if (!Web.submitterKnows(url)) {
                 ApplicationManager.getApplication().invokeLater {
@@ -219,7 +237,7 @@ object RustActions {
             val file = try {
                 submissionCopy(workspace, source)
             } catch (e: Exception) {
-                Messenger.publishMessage("Could not write the submission file: ${e.message}", NotificationType.ERROR)
+                Messenger.publishMessage("Could not write the submission file: ${Messenger.escape(e.message)}", NotificationType.ERROR)
                 return@build
             }
             Submissions.of(project).submit(name.ifEmpty { task }, url, submitterCommandLine(workspace, url, file))
@@ -282,7 +300,10 @@ object RustActions {
         try {
             RustWorkspace.configure(project, settings)
             if (createStarter) {
-                val created = RustStarter.create(root, settings)
+                // the manifest of the workspace is rewritten: not while a task is being added to it or taken off it
+                val created = synchronized(project.getService(RustWorkspace.Holder::class.java).tasksLock) {
+                    RustStarter.create(root, settings)
+                }
                 project.getService(RustWorkspace.Holder::class.java).forget()
                 if (created.isNotEmpty()) {
                     val problem = RustStarter.layoutProblem(settings)
@@ -303,16 +324,36 @@ object RustActions {
             ?.let { VfsUtil.markDirtyAndRefresh(true, true, true, it) }
     }
 
-    /** Edit Task: the description of the task, and the parts it may get. */
+    /**
+     * Edit Task: the description of the task, and the parts it may get. The files are read and written off
+     * the UI thread, which shows the dialog and opens what was made.
+     */
     fun editTask(workspace: RustWorkspace) {
         val project = workspace.project
         val task = requireTask(workspace) ?: return
         FileDocumentManager.getInstance().saveAllDocuments()
-        val dialog = RustEditTaskDialog(project, RustTaskSettings.read(workspace, task))
-        if (!dialog.showAndGet()) {
-            return
+        val application = ApplicationManager.getApplication()
+        application.executeOnPooledThread {
+            val stored = RustTaskSettings.read(workspace, task)
+            application.invokeLater({
+                val dialog = RustEditTaskDialog(project, stored)
+                if (dialog.showAndGet()) {
+                    val settings = dialog.result()
+                    application.executeOnPooledThread { writeSettings(workspace, task, settings) }
+                }
+            }, project.disposed)
         }
-        val settings = dialog.result()
+    }
+
+    /**
+     * Writes the settings of a task that were edited and shows what came of it: the parts that were made,
+     * the one of the way the task is interacted with among them, are opened to be written, and the build
+     * is told when a part came or went. Works with files: not for the UI thread.
+     */
+    internal fun writeSettings(workspace: RustWorkspace, task: String, settings: RustTaskSettings.Settings) {
+        val project = workspace.project
+        val available = RustTaskSettings.parts(workspace)
+        val before = available.filter { RustTaskSettings.hasPart(workspace, task, it) }.toSet()
         val problems = try {
             RustTaskSettings.write(workspace, task, settings)
         } catch (e: Exception) {
@@ -321,16 +362,20 @@ object RustActions {
         for (problem in problems) {
             Messenger.publishMessage(Messenger.escape(problem), NotificationType.WARNING)
         }
+        val after = available.filter { RustTaskSettings.hasPart(workspace, task, it) }.toSet()
         workspace.virtualFile(workspace.taskDirectory(task))?.let { VfsUtil.markDirtyAndRefresh(false, true, true, it) }
         // a part that was just created is there to be written
-        for (part in settings.create) {
-            workspace.virtualFile(RustTaskSettings.partFile(workspace, task, part))?.let {
-                FileEditorManager.getInstance(project).openFile(it, true)
+        val created = (after - before).mapNotNull { workspace.virtualFile(RustTaskSettings.partFile(workspace, task, it)) }
+        if (after == before) {
+            return
+        }
+        ApplicationManager.getApplication().invokeLater({
+            for (file in created) {
+                FileEditorManager.getInstance(project).openFile(file, true)
             }
-        }
-        if (settings.create.isNotEmpty()) {
+            // a part is a program of the project, or a condition of the build of the task
             workspace.reloadCargo()
-        }
+        }, project.disposed)
     }
 
     /** Edit Tests: the tests of the task in a dialog; they are files and can be edited as such too. */
@@ -338,16 +383,25 @@ object RustActions {
         val project = workspace.project
         val task = requireTask(workspace) ?: return
         FileDocumentManager.getInstance().saveAllDocuments()
-        val dialog = RustEditTestsDialog(project, RustTaskSettings.readTests(workspace, task))
-        if (!dialog.showAndGet()) {
-            return
+        val application = ApplicationManager.getApplication()
+        // the tests are files: read and written off the UI thread, which shows the dialog
+        application.executeOnPooledThread {
+            val stored = RustTaskSettings.readTests(workspace, task)
+            application.invokeLater({
+                val dialog = RustEditTestsDialog(project, stored)
+                if (dialog.showAndGet()) {
+                    val tests = dialog.result()
+                    application.executeOnPooledThread {
+                        try {
+                            RustTaskSettings.writeTests(workspace, task, tests)
+                        } catch (e: Exception) {
+                            Messenger.publishMessage("Could not save the tests of $task: ${Messenger.escape(e.message)}", NotificationType.ERROR)
+                        }
+                        workspace.virtualFile(workspace.taskDirectory(task))?.let { VfsUtil.markDirtyAndRefresh(true, true, true, it) }
+                    }
+                }
+            }, project.disposed)
         }
-        try {
-            RustTaskSettings.writeTests(workspace, task, dialog.result())
-        } catch (e: Exception) {
-            Messenger.publishMessage("Could not save the tests of $task: ${Messenger.escape(e.message)}", NotificationType.ERROR)
-        }
-        workspace.virtualFile(workspace.taskDirectory(task))?.let { VfsUtil.markDirtyAndRefresh(true, true, true, it) }
     }
 
     /**
@@ -359,33 +413,38 @@ object RustActions {
         val project = workspace.project
         val task = requireTask(workspace) ?: return
         FileDocumentManager.getInstance().saveAllDocuments()
-        val state = try {
-            RustTaskSettings.prepareStress(workspace, task)
-        } catch (e: Exception) {
-            Messenger.publishMessage("Could not create the stress set of $task: ${Messenger.escape(e.message)}", NotificationType.ERROR)
-            return
-        }
-        workspace.virtualFile(workspace.taskDirectory(task))?.let { VfsUtil.markDirtyAndRefresh(false, true, true, it) }
-        when (state) {
-            RustTaskSettings.Stress.NO_TEMPLATE ->
-                Messenger.publishMessage("The workspace has no template for the stress set of a task: " +
-                    "${workspace.settings.templatesDirectory}/parts/${RustTaskSettings.STRESS}${workspace.sourceExtension}", NotificationType.WARNING)
-            RustTaskSettings.Stress.NOT_WRITTEN -> {
-                workspace.virtualFile(RustTaskSettings.partFile(workspace, task, RustTaskSettings.STRESS))?.let {
-                    FileEditorManager.getInstance(project).openFile(it, true)
+        // the part is a file, made under the lock of the tasks: not on the UI thread
+        ApplicationManager.getApplication().executeOnPooledThread {
+            val state = try {
+                RustTaskSettings.prepareStress(workspace, task)
+            } catch (e: Exception) {
+                Messenger.publishMessage("Could not create the stress set of $task: ${Messenger.escape(e.message)}", NotificationType.ERROR)
+                return@executeOnPooledThread
+            }
+            workspace.virtualFile(workspace.taskDirectory(task))?.let { VfsUtil.markDirtyAndRefresh(false, true, true, it) }
+            val part = if (state != RustTaskSettings.Stress.NOT_WRITTEN) null
+                else workspace.virtualFile(RustTaskSettings.partFile(workspace, task, RustTaskSettings.STRESS))
+            ApplicationManager.getApplication().invokeLater({
+                when (state) {
+                    RustTaskSettings.Stress.NO_TEMPLATE ->
+                        Messenger.publishMessage("The workspace has no template for the stress set of a task: " +
+                            "${workspace.settings.templatesDirectory}/parts/${RustTaskSettings.STRESS}${workspace.sourceExtension}", NotificationType.WARNING)
+                    RustTaskSettings.Stress.NOT_WRITTEN -> {
+                        part?.let { FileEditorManager.getInstance(project).openFile(it, true) }
+                        Messenger.publishMessage("Write the stress set of the task, then press Stress Test again.",
+                            NotificationType.INFORMATION)
+                        workspace.reloadCargo()
+                    }
+                    RustTaskSettings.Stress.READY -> {
+                        val settings = RustSupport.configuration(project, task, true)
+                        val builder = ExecutionEnvironmentBuilder.createOrNull(DefaultRunExecutor.getRunExecutorInstance(), settings)
+                            ?: return@invokeLater
+                        val environment = builder.build()
+                        environment.putUserData(RustTaskConfiguration.STRESS, true)
+                        ProgramRunnerUtil.executeConfiguration(environment, false, true)
+                    }
                 }
-                Messenger.publishMessage("Write the stress set of the task, then press Stress Test again.",
-                    NotificationType.INFORMATION)
-                workspace.reloadCargo()
-            }
-            RustTaskSettings.Stress.READY -> {
-                val settings = RustSupport.configuration(project, task, true)
-                val builder = ExecutionEnvironmentBuilder.createOrNull(DefaultRunExecutor.getRunExecutorInstance(), settings)
-                    ?: return
-                val environment = builder.build()
-                environment.putUserData(RustTaskConfiguration.STRESS, true)
-                ProgramRunnerUtil.executeConfiguration(environment, false, true)
-            }
+            }, project.disposed)
         }
     }
 
@@ -433,9 +492,14 @@ object RustActions {
         val descriptor = com.intellij.openapi.fileChooser.FileChooserDescriptor(true, false, false, false, false, true)
             .withTitle("Restore Task").withDescription("The archived solutions to make tasks again")
             .withFileFilter { it.extension == workspace.language.extension }
-        val files = com.intellij.openapi.fileChooser.FileChooser.chooseFiles(descriptor, project,
-            workspace.virtualFile(workspace.archive))
-        restore(workspace, files.map { it.toNioPath() })
+        // where the archive is is looked up on the disk: not on the UI thread, which shows the chooser
+        ApplicationManager.getApplication().executeOnPooledThread {
+            val archive = workspace.virtualFile(workspace.archive)
+            ApplicationManager.getApplication().invokeLater({
+                val files = com.intellij.openapi.fileChooser.FileChooser.chooseFiles(descriptor, project, archive)
+                restore(workspace, files.map { it.toNioPath() })
+            }, project.disposed)
+        }
     }
 
     internal fun restore(workspace: RustWorkspace, files: List<java.nio.file.Path>) {
@@ -465,6 +529,11 @@ object RustActions {
                 for ((task, main) in mains) {
                     RustSupport.configuration(project, task, true)
                     FileEditorManager.getInstance(project).openFile(main, true)
+                }
+                for (task in restored) {
+                    for (notice in task.notices) {
+                        Messenger.publishMessage("${task.task}: ${Messenger.escape(notice)}", NotificationType.WARNING)
+                    }
                 }
                 val bare = restored.filter { !it.described }.map { it.task }
                 if (bare.isNotEmpty()) {
@@ -503,7 +572,10 @@ object RustActions {
             val done = ArrayList<String>()
             for ((task, mode) in tasks) {
                 try {
-                    RustTasks.archive(workspace, task, mode)
+                    // archived, whatever could not be done after that: that is told
+                    for (problem in RustTasks.archive(workspace, task, mode)) {
+                        Messenger.publishMessage("$task: ${Messenger.escape(problem)}", NotificationType.WARNING)
+                    }
                     done.add(task)
                 } catch (e: Exception) {
                     Messenger.publishMessage("Could not archive $task: ${Messenger.escape(e.message)}", NotificationType.ERROR)

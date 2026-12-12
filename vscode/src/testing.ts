@@ -3,15 +3,36 @@ import * as vscode from 'vscode';
 import * as path from 'path';
 import { Workspace } from './workspace';
 import * as tasks from './tasks';
-import { kill, runCommand, testerEnvironment } from './commands';
-import { parseMessage, storedTest } from './teamcity';
+import { kill, runCommand, testerEnvironment, testsLeft } from './commands';
+import { parseMessage, plain, storedTest } from './teamcity';
+
+/** What a test that failed was reported with. */
+export interface Failure {
+    /** The test as the tree names it, `<task>/<test>`. */
+    test: string;
+    message: string;
+    /** Of a wrong answer: what was expected, and what the solution printed. */
+    expected?: string;
+    actual?: string;
+}
 
 /** What a run of a task came to: the tests it reported as failed and as passed, as the tree names them. */
 export interface Outcome {
     passed: boolean;
     failedTests: string[];
     passedTests: string[];
+    failures: Failure[];
+    /** What the command of the run ended with; null if it was not started, or was ended by a signal. */
+    exitCode: number | null;
+    /** What it printed, every line of it, without the colours. */
+    output: string;
 }
+
+/**
+ * How long what a run printed is waited for once its program has ended, in milliseconds: a program that
+ * outlives it, and was not ended with it, may keep its output open for as long as it likes.
+ */
+export const DRAIN = 1000;
 
 /** A run of a task that is under way. */
 interface Running {
@@ -43,6 +64,14 @@ export class Testing implements vscode.Disposable {
     lastFailed: string[] = [];
     /** The tests that passed in the run that was started last, named the same way. */
     lastPassed: string[] = [];
+    /** What the failed tests of that run were reported with. */
+    lastFailures: Failure[] = [];
+    /** What the command of the task that was run last ended with, and what the tasks of that run printed. */
+    lastExitCode: number | null = null;
+    lastOutput = '';
+    /** How many runs have ended, however they were started. */
+    finished = 0;
+    private readonly profiles: Record<'run' | 'debug', vscode.TestRunProfile>;
     /**
      * The runs under way, by project and task. A task is run once at a time: its runs write the same
      * files, the results of its tests and what its build makes. Who asks for a task that is running
@@ -58,13 +87,15 @@ export class Testing implements vscode.Disposable {
                 private readonly debug: (task: string, test: string | null) => Thenable<unknown>) {
         this.controller = vscode.tests.createTestController('chelper', 'CHelper');
         this.controller.refreshHandler = () => this.refresh();
-        this.controller.createRunProfile('Run', vscode.TestRunProfileKind.Run, (request, token) => this.run(request, token), true);
-        this.controller.createRunProfile('Debug', vscode.TestRunProfileKind.Debug, async request => {
-            const [task, test] = (request.include?.[0]?.id ?? '').split('/');
-            if (task) {
-                await this.debug(task, test === undefined || test.startsWith(':') ? null : test);
-            }
-        }, true);
+        this.profiles = {
+            run: this.controller.createRunProfile('Run', vscode.TestRunProfileKind.Run, (request, token) => this.run(request, token), true),
+            debug: this.controller.createRunProfile('Debug', vscode.TestRunProfileKind.Debug, async request => {
+                const [task, test] = (request.include?.[0]?.id ?? '').split('/');
+                if (task) {
+                    await this.debug(task, test === undefined || test.startsWith(':') ? null : test);
+                }
+            }, true),
+        };
         const watcher = vscode.workspace.createFileSystemWatcher('**/*');
         const changed = (uri: vscode.Uri) => {
             const workspace = this.workspace();
@@ -80,7 +111,47 @@ export class Testing implements vscode.Disposable {
 
     dispose(): void {
         clearTimeout(this.refreshing);
+        // a run is a group of programs of its own, which would go on without the window
+        this.cancelAll();
         this.disposables.forEach(disposable => disposable.dispose());
+    }
+
+    /** Stops every run that is under way. */
+    cancelAll(): void {
+        for (const running of [...this.running.values()]) {
+            running.cancel();
+        }
+    }
+
+    /** Stops every run that is under way, and resolves when they have ended. */
+    async stop(): Promise<void> {
+        const outcomes = [...this.running.values()].map(running => running.outcome.catch(() => undefined));
+        this.cancelAll();
+        await Promise.all(outcomes);
+    }
+
+    /**
+     * Calls what a profile of the Testing view calls, with the tests of those names (`<task>` or
+     * `<task>/<test>`) to run, all of them without it, and the ones to leave out. For the tests of the
+     * extension: the view has no command that leaves a test out.
+     */
+    async runProfile(kind: 'run' | 'debug', include: string[] | undefined, exclude: string[]): Promise<void> {
+        this.refresh();
+        const item = (id: string): vscode.TestItem => {
+            const slash = id.indexOf('/');
+            const found = slash === -1 ? this.controller.items.get(id) : this.controller.items.get(id.slice(0, slash))?.children.get(id);
+            if (found === undefined) {
+                throw new Error(`The Testing view has no ${id}`);
+            }
+            return found;
+        };
+        const request = new vscode.TestRunRequest(include?.map(item), exclude.map(item), this.profiles[kind]);
+        const source = new vscode.CancellationTokenSource();
+        try {
+            await this.profiles[kind].runHandler(request, source.token);
+        } finally {
+            source.dispose();
+        }
     }
 
     refreshSoon(): void {
@@ -170,9 +241,7 @@ export class Testing implements vscode.Disposable {
             const slash = item.id.indexOf('/');
             if (slash === -1) {
                 const task = item.id;
-                const stored = tasks.testNames(workspace, task);
-                const left = stored.filter(name => !excluded.has(`${task}/${name}`));
-                chosen.set(task, left.length === stored.length ? undefined : left);
+                chosen.set(task, testsLeft(workspace, task, name => excluded.has(`${task}/${name}`)));
                 continue;
             }
             const task = item.id.slice(0, slash);
@@ -186,8 +255,12 @@ export class Testing implements vscode.Disposable {
         const run = this.controller.createTestRun(request);
         const failed: string[] = [];
         const passed: string[] = [];
+        const failures: Failure[] = [];
         this.lastFailed = failed;
         this.lastPassed = passed;
+        this.lastFailures = failures;
+        this.lastExitCode = null;
+        this.lastOutput = '';
         try {
             for (const [task, tests] of chosen) {
                 if (token.isCancellationRequested) {
@@ -204,10 +277,14 @@ export class Testing implements vscode.Disposable {
                 const outcome = await this.runOnce(workspace, run, task, { tests }, token);
                 failed.push(...outcome.failedTests);
                 passed.push(...outcome.passedTests);
+                failures.push(...outcome.failures);
+                this.lastExitCode = outcome.exitCode;
+                this.lastOutput += outcome.output;
             }
         } finally {
             run.end();
             this.refresh();
+            this.finished++;
         }
     }
 
@@ -223,11 +300,19 @@ export class Testing implements vscode.Disposable {
         }
         const failed: string[] = [];
         const passed: string[] = [];
+        const failures: Failure[] = [];
         this.lastFailed = failed;
         this.lastPassed = passed;
+        this.lastFailures = failures;
+        this.lastExitCode = null;
+        this.lastOutput = '';
         const finish = (outcome: Outcome): boolean => {
             failed.push(...outcome.failedTests);
             passed.push(...outcome.passedTests);
+            failures.push(...outcome.failures);
+            this.lastExitCode = outcome.exitCode;
+            this.lastOutput = outcome.output;
+            this.finished++;
             return outcome.passed;
         };
         const already = this.running.get(key(workspace, task));
@@ -287,6 +372,8 @@ export class Testing implements vscode.Disposable {
                     token: vscode.CancellationToken): Promise<Outcome> {
         const failedTests: string[] = [];
         const passedTests: string[] = [];
+        const failures: Failure[] = [];
+        const printed: string[] = [];
         // the one place a test is said to have passed or failed, to the view and to who asks the extension
         const pass = (item: vscode.TestItem, duration: number | undefined) => {
             run.passed(item, duration);
@@ -295,8 +382,14 @@ export class Testing implements vscode.Disposable {
         const fail = (item: vscode.TestItem, message: vscode.TestMessage, duration: number | undefined) => {
             run.failed(item, message, duration);
             failedTests.push(item.id);
+            failures.push({
+                test: item.id, message: typeof message.message === 'string' ? message.message : message.message.value,
+                ...(message.expectedOutput === undefined ? {} : { expected: message.expectedOutput }),
+                ...(message.actualOutput === undefined ? {} : { actual: message.actualOutput }),
+            });
         };
-        const result = (passed: boolean): Outcome => ({ passed, failedTests, passedTests });
+        const result = (passed: boolean, exitCode: number | null = null): Outcome =>
+            ({ passed, failedTests, passedTests, failures, exitCode, output: printed.map(text => plain(text) + '\n').join('') });
         const parent = this.taskItem(workspace, task);
         const description = tasks.load(workspace, task);
         const command = runCommand(workspace, task, description);
@@ -331,7 +424,13 @@ export class Testing implements vscode.Disposable {
             let failed = false;
             let reported = false;
             const stop = token.onCancellationRequested(() => kill(process));
+            // once the run is over nothing more is made of what comes of it
+            let over = false;
             const line = (text: string) => {
+                if (over) {
+                    return;
+                }
+                printed.push(text);
                 const message = parseMessage(text);
                 if (message === null) {
                     run.appendOutput(text + '\r\n', undefined, current);
@@ -373,29 +472,48 @@ export class Testing implements vscode.Disposable {
                         break;
                 }
             };
-            const feed = (stream: NodeJS.ReadableStream | null) => {
+            /** Reads the lines of a stream. Returns what gives the line that was not ended, once. */
+            const feed = (stream: NodeJS.ReadableStream | null): (() => void) => {
                 let rest = '';
+                const flush = () => {
+                    if (rest !== '') {
+                        const last = rest;
+                        rest = '';
+                        line(last);
+                    }
+                };
                 stream?.setEncoding('utf8');
                 stream?.on('data', (chunk: string) => {
                     const lines = (rest + chunk).split('\n');
                     rest = lines.pop() ?? '';
                     lines.forEach(text => line(text.replace(/\r$/, '')));
                 });
-                stream?.on('end', () => {
-                    if (rest !== '') {
-                        line(rest);
-                    }
-                });
+                stream?.on('end', flush);
+                return flush;
             };
-            feed(process.stdout);
-            feed(process.stderr);
+            const flushes = [feed(process.stdout), feed(process.stderr)];
+            let draining: NodeJS.Timeout | undefined;
             process.on('error', error => {
+                if (over) {
+                    return;
+                }
+                over = true;
+                clearTimeout(draining);
                 stop.dispose();
                 run.errored(parent, new vscode.TestMessage(`Could not run ${command[0]}: ${error.message}`));
                 resolve(result(false));
             });
-            process.on('close', code => {
+            const ended = (code: number | null) => {
+                if (over) {
+                    return;
+                }
+                clearTimeout(draining);
+                flushes.forEach(flush => flush());
+                over = true;
                 stop.dispose();
+                // what still holds the output of the run is not read any longer
+                process.stdout?.destroy();
+                process.stderr?.destroy();
                 if (current !== undefined) {
                     run.errored(current, new vscode.TestMessage('The run ended before the test did'));
                 }
@@ -404,8 +522,14 @@ export class Testing implements vscode.Disposable {
                     run.errored(parent, new vscode.TestMessage(reported ? `${command[0]} ended with ${code}`
                         : `The task could not be run (${command[0]} ended with ${code}): see the output of the run`));
                 }
-                resolve(result(code === 0 && !failed));
+                resolve(result(code === 0 && !failed, code));
+            };
+            // the output is closed when the last program that has it ends, which may be one the run did
+            // not end: the run is over when its own program is, and what it printed has been read
+            process.on('exit', code => {
+                draining = setTimeout(() => ended(code), DRAIN);
             });
+            process.on('close', code => ended(code));
         });
     }
 }

@@ -76,8 +76,23 @@ class ScenarioTest : JavaCodeInsightFixtureTestCase() {
 
     private class Ran(val output: String, val code: Int)
 
+    /** Stops a program and the programs it started: the ones that were seen while it ran, and the ones it has now. */
+    private fun kill(process: Process, seen: Set<ProcessHandle>) {
+        val all = LinkedHashSet(seen)
+        process.toHandle().descendants().forEach { all.add(it) }
+        all.forEach { it.destroyForcibly() }
+        process.destroyForcibly()
+    }
+
+    /**
+     * Runs a program to its end and returns what it printed. What it prints is read while it runs, by a
+     * thread of its own, and the wait has an end: a program that does not end in time is stopped with
+     * everything it started, and the test fails with what was printed. Neither does a program that was
+     * left behind holding the pipe make the test wait: once the program itself has ended, what it printed
+     * is read for a few seconds more, then what it started is stopped.
+     */
     private fun execute(command: List<String>, directory: File, environment: Map<String, String>, input: String = "",
-                        errors: Boolean = true): Ran {
+                        errors: Boolean = true, minutes: Long = 20): Ran {
         val builder = ProcessBuilder(command).directory(directory)
         if (errors) {
             builder.redirectErrorStream(true)
@@ -86,10 +101,46 @@ class ScenarioTest : JavaCodeInsightFixtureTestCase() {
         }
         builder.environment().putAll(environment)
         val process = builder.start()
-        process.outputStream.use { it.write(input.toByteArray()) }
-        val output = process.inputStream.readBytes().toString(Charsets.UTF_8)
-        assertTrue(output, process.waitFor(20, TimeUnit.MINUTES))
-        return Ran(output, process.exitValue())
+        val printed = java.io.ByteArrayOutputStream()
+        val reader = Thread({
+            try {
+                process.inputStream.copyTo(printed)
+            } catch (ignored: java.io.IOException) {
+                // the stream was closed under it: what was read is what there is
+            }
+        }, "what ${command[0]} prints")
+        reader.isDaemon = true
+        reader.start()
+        val writer = Thread({
+            try {
+                process.outputStream.use { it.write(input.toByteArray()) }
+            } catch (ignored: java.io.IOException) {
+                // it ended without reading its input
+            }
+        }, "what ${command[0]} reads")
+        writer.isDaemon = true
+        writer.start()
+        // the programs it starts are looked for while it runs: once it has ended they are nobody's children
+        val seen = LinkedHashSet<ProcessHandle>()
+        val deadline = System.nanoTime() + TimeUnit.MINUTES.toNanos(minutes)
+        while (!process.waitFor(100, TimeUnit.MILLISECONDS)) {
+            process.toHandle().descendants().forEach { seen.add(it) }
+            if (System.nanoTime() > deadline) {
+                kill(process, seen)
+                reader.join(5000)
+                fail("${command.joinToString(" ")} did not end in $minutes minutes and was stopped. It printed:\n$printed")
+            }
+        }
+        reader.join(5000)
+        if (reader.isAlive) {
+            kill(process, seen)
+            reader.join(5000)
+        }
+        if (reader.isAlive) {
+            process.inputStream.close()
+            reader.join(1000)
+        }
+        return Ran(printed.toString(Charsets.UTF_8), process.exitValue())
     }
 
     private fun text(file: File) = file.readText().replace("\r\n", "\n")
@@ -270,7 +321,22 @@ class ScenarioTest : JavaCodeInsightFixtureTestCase() {
                 assertEquals(what, interaction, settings.interaction)
                 assertEquals(what, if (interaction == RustTaskSettings.Interaction.EXTERNAL) command else "", settings.externalInteractor)
             }
+            // as Edit Task does it: the time limit, and the parts the task is given besides
+            case.get("timeLimit")?.let {
+                val settings = RustTaskSettings.read(workspace, task!!)
+                settings.timeLimit = it.asLong
+                assertEquals(what, emptyList<String>(), RustTaskSettings.write(workspace, task!!, settings))
+                assertEquals(what, it.asLong, RustTaskSettings.read(workspace, task!!).timeLimit)
+            }
+            for (part in case.get("parts")?.let { strings(it.asJsonArray) } ?: emptyList()) {
+                RustTaskSettings.createPart(workspace, task!!, part)
+                assertTrue("$what: the part $part", RustTaskSettings.hasPart(workspace, task!!, part))
+            }
+            case.get("is")?.let {
+                assertEquals(what, RustTaskSettings.Interaction.valueOf(it.asString), RustTaskSettings.read(workspace, task!!).interaction)
+            }
             val tests = path(data.get("tests").asString)
+            case.get("input")?.let { File(tests, "1.in").writeText(it.asString) }
             case.get("answer")?.let { File(tests, "1.ans").writeText(it.asString) }
             case.getAsJsonObject("part")?.getAsJsonObject(language.id)?.let { part ->
                 val file = path(part.get("file").asString)
@@ -281,7 +347,9 @@ class ScenarioTest : JavaCodeInsightFixtureTestCase() {
                 File(path(data.get("taskDirectory").asString), file.asJsonObject.get("file").asString)
                     .writeText(file.asJsonObject.get("text").asString)
             }
-            File(tests, "1.out").delete()
+            // The output of an earlier run is not taken away here: every tester does that itself when the
+            // test starts. A case can leave one there to see that it goes.
+            case.get("stale")?.let { File(tests, "1.out").writeText(it.asString) }
 
             val ran = run(workspace, task!!, tools)
             val finished = ran.output.contains("##teamcity[testFinished name='Test 1'")
@@ -294,7 +362,13 @@ class ScenarioTest : JavaCodeInsightFixtureTestCase() {
             for (has in case.get("has")?.let { strings(it.asJsonArray) } ?: emptyList()) {
                 assertTrue("$what says $has:\n${ran.output}", ran.output.contains(has))
             }
-            case.get("out")?.let { assertEquals("$what\n${ran.output}", it.asString, text(File(tests, "1.out"))) }
+            case.get("out")?.let {
+                if (it.isJsonNull) {
+                    assertFalse("$what leaves no 1.out:\n${ran.output}", File(tests, "1.out").exists())
+                } else {
+                    assertEquals("$what\n${ran.output}", it.asString, text(File(tests, "1.out")))
+                }
+            }
         }
     }
 

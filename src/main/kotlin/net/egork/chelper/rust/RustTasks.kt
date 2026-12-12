@@ -264,6 +264,10 @@ object RustTasks {
             (workspace.language == Language.CPP && isTakenTarget(name)) || isPartName(workspace, name)) {
             // a name that is only in the way of the build is no task
             if (manifest.any { it.contains("\"${workspace.member(name)}\"") } || Files.exists(workspace.taskDirectory(name))) {
+                // what an archive could not delete is no task, and is not taken for one silently
+                if (isLeftover(workspace, name)) {
+                    throw leftover(workspace, name)
+                }
                 val existing = load(workspace, name)
                 if (existing == null || isSameTask(existing, task)) {
                     return Created(name, 0, 0, true)
@@ -571,17 +575,169 @@ object RustTasks {
      * Removes the crate of a task. Unless it is just deleted, the solution is kept in
      * `archive/<year>/<month>/<date> - <contest>/`; with tests, the task also becomes a test in the
      * directory the workspace names for that, made from the workspace's library_test template.
+     *
+     * Everything is checked before anything is written; then the archive is written, then what goes to the
+     * directory of the tests, then the workspace forgets the task, and its directory goes last. A task
+     * whose directory could not be deleted is archived all the same: that is what is returned.
+     *
+     * @return what could not be done once the task was archived, for the user to be told
+     * @throws IOException saying why the task was not archived, or not deleted
      */
     @Throws(IOException::class)
-    fun archive(workspace: RustWorkspace, name: String, mode: Archive) = synchronized(workspace.tasksLock) {
+    fun archive(workspace: RustWorkspace, name: String, mode: Archive): List<String> = synchronized(workspace.tasksLock) {
         archiveLocked(workspace, name, mode)
     }
 
-    private fun archiveLocked(workspace: RustWorkspace, name: String, mode: Archive) {
+    /** A path as it is said to the user: from the root of the project, with forward slashes. */
+    private fun shown(workspace: RustWorkspace, path: Path): String = try {
+        workspace.root.relativize(path).toString().replace('\\', '/')
+    } catch (e: IllegalArgumentException) {
+        path.toString()
+    }
+
+    /**
+     * A file of a task as it is archived: under [name] in the folder of the contest. One that is a source
+     * of the task, a module or a part, is archived as its lines; any other is one of the "files" of the
+     * archived description, which names it [listed], and is archived byte for byte.
+     */
+    private class Kept(val file: Path, val name: String, val listed: String? = null)
+
+    /** The names of the regular files of a directory, in alphabetical order. */
+    private fun regularFiles(directory: Path): List<String> {
+        if (!Files.isDirectory(directory)) {
+            return emptyList()
+        }
+        val result = ArrayList<String>()
+        Files.newDirectoryStream(directory).use { files ->
+            for (file in files) {
+                if (Files.isRegularFile(file)) {
+                    result.add(file.fileName.toString())
+                }
+            }
+        }
+        return result.sorted()
+    }
+
+    /**
+     * What is archived of a task besides its main file and its description, in the order it is written.
+     * First its sources: the modules of a Rust solution (the files of src that main.rs declares) as
+     * `<task>_<module>.rs`, the parts that are programs under the name they have, `<task>_<part>.rs`, and
+     * the parts of a C++ or Python task as `<task>_<part>.<ext>`. Then, for Rust, every other file of
+     * src, as `<task>_<file name>`, listed as `src/<file name>`, and every other regular file of the task
+     * directory, as `<task>_<file name>` too. A name that is taken by then is not kept. Directories are
+     * not kept.
+     */
+    private fun keptFiles(workspace: RustWorkspace, name: String, declared: Set<String>): List<Kept> {
+        val extension = workspace.sourceExtension
+        val directory = workspace.taskDirectory(name)
+        val result = ArrayList<Kept>()
+        val others = ArrayList<Kept>()
+        val own = HashSet<String>()
+        own.add("task.json")
+        if (workspace.language == Language.RUST) {
+            own.add("Cargo.toml")
+            own.add("build.rs")
+            val sources = workspace.sourceDirectory(name)
+            for (fileName in regularFiles(sources)) {
+                // the tester file of a project whose tester is a library is made from its template
+                if (fileName == "main.rs" || (fileName == "tester.rs" && !workspace.processTester)) {
+                    continue
+                }
+                if (fileName.endsWith(".rs") && fileName.removeSuffix(".rs") in declared) {
+                    result.add(Kept(sources.resolve(fileName), "${name}_$fileName"))
+                } else {
+                    others.add(Kept(sources.resolve(fileName), "${name}_$fileName", "src/$fileName"))
+                }
+            }
+            if (workspace.processTester) {
+                // the parts that are programs have the name of the task in theirs already
+                for (part in RustTaskSettings.parts(workspace)) {
+                    if (RustTaskSettings.hasPart(workspace, name, part)) {
+                        val file = RustTaskSettings.partFile(workspace, name, part)
+                        result.add(Kept(file, file.fileName.toString()))
+                    }
+                }
+            }
+        } else {
+            own.add("main$extension")
+            for (part in RustTaskSettings.parts(workspace)) {
+                own.add(part + extension)
+                if (RustTaskSettings.hasPart(workspace, name, part)) {
+                    result.add(Kept(RustTaskSettings.partFile(workspace, name, part), "${name}_$part$extension"))
+                }
+            }
+        }
+        val taken = HashSet<String>()
+        taken.add(name + extension)
+        taken.add("$name.json")
+        result.forEach { taken.add(it.name) }
+        val files = regularFiles(directory).filter { it !in own }.map { Kept(directory.resolve(it), "${name}_$it", it) }
+        for (file in others + files) {
+            if (taken.add(file.name)) {
+                result.add(file)
+            }
+        }
+        return result
+    }
+
+    /**
+     * The names in the folder of a contest belong to one task each: a file of this task is not archived
+     * under a name that is another task's, `X.<anything>` where the folder has `X.json`, and the task is
+     * not archived under a name that is there as a file of another.
+     */
+    private fun checkNames(workspace: RustWorkspace, name: String, folder: Path, kept: List<Kept>) {
+        if (!Files.isDirectory(folder)) {
+            return
+        }
+        // what an earlier archive of this very task has there is this task's
+        val mine = HashSet<String>()
+        RustWorkspace.readOrNull(folder.resolve("$name.json"))?.let { text ->
+            val listed = try {
+                parse(text).get(FILES)
+            } catch (e: Exception) {
+                null
+            }
+            if (listed != null && listed.isJsonArray) {
+                for (element in listed.asJsonArray) {
+                    if (element.isJsonPrimitive && element.asJsonPrimitive.isString) {
+                        mine.add("${name}_${element.asString.removePrefix("src/")}")
+                    }
+                }
+            }
+        }
+        for (file in kept) {
+            var dot = file.name.indexOf('.')
+            while (dot != -1) {
+                val other = file.name.substring(0, dot)
+                if (other.isNotEmpty() && other != name && "$other.json" !in mine && Files.isRegularFile(folder.resolve("$other.json"))) {
+                    throw IOException("it would be archived over the task $other that is in ${shown(workspace, folder)} " +
+                        "already: rename ${workspace.taskDirectory(name).relativize(file.file).toString().replace('\\', '/')}")
+                }
+                dot = file.name.indexOf('.', dot + 1)
+            }
+        }
+        val extension = workspace.sourceExtension
+        if (Files.exists(folder.resolve(name + extension)) && !Files.exists(folder.resolve("$name.json"))) {
+            var end = name.indexOf('_')
+            while (end != -1) {
+                val owner = name.substring(0, end)
+                if (owner.isNotEmpty() && Files.isRegularFile(folder.resolve("$owner.json"))) {
+                    throw IOException("the archive ${shown(workspace, folder)} has $name$extension as a file of the task " +
+                        "$owner: rename this task")
+                }
+                end = name.indexOf('_', end + 1)
+            }
+        }
+    }
+
+    private fun archiveLocked(workspace: RustWorkspace, name: String, mode: Archive): List<String> {
         val root = workspace.root
         val rust = workspace.language == Language.RUST
         val directory = workspace.taskDirectory(name)
+        // the test a task becomes is moved only once the archive is written and the workspace has forgotten the task
+        var move: Pair<Path, Path>? = null
         if (mode != Archive.DELETE) {
+            // ---- 1. everything that can be found out is found out before anything is written ----
             val main = lines(workspace.mainFile(name))
             val task = load(workspace, name)
             val date = try {
@@ -594,17 +750,19 @@ object RustTasks {
             val path = workspace.archive.resolve(date.year.toString())
                 .resolve(String.format("%02d", date.monthValue)).resolve(folder.trimEnd(' ', '.'))
             // a part that is a program is archived under the name it has, <task>_<part>.rs, and so is a
-            // module of the solution: a task that has both of one name cannot keep both
+            // file of src, a module of the solution or not: a task that has both of one name cannot keep both
             if (workspace.processTester) {
-                val declared = MODULE.findAll(main.joinToString("\n")).map { it.groupValues[3] }.toSet()
                 for (part in RustTaskSettings.parts(workspace)) {
-                    if (part in declared && RustTaskSettings.hasPart(workspace, name, part) &&
+                    if (RustTaskSettings.hasPart(workspace, name, part) &&
                         Files.isRegularFile(workspace.sourceDirectory(name).resolve("$part.rs"))) {
                         throw IOException("it has both the module src/$part.rs and the part ${name}_$part.rs, which " +
                             "would be archived under one name: rename the module")
                     }
                 }
             }
+            val declared = if (rust) MODULE.findAll(main.joinToString("\n")).map { it.groupValues[3] }.toSet() else emptySet()
+            val files = keptFiles(workspace, name, declared)
+            checkNames(workspace, name, path, files)
             // the test is made first: a task that cannot become one is left as it is
             val kept = if (mode == Archive.SOLUTION_AND_TESTS && !rust) {
                 val tests = workspace.libraryTests
@@ -648,73 +806,56 @@ object RustTasks {
                     throw IOException("it cannot be archived with tests: ${e.message}. Archive it without them", e)
                 }
             }
-            // the description of the task with the tests it has now: what Restore Task needs besides the sources
+            // the description of the task with the tests it has now: what Restore Task needs besides the
+            // sources, and the files that are archived with it and are none of them
             val description = archivedDescription(workspace, name, task)
             description.remove(FILES)
-            Files.createDirectories(path)
-            val extension = workspace.sourceExtension
-            // the files of a program of the setters are archived as they are, the other sources as their lines
-            val given = settersFiles(workspace, name, task)
-            // the names this task is archived under: no two of its files get one
-            val written = HashSet<String>()
-            written.add(name + extension)
-            written.add("$name.json")
-            writeLines(path.resolve(name + extension), main)
-            // the other files of the task, a part or a module, go next to it under its name, as
-            // <task>_<file>: the folder is the one of the whole contest
-            Files.newDirectoryStream(workspace.sourceDirectory(name)).use { files ->
-                for (file in files) {
-                    val fileName = file.fileName.toString()
-                    if (Files.isRegularFile(file) && fileName.endsWith(extension) && fileName != "main$extension" && fileName != "tester.rs" &&
-                        (rust || fileName !in given)) {
-                        writeLines(path.resolve("${name}_$fileName"), lines(file))
-                        written.add("${name}_$fileName")
-                    }
-                }
-            }
-            val parts = if (workspace.processTester) RustTaskSettings.parts(workspace)
-                .filter { RustTaskSettings.hasPart(workspace, name, it) } else emptyList()
-            // the parts that are programs have the name of the task in theirs already
-            for (part in parts) {
-                val file = RustTaskSettings.partFile(workspace, name, part)
-                writeLines(path.resolve(file.fileName.toString()), lines(file))
-                written.add(file.fileName.toString())
-            }
-            // the program of the setters and what it needs, byte for byte: they may be anything. One whose
-            // name in the archive is taken, by a module or a part, is not kept.
-            val setters = ArrayList<String>()
-            for (fileName in given) {
-                if (written.add("${name}_$fileName")) {
-                    Files.copy(directory.resolve(fileName), path.resolve("${name}_$fileName"),
-                        java.nio.file.StandardCopyOption.REPLACE_EXISTING)
-                    setters.add(fileName)
-                }
-            }
-            if (setters.isNotEmpty()) {
+            val listed = files.mapNotNull { it.listed }.sorted()
+            if (listed.isNotEmpty()) {
                 val names = JsonArray()
-                setters.forEach { names.add(it) }
+                listed.forEach { names.add(it) }
                 description.add(FILES, names)
             }
+
+            // ---- 2. the archive ----
+            Files.createDirectories(path)
+            writeLines(path.resolve(name + workspace.sourceExtension), main)
+            for (file in files) {
+                if (file.listed == null) {
+                    // a source goes next to the solution under the name of the task: the folder is the
+                    // one of the whole contest
+                    writeLines(path.resolve(file.name), lines(file.file))
+                } else {
+                    // any other file byte for byte: it may be anything
+                    Files.copy(file.file, path.resolve(file.name), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+                }
+            }
             Files.writeString(path.resolve("$name.json"), GSON.toJson(description) + "\n")
+
+            // ---- 3. what goes to the directory of the tests; nothing of the task is moved yet ----
             if (example != null) {
                 val tests = workspace.libraryTests!!
                 val sources = keptSources(tests)
                 Files.createDirectories(sources)
                 Files.createDirectories(tests.resolve(name))
                 Files.writeString(sources.resolve("$name.rs"), example + "\n")
-                for (part in parts) {
-                    val file = RustTaskSettings.partFile(workspace, name, part)
-                    Files.copy(file, sources.resolve(file.fileName.toString()))
+                for (part in RustTaskSettings.parts(workspace)) {
+                    if (RustTaskSettings.hasPart(workspace, name, part)) {
+                        val file = RustTaskSettings.partFile(workspace, name, part)
+                        Files.copy(file, sources.resolve(file.fileName.toString()))
+                    }
                 }
                 Files.writeString(tests.resolve(name).resolve("task.json"), GSON.toJson(description) + "\n")
-                // the tester runs the program of the setters there
-                for (fileName in setters) {
-                    Files.copy(directory.resolve(fileName), tests.resolve(name).resolve(fileName))
+                // the tester runs a program of the setters there: the files of the task directory itself
+                for (file in files) {
+                    if (file.listed != null && isPlainName(file.listed)) {
+                        Files.copy(file.file, tests.resolve(name).resolve(file.listed))
+                    }
                 }
                 Files.createDirectories(tests.resolve(name).resolve("tests"))
                 if (Files.isDirectory(directory.resolve("tests"))) {
-                    Files.newDirectoryStream(directory.resolve("tests")).use { files ->
-                        for (file in files) {
+                    Files.newDirectoryStream(directory.resolve("tests")).use { stored ->
+                        for (file in stored) {
                             if (Files.isRegularFile(file) && !file.fileName.toString().endsWith(".out")) {
                                 Files.copy(file, tests.resolve(name).resolve("tests").resolve(file.fileName.toString()))
                             }
@@ -726,21 +867,21 @@ object RustTasks {
                 val tests = workspace.libraryTests!!
                 Files.createDirectories(tests)
                 Files.writeString(tests.resolve("$name.rs"), test)
-                Files.move(directory.resolve("tests"), tests.resolve(name))
+                move = directory.resolve("tests") to tests.resolve(name)
             }
             if (kept != null) {
                 // the task as it is: its sources, its description and its tests, less what a run left
                 Files.createDirectories(kept.resolve("tests"))
-                Files.newDirectoryStream(directory).use { files ->
-                    for (file in files) {
+                Files.newDirectoryStream(directory).use { stored ->
+                    for (file in stored) {
                         if (Files.isRegularFile(file)) {
                             Files.copy(file, kept.resolve(file.fileName.toString()))
                         }
                     }
                 }
                 if (Files.isDirectory(directory.resolve("tests"))) {
-                    Files.newDirectoryStream(directory.resolve("tests")).use { files ->
-                        for (file in files) {
+                    Files.newDirectoryStream(directory.resolve("tests")).use { stored ->
+                        for (file in stored) {
                             if (Files.isRegularFile(file) && !file.fileName.toString().endsWith(".out")) {
                                 Files.copy(file, kept.resolve("tests").resolve(file.fileName.toString()))
                             }
@@ -749,16 +890,30 @@ object RustTasks {
                 }
             }
         }
-        // the workspace forgets the task before its files go: a directory that cannot be deleted whole
-        // must not be left as a member that has no manifest
-        if (workspace.language == Language.RUST) {
+        // ---- 4. the workspace forgets the task before its files go: a directory that cannot be deleted
+        // whole must not be left as a member that has no manifest. Its line is found the way it is when a
+        // task is created: the one that names the member.
+        if (rust) {
             val manifest = root.resolve("Cargo.toml")
-            writeLines(manifest, lines(manifest).filter { it.trim() != "\"${workspace.member(name)}\"," })
+            writeLines(manifest, lines(manifest).filter { !it.contains("\"${workspace.member(name)}\"") })
         }
-        deleteRecursively(directory)
+        // ---- 5. the tests of the task become the tests of the test it became ----
+        move?.let { (from, to) -> Files.move(from, to) }
+        // ---- 6. the directory of the task ----
+        if (mode == Archive.DELETE) {
+            deleteRecursively(directory)
+            return emptyList()
+        }
+        return try {
+            deleteRecursively(directory)
+            emptyList()
+        } catch (e: Exception) {
+            listOf("the task was archived, but its directory could not be deleted: ${e.message ?: e.toString()}; " +
+                "delete ${shown(workspace, directory)} yourself")
+        }
     }
 
-    /** The key of an archived description that names the files of the setters' program archived with the task. */
+    /** The key of an archived description that names the files archived with the task that are not its sources. */
     private const val FILES = "files"
 
     /** A name that is the name of a file in a directory and nothing else. */
@@ -766,35 +921,18 @@ object RustTasks {
         name.isNotEmpty() && !name.contains('/') && !name.contains('\\') && name != "." && name != ".."
 
     /**
-     * The files of a task with a program of the problem setters that are neither the task's own nor
-     * archived as its sources: the program and what it needs, by name, in alphabetical order. They are
-     * the regular files of the task directory itself; a directory there is not kept.
+     * Whether what is where the task would be is a directory with nothing of a task in it, no description
+     * and no main file: what is left of a task that was archived and could not be deleted whole.
      */
-    private fun settersFiles(workspace: RustWorkspace, name: String, task: JsonObject?): List<String> {
-        if (task == null || task.string("externalInteractor").isBlank()) {
-            return emptyList()
-        }
-        val extension = workspace.sourceExtension
-        val own = HashSet<String>()
-        own.add("task.json")
-        if (workspace.language == Language.RUST) {
-            own.add("Cargo.toml")
-            own.add("build.rs")
-        } else {
-            own.add("main$extension")
-            RustTaskSettings.parts(workspace).forEach { own.add(it + extension) }
-        }
-        val result = ArrayList<String>()
-        Files.newDirectoryStream(workspace.taskDirectory(name)).use { files ->
-            for (file in files) {
-                val fileName = file.fileName.toString()
-                if (Files.isRegularFile(file) && fileName !in own) {
-                    result.add(fileName)
-                }
-            }
-        }
-        return result.sorted()
+    private fun isLeftover(workspace: RustWorkspace, name: String): Boolean {
+        val directory = workspace.taskDirectory(name)
+        return Files.isDirectory(directory) && !Files.exists(directory.resolve("task.json")) &&
+            !Files.isRegularFile(workspace.mainFile(name))
     }
+
+    private fun leftover(workspace: RustWorkspace, name: String): IOException =
+        IOException("there is a directory ${shown(workspace, workspace.taskDirectory(name))} left of a task that was " +
+            "archived: delete it")
 
     /** The description of a task as it is archived: its task.json with the tests the task has now. */
     private fun archivedDescription(workspace: RustWorkspace, name: String, task: JsonObject?): JsonObject {
@@ -822,8 +960,11 @@ object RustTasks {
 
     private val ARCHIVE_FOLDER = Regex("(\\d{4})\\.(\\d{2})\\.(\\d{2}) - (.*)")
 
-    /** A task that was brought back from the archive; [described] if its description and tests were there. */
-    class Restored(val task: String, val described: Boolean)
+    /**
+     * A task that was brought back from the archive; [described] if its description and tests were there.
+     * [notices] is what the user is to know about the task that is back.
+     */
+    class Restored(val task: String, val described: Boolean, val notices: List<String> = emptyList())
 
     /**
      * Brings an archived task back: the crate is made again from the archived solution, `<task>.rs`,
@@ -865,6 +1006,9 @@ object RustTasks {
         val root = workspace.root
         val manifest = if (rust) lines(root.resolve("Cargo.toml")) else ArrayList()
         val directory = workspace.taskDirectory(name)
+        if (isLeftover(workspace, name)) {
+            throw leftover(workspace, name)
+        }
         if (Files.exists(directory) || manifest.any { it.contains("\"${workspace.member(name)}\"") }) {
             throw IOException("there is a task $name already")
         }
@@ -947,7 +1091,7 @@ object RustTasks {
                     writeLines(restored, lines(archived))
                 }
             }
-            // the list of the files of the setters' program is the archive's own, not the task's
+            // the list of the files archived with the task is the archive's own, not the task's
             val listed = description.remove(FILES)
             // a workspace whose templates have a tester file for every task, as the command line tool's do
             (if (rust) RustWorkspace.readOrNull(templates.resolve("tester.rs")) else null)?.let { template ->
@@ -960,17 +1104,20 @@ object RustTasks {
                 Files.writeString(directory.resolve("src").resolve("tester.rs"), tester)
             }
             save(workspace, name, description)
-            // the files of the setters' program come back under their names: a name that is not just a
-            // name is not followed out of the directory, and nothing of the task is written over
+            // The files archived with the task come back under their names: one of the task directory by
+            // its name, one of the src of a Rust task as src/<name>. Anything else is not a name of the
+            // list and is not followed out of the directory, and nothing of the task is written over.
             if (listed != null && listed.isJsonArray) {
                 for (element in listed.asJsonArray) {
                     val listedName = if (element.isJsonPrimitive && element.asJsonPrimitive.isString) element.asString else continue
-                    if (!isPlainName(listedName)) {
+                    val plain = if (rust && listedName.startsWith("src/")) listedName.substring(4) else listedName
+                    if (!isPlainName(plain)) {
                         continue
                     }
-                    val archived = folder.resolve("${name}_$listedName")
-                    if (Files.isRegularFile(archived) && !Files.exists(directory.resolve(listedName))) {
-                        Files.copy(archived, directory.resolve(listedName))
+                    val target = if (plain == listedName) directory.resolve(plain) else directory.resolve("src").resolve(plain)
+                    val archived = folder.resolve("${name}_$plain")
+                    if (Files.isRegularFile(archived) && !Files.exists(target)) {
+                        Files.copy(archived, target)
                     }
                 }
             }
@@ -984,7 +1131,10 @@ object RustTasks {
             }
             throw e
         }
-        return Restored(name, stored != null)
+        // a command of the archive is run on this machine when the task is: the user is to know of it
+        val command = description.string("externalInteractor").trim()
+        return Restored(name, stored != null, if (command.isEmpty()) emptyList() else
+            listOf("the task runs a program of its own as its interactor: $command"))
     }
 
     private fun deleteRecursively(path: Path) {

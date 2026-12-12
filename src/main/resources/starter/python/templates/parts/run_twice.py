@@ -31,8 +31,11 @@ def main():
         print(line)
     print("##chelper next", flush=True)
     printed = []
+    # only "\n" ends a line of what the solution printed, and the "\r" a line may have before it is not of it
+    sys.stdin.reconfigure(newline="\n")
     for line in sys.stdin:
-        line = line.rstrip("\r\n")
+        line = line[:-1] if line.endswith("\n") else line
+        line = line[:-1] if line.endswith("\r") else line
         if line == "##chelper end":
             break
         printed.append(line)

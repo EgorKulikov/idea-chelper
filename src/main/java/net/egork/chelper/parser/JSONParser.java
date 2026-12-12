@@ -88,7 +88,13 @@ public class JSONParser {
             case "stdout":
                 return StreamConfiguration.STANDARD;
             case "file":
-                String fileName = obj.getString("fileName");
+                // The name comes from the browser and ends up in the source of the task: a file that is
+                // not just a name is not opened, and the task reads and writes the standard streams, as a
+                // task of the other languages does.
+                String fileName = obj.optString("fileName", "");
+                if (!net.egork.chelper.rust.RustTasks.INSTANCE.isBareFileName(fileName)) {
+                    return StreamConfiguration.STANDARD;
+                }
                 return new StreamConfiguration(StreamConfiguration.StreamType.CUSTOM, fileName);
             case "regex":
                 String regex = obj.getString("pattern");

@@ -9,7 +9,7 @@ import * as starter from './starter';
 import { SUBMITTER_SITES, builtDirectory, debugBuildCommand, debugConfiguration, kill, runCommand, splitArguments,
     submissionCommand, testerEnvironment, testsCommand } from './commands';
 import { Listener } from './listener';
-import { Testing } from './testing';
+import { Failure, Testing } from './testing';
 import { plain } from './teamcity';
 
 /**
@@ -648,8 +648,12 @@ async function remove(workspace: Workspace, names: string[], mode: tasks.Archive
     const done: string[] = [];
     for (const name of names) {
         try {
-            tasks.archive(workspace, name, mode);
+            const problems = tasks.archive(workspace, name, mode);
             done.push(name);
+            if (problems.length > 0) {
+                // the task is archived all the same
+                vscode.window.showWarningMessage(`Task ${name}: ${problems.join('\n')}`);
+            }
         } catch (error) {
             report(error, `Could not archive ${name}`);
         }
@@ -738,6 +742,10 @@ async function restore(given?: unknown): Promise<void> {
             if (!restored.described) {
                 bare.push(restored.task);
             }
+            if (restored.notices.length > 0) {
+                // a command that came with the archive is run when the task is: it is said before that
+                vscode.window.showWarningMessage(`Task ${restored.task} was restored: ${restored.notices.join('\n')}`);
+            }
             testing?.refresh();
             await open(workspace.mainFile(restored.task));
         } catch (error) {
@@ -779,6 +787,20 @@ export interface Api {
     failedTests(): string[];
     /** The tests that were reported to the Testing view as passed in that run, named the same way. */
     passedTests(): string[];
+    /** What the failed tests of that run were reported with: the message, and what a wrong answer was compared to. */
+    failures(): Failure[];
+    /**
+     * Of that run: what the command of the task that was run last ended with (null if it was not started or
+     * was ended by a signal), and what the commands of its tasks printed, without the colours.
+     */
+    lastRun(): { exitCode: number | null; output: string };
+    /** How many runs have ended since the extension was started, however they were started. */
+    finishedRuns(): number;
+    /**
+     * Calls what the Run or the Debug profile of the Testing view calls, for the tests of those names
+     * (`<task>` or `<task>/<test>`; all without them), leaving the excluded ones out.
+     */
+    runProfile(kind: 'run' | 'debug', include: string[] | undefined, exclude: string[]): Promise<void>;
 }
 
 export async function activate(context: vscode.ExtensionContext): Promise<Api> {
@@ -833,9 +855,20 @@ export async function activate(context: vscode.ExtensionContext): Promise<Api> {
             }
         }));
     await projectChanged();
-    return { failedTests: () => [...(testing?.lastFailed ?? [])], passedTests: () => [...(testing?.lastPassed ?? [])] };
+    return {
+        failedTests: () => [...(testing?.lastFailed ?? [])],
+        passedTests: () => [...(testing?.lastPassed ?? [])],
+        failures: () => (testing?.lastFailures ?? []).map(failure => ({ ...failure })),
+        lastRun: () => ({ exitCode: testing?.lastExitCode ?? null, output: testing?.lastOutput ?? '' }),
+        finishedRuns: () => testing?.finished ?? 0,
+        runProfile: async (kind, include, exclude) => {
+            await testing?.runProfile(kind, include, exclude);
+        },
+    };
 }
 
-export function deactivate(): void {
+/** The runs that are under way are stopped: they are groups of programs of their own, and would go on. */
+export async function deactivate(): Promise<void> {
     listener?.stop();
+    await testing?.stop();
 }

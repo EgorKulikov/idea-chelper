@@ -54,8 +54,8 @@ cannot be uploaded twice. Updates reach users after JetBrains has verified them.
 
 ### Visual Studio Marketplace
 
-- [ ] Create a publisher at <https://marketplace.visualstudio.com/manage>.
-- [ ] Put its id into `vscode/package.json` as `publisher` (it is the placeholder `egork` now).
+- [x] Create a publisher at <https://marketplace.visualstudio.com/manage>.
+- [x] Put its id into `vscode/package.json` as `publisher` (`EgorKulikov`).
 - [ ] In the publisher, Trusted Publishing → Create: repository owner `EgorKulikov`, repository
       `idea-chelper`, workflow `publish.yml`, environment `release` (the job that publishes runs in the
       environment of that name, see "Who may publish", and the Marketplace checks it).

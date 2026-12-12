@@ -3,7 +3,7 @@
   "displayName": "CHelper",
   "description": "Competitive programming in Rust, C++ and Python: tasks from the browser, tests in the Testing view, one file to submit",
   "version": "0.1.0",
-  "publisher": "egork",
+  "publisher": "EgorKulikov",
   "license": "MIT",
   "repository": {
     "type": "git",

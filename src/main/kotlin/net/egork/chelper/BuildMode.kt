@@ -40,7 +40,12 @@ object BuildMode {
         }
     }
 
-    /** @return what went wrong, if the build could not be switched */
+    /**
+     * Switches the build of the current task. For a task of a project with its tools in it that is a
+     * change of its task.json, under the lock of the tasks: not for the UI thread, see [BuildModeAction].
+     *
+     * @return what went wrong, if the build could not be switched
+     */
     fun setRelease(project: Project, release: Boolean): String? {
         return try {
             val workspace = RustWorkspace.of(project)
@@ -67,8 +72,26 @@ class BuildModeAction : ToggleAction(), DumbAware {
     override fun isSelected(e: AnActionEvent): Boolean = e.project?.let { BuildMode.isRelease(it) } ?: false
 
     override fun setSelected(e: AnActionEvent, state: Boolean) {
-        val problem = BuildMode.setRelease(e.project ?: return, state) ?: return
-        Messenger.publishMessage("Could not switch the build: ${Messenger.escape(problem)}", NotificationType.ERROR)
+        val project = e.project ?: return
+        val workspace = RustWorkspace.of(project)
+        if (workspace == null) {
+            // a Java or Kotlin task: its settings are the IDE's
+            val problem = BuildMode.setRelease(project, state) ?: return
+            Messenger.publishMessage("Could not switch the build: ${Messenger.escape(problem)}", NotificationType.ERROR)
+            return
+        }
+        // the task that is the current one now; its description is a file, written off the UI thread
+        val task = RustActions.currentTask(workspace) ?: return
+        com.intellij.openapi.application.ApplicationManager.getApplication().executeOnPooledThread {
+            try {
+                RustTaskSettings.setRelease(workspace, task, state)
+            } catch (e: Exception) {
+                Messenger.publishMessage("Could not switch the build: ${Messenger.escape(e.message ?: e.toString())}",
+                    NotificationType.ERROR)
+            }
+            // the button shows the build that is on
+            com.intellij.ide.ActivityTracker.getInstance().inc()
+        }
     }
 
     override fun update(e: AnActionEvent) {

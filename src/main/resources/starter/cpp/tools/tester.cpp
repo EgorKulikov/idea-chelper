@@ -287,8 +287,8 @@ public:
             process = information.hProcess;
             CloseHandle(information.hThread);
         } else {
-            not_started = command[0] + " (" + why + ")";
-            description = "it could not be started: " + not_started;
+            not_started = why;
+            description = "it could not be started: " + command[0] + " (" + why + ")";
             finished = true;
         }
     }
@@ -350,7 +350,7 @@ public:
     int exit_code = -1;
     /// Empty for a program that ended well, otherwise how it ended.
     std::string description;
-    /// For a program that could not be started: the program and, in brackets, what the system said.
+    /// For a program that could not be started: what the system said.
     std::string not_started;
 
 private:
@@ -640,8 +640,8 @@ public:
             close_handle(to_input);
             close_handle(from_output);
             close_handle(from_error);
-            not_started = command[0] + " (" + std::strerror(error) + ")";
-            description = "it could not be started: " + not_started;
+            not_started = std::strerror(error);
+            description = "it could not be started: " + command[0] + " (" + not_started + ")";
             finished = true;
         } else {
             started = true;
@@ -723,7 +723,7 @@ public:
     int exit_code = -1;
     /// Empty for a program that ended well, otherwise how it ended.
     std::string description;
-    /// For a program that could not be started: the program and, in brackets, what the system said.
+    /// For a program that could not be started: what the system said.
     std::string not_started;
 
 private:
@@ -966,8 +966,8 @@ static std::string json_string(const std::string& json, const std::string& key) 
     return result;
 }
 
-/// The arguments of a command line, split the way a POSIX shell splits it: at the whitespace that
-/// is not between quotes. Between single quotes everything is as it is written; between double
+/// The arguments of a command line, split the way a POSIX shell splits it: at the spaces and tabs
+/// (and at nothing else: a line end is a character of an argument) that are not between quotes. Between single quotes everything is as it is written; between double
 /// quotes a backslash takes the " or \ after it as it is and is itself kept before anything else;
 /// outside quotes it takes the character after it, whatever that is. On Windows, where it is a part
 /// of every path, a backslash is an ordinary character except before a ". A quote that is not
@@ -997,7 +997,7 @@ static bool split_command(const std::string& line, std::vector<std::string>& arg
         } else if (c == '"' || c == '\'') {
             quote = c;
             any = true;
-        } else if (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
+        } else if (c == ' ' || c == '\t') {
             if (any) {
                 arguments.push_back(argument);
             }
@@ -1188,9 +1188,10 @@ struct Task {
     }
 
     /// The command of the externalInteractor, the placeholders filled. It is run in the directory of
-    /// the task, so the files are full paths.
-    std::vector<std::string> external_command(const fs::path& input, const fs::path& kept,
-                                              const fs::path& answer) const {
+    /// the task, so the files are full paths. `written` is its program as the command names it,
+    /// which is what a message says.
+    std::vector<std::string> external_command(const fs::path& input, const fs::path& kept, const fs::path& answer,
+                                              std::string& written) const {
         const std::vector<std::pair<std::string, std::string>> values = {
             {"{solution}", solution},
             {"{input}", fs::absolute(input).string()},
@@ -1224,12 +1225,11 @@ struct Task {
                 command.push_back(values[i].second);
             }
         }
-        // a program given by a path from the directory of the task is found whatever the system does
-        std::error_code ignored;
-        fs::path program = fs::absolute(directory) / command[0];
-        if (fs::path(command[0]).has_parent_path() && fs::path(command[0]).is_relative() &&
-            fs::exists(program, ignored)) {
-            command[0] = program.lexically_normal().string();
+        // a program named with a path is looked for in the directory of the task, whatever the system
+        // makes of a relative name; a bare name is looked for where programs are
+        written = command[0];
+        if (fs::path(command[0]).has_parent_path() && fs::path(command[0]).is_relative()) {
+            command[0] = (fs::absolute(directory) / command[0]).lexically_normal().string();
         }
         return command;
     }
@@ -1625,6 +1625,11 @@ struct Dialogue {
     bool interactor_silent = false;
     /// The test is over, whatever the interactor waits for.
     bool stopped = false;
+    /// What the interactor printed and nobody has looked at yet, and whether that is all it will
+    /// print: it is read as it comes, always, whatever is being done with what came before.
+    std::mutex heard_mutex;
+    std::deque<std::string> heard;
+    bool heard_all = false;
 };
 
 /// One run of the solution. What it prints is read by one thread and delivered to the interactor
@@ -1684,9 +1689,26 @@ static void to_interactor(Handle to, Run* run, const std::atomic<bool>* stop) {
     }
 }
 
-/// Copies what the interactor prints to the solution that is running, showing it, and asks for the
-/// next run of the solution when the interactor does. Closes the input of the solution at the end.
-static void from_interactor(Handle from, Dialogue* dialogue, const std::atomic<bool>* stop) {
+/// Reads what the interactor prints, as it comes and to its end: an interactor that prints for the
+/// next run before it has read the last of this one is never kept waiting by a pipe that is full.
+static void hear_interactor(Handle from, Dialogue* dialogue, const std::atomic<bool>* stop) {
+    char buffer[4096];
+    while (true) {
+        long size = read_handle(from, buffer, sizeof(buffer), stop);
+        if (size <= 0) {
+            break;
+        }
+        std::lock_guard<std::mutex> lock(dialogue->heard_mutex);
+        dialogue->heard.emplace_back(buffer, (size_t) size);
+    }
+    std::lock_guard<std::mutex> lock(dialogue->heard_mutex);
+    dialogue->heard_all = true;
+}
+
+/// Copies what the interactor printed to the solution that is running, showing it, and asks for the
+/// next run of the solution when the interactor does: what the interactor printed after that waits
+/// for the run to be started. Closes the input of the solution at the end.
+static void from_interactor(Dialogue* dialogue, const std::atomic<bool>* stop) {
     Echo echo("< ");
     // the start of a line that may yet be the line asking for the next run, and what is to be sent
     std::string held, sent;
@@ -1707,13 +1729,27 @@ static void from_interactor(Handle from, Dialogue* dialogue, const std::atomic<b
         }
         sent.clear();
     };
-    char buffer[4096];
     while (true) {
-        long size = read_handle(from, buffer, sizeof(buffer), stop);
-        if (size <= 0) {
+        std::string buffer;
+        bool all = false;
+        while (buffer.empty() && !all && !*stop) {
+            {
+                std::lock_guard<std::mutex> lock(dialogue->heard_mutex);
+                if (!dialogue->heard.empty()) {
+                    buffer = std::move(dialogue->heard.front());
+                    dialogue->heard.pop_front();
+                } else {
+                    all = dialogue->heard_all;
+                }
+            }
+            if (buffer.empty() && !all) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+        }
+        if (buffer.empty()) {
             break;
         }
-        for (long i = 0; i < size; i++) {
+        for (size_t i = 0; i < buffer.size(); i++) {
             char c = buffer[i];
             if (!line_start && held.empty()) {
                 sent += c;
@@ -1776,20 +1812,21 @@ static Verdict run_interactor(const Task& task, const fs::path& input, const fs:
     fs::path answer_given = task.answer_given(answer), kept = task.scratch / "interactor.out";
     // as testlib has it: the test, a file for what the interactor wants to keep, the answer
     std::vector<std::string> command;
-    std::string directory;
+    std::string directory, written;
     if (task.interaction == Task::EXTERNAL) {
-        command = task.external_command(input, kept, answer_given);
+        command = task.external_command(input, kept, answer_given, written);
         directory = fs::absolute(task.directory).string();
     } else {
         command = {task.interaction == Task::RUN_TWICE ? task.run_twice : task.interactor, input.string(),
                    kept.string(), answer_given.string()};
+        written = command[0];
     }
     // a program of the setters and what it starts are stopped together
     Process interactor(command, Stream::pipe(), Stream::pipe(), Stream::pipe(), directory,
                        task.interaction == Task::EXTERNAL);
     if (!interactor.started) {
         verdict.kind = Verdict::WRONG_ANSWER;
-        verdict.message = "the interactor could not be started: " + interactor.not_started;
+        verdict.message = "the interactor could not be started: " + written + " (" + interactor.not_started + ")";
         return verdict;
     }
     std::string said;
@@ -1799,7 +1836,12 @@ static Verdict run_interactor(const Task& task, const fs::path& input, const fs:
     Dialogue dialogue;
     std::unique_ptr<Process> solution;
     std::unique_ptr<Run> run;
-    Clock::time_point run_started, run_ended, input_closed, interactor_gone;
+    Clock::time_point run_started, run_ended, input_closed, interactor_gone, cut_off;
+    // The interactor has ended and did not accept: its wrong answer is the verdict, whatever the
+    // solution does from then on. A run that is seen to end after that has not failed, whatever it
+    // ended with (after_rejection); one that goes on has AFTER_END from the end of its input
+    // (cutting, since cut_off), is stopped then, and nothing is made of that.
+    bool after_rejection = false, cutting = false;
     auto since = [](Clock::time_point from) {
         return (long long) std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - from).count();
     };
@@ -1813,11 +1855,13 @@ static Verdict run_interactor(const Task& task, const fs::path& input, const fs:
         run->reader.start([=](const std::atomic<bool>* stop) { from_solution(from, reading, stop); });
         run->deliverer.start([=](const std::atomic<bool>* stop) { to_interactor(to, reading, stop); });
         run_started = Clock::now();
+        after_rejection = cutting = false;
     };
     start();
     dialogue.solution = solution.get();
-    Pump to_solution;
-    to_solution.start([&](const std::atomic<bool>* stop) { from_interactor(interactor.from_output, &dialogue, stop); });
+    Pump listening, to_solution;
+    listening.start([&](const std::atomic<bool>* stop) { hear_interactor(interactor.from_output, &dialogue, stop); });
+    to_solution.start([&](const std::atomic<bool>* stop) { from_interactor(&dialogue, stop); });
     // The line that ends a run is written to the interactor by a thread of its own: an interactor
     // that does not read holds up nothing here, and the limits go on being watched.
     std::unique_ptr<Pump> ending;
@@ -1834,27 +1878,30 @@ static Verdict run_interactor(const Task& task, const fs::path& input, const fs:
         std::unique_lock<std::mutex> lock(dialogue.mutex);
         while (true) {
             dialogue.changed.wait_for(lock, std::chrono::milliseconds(1));
-            if (!interactor_ended && interactor.wait_for(0)) {
-                interactor_ended = true;
-                interactor_gone = Clock::now();
-            }
+            // as it was known before this look at the two: a run seen to end now ended after it
+            bool rejected = interactor_ended && interactor.exit_code != 0;
             if (!solution_ended && solution->wait_for(0)) {
                 solution_ended = true;
                 run_time = since(run_started);
                 run_ended = Clock::now();
+                after_rejection = rejected;
+            }
+            if (!interactor_ended && interactor.wait_for(0)) {
+                interactor_ended = true;
+                interactor_gone = Clock::now();
             }
             if (solution_ended && !run->reader.done && since(run_ended) > DRAIN) {
                 // a program the solution started still holds its output: what there is, is all
                 run->reader.finish(0, {solution->from_output});
             }
-            bool failed = solution_ended && !solution->description.empty();
+            bool failed = solution_ended && !solution->description.empty() && !after_rejection;
             bool over = solution_ended && run->reader.done && (run->delivered || interactor_ended);
             if (failed && dialogue.next_asked) {
                 // the interactor was done with the run: how it ended is for the tester to say
                 problem = FAILED;
                 break;
             }
-            if (solution_ended && dialogue.next_asked && !ending && run_time > task.time_limit) {
+            if (solution_ended && dialogue.next_asked && !ending && run_time > task.time_limit && !after_rejection) {
                 // nor is there a next run after one that took too long
                 problem = SLOW;
                 break;
@@ -1911,7 +1958,20 @@ static Verdict run_interactor(const Task& task, const fs::path& input, const fs:
                 (dialogue.interactor_silent || since(interactor_gone) > DRAIN)) {
                 break;
             }
-            if (!solution_ended && since(run_started) > task.kill_limit()) {
+            if (!solution_ended && rejected) {
+                // The run goes on after the interactor said no. What the interactor printed last is
+                // passed on and the input of the run ends; that is not waited for long if something
+                // the interactor started still holds its output. Then the run has AFTER_END, and is
+                // no Time Limit: the usual solution reads until nothing comes and never looks
+                if (!cutting && (solution->to_input == NO_HANDLE || since(interactor_gone) > DRAIN)) {
+                    cutting = true;
+                    cut_off = Clock::now();
+                }
+                if (cutting && since(cut_off) > AFTER_END) {
+                    run_time = since(run_started);
+                    break;
+                }
+            } else if (!solution_ended && since(run_started) > task.kill_limit()) {
                 run_time = since(run_started);
                 problem = NOT_ENDED;
                 break;
@@ -1942,7 +2002,8 @@ static Verdict run_interactor(const Task& task, const fs::path& input, const fs:
         std::lock_guard<std::mutex> lock(dialogue.mutex);
         to_run = solution->to_input;
     }
-    to_solution.finish(DRAIN, {interactor.from_output, to_run});
+    listening.finish(DRAIN, {interactor.from_output});
+    to_solution.finish(DRAIN, {to_run});
     run->reader.finish(DRAIN, {solution->from_output});
     run->deliverer.finish(0, {interactor.to_input});
     errors.finish(DRAIN, {interactor.from_error});
@@ -1955,7 +2016,7 @@ static Verdict run_interactor(const Task& task, const fs::path& input, const fs:
         }
         return "run " + std::to_string(number) + (message.empty() ? "" : ": " + message);
     };
-    bool failed = solution_ended && !solution->description.empty();
+    bool failed = solution_ended && !solution->description.empty() && !after_rejection;
     if (problem == INTERACTOR_NOT_ENDED && failed) {
         // what the solution did wrong comes first: an interactor may well wait for ever for one that crashed
         problem = FAILED;
@@ -2012,13 +2073,14 @@ static Verdict run_interactor(const Task& task, const fs::path& input, const fs:
 static Verdict run_tool(const Task& task, const fs::path& input, const fs::path& answer) {
     Verdict verdict;
     auto started = std::chrono::steady_clock::now();
+    std::string written;
     std::vector<std::string> command = task.external_command(input, task.scratch / "tool.out",
-                                                             task.answer_given(answer));
+                                                             task.answer_given(answer), written);
     Process tool(command, Stream::file(input), Stream::pipe(), Stream::to_output(),
                  fs::absolute(task.directory).string(), true);
     if (!tool.started) {
         verdict.kind = Verdict::WRONG_ANSWER;
-        verdict.message = "the testing tool could not be started: " + tool.not_started;
+        verdict.message = "the testing tool could not be started: " + written + " (" + tool.not_started + ")";
         return verdict;
     }
     std::string printed;

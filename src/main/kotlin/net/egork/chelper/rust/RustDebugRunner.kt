@@ -83,7 +83,7 @@ class RustDebugRunner : ProgramRunner<RunnerSettings> {
             } else {
                 cargo.programParameters = com.intellij.util.execution.ParametersListUtil.join(configuration.cargoCommand(workspace, false).drop(1))
                 // stress testing is started by its button, which runs and does not debug
-                cargo.envs = debugEnvironment(configuration, workspace, false)
+                cargo.envs = debugEnvironment(configuration, workspace)
             }
             settings
         }
@@ -234,9 +234,12 @@ class RustDebugRunner : ProgramRunner<RunnerSettings> {
 
         private fun cargoType(): ConfigurationType? = ConfigurationTypeUtil.findConfigurationType(CARGO)
 
-        /** What a run tells the tester, less the request to report to the test runner window. */
-        fun debugEnvironment(configuration: RustTaskConfiguration, workspace: RustWorkspace, stress: Boolean): Map<String, String> =
-            configuration.testerEnvironment(workspace, configuration.tests, stress)
+        /**
+         * What a run tells the tester, less the request to report to the test runner window. Never a
+         * stress run: that is started by its button, which runs and does not debug.
+         */
+        fun debugEnvironment(configuration: RustTaskConfiguration, workspace: RustWorkspace): Map<String, String> =
+            configuration.testerEnvironment(workspace, configuration.tests, false)
                 .filterKeys { it != "CHELPER_TEAMCITY" && it != "CARGO_TERM_COLOR" }
     }
 }

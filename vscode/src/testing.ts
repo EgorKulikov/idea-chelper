@@ -3,7 +3,7 @@ import * as vscode from 'vscode';
 import * as path from 'path';
 import { Workspace } from './workspace';
 import * as tasks from './tasks';
-import { kill, runCommand, testerEnvironment, testsLeft } from './commands';
+import { kill, requestKey, runCommand, testerEnvironment, testsLeft } from './commands';
 import { parseMessage, plain, storedTest } from './teamcity';
 
 /** What a test that failed was reported with. */
@@ -36,6 +36,8 @@ export const DRAIN = 1000;
 
 /** A run of a task that is under way. */
 interface Running {
+    /** What it was asked for, see requestKey of commands.ts: the tests of the task, some of them, a stress run. */
+    request: string;
     outcome: Promise<Outcome>;
     /** Stops it, for whoever of those that wait for it asks. */
     cancel(): void;
@@ -74,8 +76,9 @@ export class Testing implements vscode.Disposable {
     private readonly profiles: Record<'run' | 'debug', vscode.TestRunProfile>;
     /**
      * The runs under way, by project and task. A task is run once at a time: its runs write the same
-     * files, the results of its tests and what its build makes. Who asks for a task that is running
-     * waits for that run and gets what it comes to.
+     * files, the results of its tests and what its build makes. Who asks for what a task is being run for
+     * already, the same tests or a stress run as well, waits for that run and gets what it comes to. Who
+     * asks for something else of it waits for that run to end, and has a run of its own then.
      */
     private readonly running = new Map<string, Running>();
 
@@ -290,8 +293,9 @@ export class Testing implements vscode.Disposable {
 
     /**
      * Runs a task as the Run button does: all its tests, or a stress run. Returns whether everything passed.
-     * If the task is running already, however it was started, this is that run: nothing else is started,
-     * and what it comes to is returned.
+     * If the task is being run for the same already, however that was started, this is that run: nothing
+     * else is started, and what it comes to is returned. A run of the task for something else is waited
+     * for, and this one starts when it has ended.
      */
     async start(task: string, stress: boolean): Promise<boolean> {
         const workspace = this.workspace();
@@ -316,7 +320,7 @@ export class Testing implements vscode.Disposable {
             return outcome.passed;
         };
         const already = this.running.get(key(workspace, task));
-        if (already !== undefined) {
+        if (already !== undefined && already.request === requestKey({ stress })) {
             return finish(await already.outcome);
         }
         this.refresh();
@@ -335,21 +339,45 @@ export class Testing implements vscode.Disposable {
     }
 
     /**
-     * The run of the task that is under way, or a new one if there is none. A run that is joined reports
-     * its tests to the run of the Testing view it was started for; the one that joins it has its result,
-     * and stops it if it is cancelled.
+     * The run of the task that is under way, if it was asked for the same, or a new one. A run that is
+     * joined reports its tests to the run of the Testing view it was started for; the one that joins it has
+     * its result, and stops it if it is cancelled. A run of the task that was asked for something else is
+     * not joined: it is waited for, and is not stopped by who waits. If that one is cancelled while it
+     * waits, it runs nothing.
      */
     private async runOnce(workspace: Workspace, run: vscode.TestRun, task: string, options: { tests?: string[]; stress?: boolean },
                           token: vscode.CancellationToken): Promise<Outcome> {
         const id = key(workspace, task);
-        const already = this.running.get(id);
-        if (already !== undefined) {
-            run.appendOutput(`${task} is running already: this is the result of that run\r\n`);
-            const stop = token.onCancellationRequested(() => already.cancel());
+        const request = requestKey(options);
+        let said = false;
+        // looked at anew after every wait: another that waited may have started its run by then
+        for (let already = this.running.get(id); already !== undefined; already = this.running.get(id)) {
+            if (already.request === request) {
+                const joined = already;
+                run.appendOutput(`${task} is running already: this is the result of that run\r\n`);
+                const stop = token.onCancellationRequested(() => joined.cancel());
+                try {
+                    return await joined.outcome;
+                } finally {
+                    stop.dispose();
+                }
+            }
+            if (!said) {
+                said = true;
+                run.appendOutput(`${task} is running already, for something else: this run starts when that one has ended\r\n`);
+            }
+            if (token.isCancellationRequested) {
+                return { passed: false, failedTests: [], passedTests: [], failures: [], exitCode: null, output: '' };
+            }
+            let stop: vscode.Disposable | undefined;
+            const cancelled = new Promise<void>(resolve => stop = token.onCancellationRequested(() => resolve()));
             try {
-                return await already.outcome;
+                await Promise.race([already.outcome.then(() => undefined, () => undefined), cancelled]);
             } finally {
-                stop.dispose();
+                stop?.dispose();
+            }
+            if (token.isCancellationRequested) {
+                return { passed: false, failedTests: [], passedTests: [], failures: [], exitCode: null, output: '' };
             }
         }
         const source = new vscode.CancellationTokenSource();
@@ -358,11 +386,14 @@ export class Testing implements vscode.Disposable {
             source.cancel();
         }
         const outcome = this.runTask(workspace, run, task, options, source.token);
-        this.running.set(id, { outcome, cancel: () => source.cancel() });
+        const mine: Running = { request, outcome, cancel: () => source.cancel() };
+        this.running.set(id, mine);
         try {
             return await outcome;
         } finally {
-            this.running.delete(id);
+            if (this.running.get(id) === mine) {
+                this.running.delete(id);
+            }
             stop.dispose();
             source.dispose();
         }

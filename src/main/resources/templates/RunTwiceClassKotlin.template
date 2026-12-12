@@ -28,7 +28,9 @@ class %InteractorClass% : Interactor {
         }
 
         // the second run, the solution started anew, reads "second" and what the first run printed
-        val testCases = if (MULTI_TEST) test.trim().split(Regex("\\s+")).first() + "\n" else ""
+        // the first token of the test; a test with nothing in it has none, and none is sent
+        val count = test.split(' ', '\t', '\n', '\r', '\u000C').firstOrNull { it.isNotEmpty() }
+        val testCases = if (MULTI_TEST && count != null) count + "\n" else ""
         solution = runner.run()
         solution.toSolution.write("second\n$testCases$first".toByteArray())
         solution.toSolution.close()

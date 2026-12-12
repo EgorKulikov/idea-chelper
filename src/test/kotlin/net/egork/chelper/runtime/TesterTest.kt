@@ -1,6 +1,7 @@
 package net.egork.chelper.runtime
 
 import junit.framework.TestCase
+import net.egork.chelper.Tools
 import net.egork.chelper.checkers.TokenChecker
 import net.egork.chelper.task.StreamConfiguration
 import net.egork.chelper.task.Task
@@ -328,12 +329,44 @@ class RestartingInteractor : Interactor {
     }
 }
 
-class ShellInteractor : Interactor {
-    override fun interact(input: String, expected: String?, runner: SolutionRunner): Verdict = runner.external(
-        listOf("sh", "-c", "read n < \"\$1\"; echo \"\$n\"; read ans; if [ \"\$ans\" = \"\$((n * 2))\" ]; then " +
-            "echo \"ok \$ans\" >&2; exit 0; fi; echo \"wrong answer: expected \$((n * 2)), got \$ans\" >&2; exit 1",
-            "sh", "input.txt"),
-        "input.txt", input)
+/** A program of the setters that an interactor of one's own runs: it wants the number doubled. In Python, which every system has. */
+class ProgramInteractor : Interactor {
+    override fun interact(input: String, expected: String?, runner: SolutionRunner): Verdict {
+        File(runner.taskDirectory(), "doubles.py").writeText("""
+import sys
+n = int(open(sys.argv[1]).read())
+print(n, flush=True)
+ans = sys.stdin.readline().strip()
+if ans == str(n * 2):
+    sys.stderr.write("ok %s\n" % ans)
+    sys.exit(0)
+sys.stderr.write("wrong answer: expected %d, got %s\n" % (n * 2, ans))
+sys.exit(1)
+""")
+        return runner.external(listOf(Tools.python, "doubles.py", "input.txt"), "input.txt", input)
+    }
+}
+
+/**
+ * The solution of the interactions of e2e/scenario.json, as the tasks of the other languages have it: a
+ * word and a number, the number doubled for `first` and one more otherwise; `first` and 77 never ends,
+ * another word and 90 ends with an error.
+ */
+class WordTask {
+    fun run(inp: Reader, out: Printer) {
+        val mode = inp.next()
+        val n = inp.int()
+        if (mode == "first" && n == 77) {
+            while (true) {
+                Thread.sleep(20)
+            }
+        }
+        if (mode != "first" && n == 90) {
+            throw IllegalStateException("exit code 3")
+        }
+        out.line(if (mode == "first") n * 2 else n + 1)
+        out.flush()
+    }
 }
 
 class ToolInteractor : Interactor {
@@ -351,7 +384,7 @@ if ans == str(2 * n):
     print("accepted"); sys.exit(0)
 print(f"wrong answer: expected {2 * n}, got {ans}"); sys.exit(1)
 """)
-        return runner.externalTool(listOf("python3", "tool.py", "-f", "input.txt", "{solution}"), "input.txt", input)
+        return runner.externalTool(listOf(Tools.python, "tool.py", "-f", "input.txt", "{solution}"), "input.txt", input)
     }
 }
 
@@ -370,7 +403,7 @@ class MissingProgramInteractor : Interactor {
 class BrokenToolInteractor : Interactor {
     override fun interact(input: String, expected: String?, runner: SolutionRunner): Verdict {
         File(runner.taskDirectory(), "broken.py").writeText("import sys\nprint('ERROR: bad input')\nsys.exit(1)\n")
-        val verdict = runner.externalTool(listOf("python3", "broken.py", "{solution}"), "input.txt", input)
+        val verdict = runner.externalTool(listOf(Tools.python, "broken.py", "{solution}"), "input.txt", input)
         lastMessage = verdict.message
         bridgeLeft = File(runner.taskDirectory(), ".tester_bridge.py").exists()
         return verdict
@@ -536,13 +569,11 @@ class TesterTest : TestCase() {
 
     private val unix = File("/bin/sh").exists()
 
-    private val pythonFound by lazy {
-        try {
-            ProcessBuilder("python3", "--version").start().waitFor() == 0
-        } catch (e: Exception) {
-            false
-        }
-    }
+    /** The stand-ins for the programs of the setters are in Python, as the machine calls it: `python` on Windows. */
+    private val pythonFound by lazy { Tools.available(Tools.python, "--version") }
+
+    /** A command of a test, which calls Python python3, as it is run on this machine. */
+    private fun local(command: String): String = if (command.startsWith("python3 ")) Tools.python + command.substring(7) else command
 
     /**
      * Whether something a test needs is there: the test, or the part of it that needs the thing, is left
@@ -565,9 +596,12 @@ class TesterTest : TestCase() {
         return false
     }
 
-    private fun hasPython() = needs("python3", pythonFound)
+    private fun hasPython() = needs(Tools.python, pythonFound)
 
-    /** For what is written as a shell script, or starts `sh`: there is none on Windows. */
+    /**
+     * For what is about a POSIX system itself: how its shell has a backslash, a script that is a program,
+     * a command that is one argument of `sh -c`. Everything else is written in Python and runs on Windows too.
+     */
     private fun posix() = needs("a POSIX shell, /bin/sh", unix, optional = true)
 
     /**
@@ -645,13 +679,13 @@ class TesterTest : TestCase() {
     }
 
     fun testExternalInteractor() {
-        if (!posix()) {
+        if (!hasPython()) {
             return
         }
         DoubleTask.broken = false
-        assertTrue(run(DoubleTask::class.java, TestType.SINGLE, ShellInteractor::class.java, Test("21\n", null)))
+        assertTrue(run(DoubleTask::class.java, TestType.SINGLE, ProgramInteractor::class.java, Test("21\n", null)))
         DoubleTask.broken = true
-        assertFalse(run(DoubleTask::class.java, TestType.SINGLE, ShellInteractor::class.java, Test("21\n", null)))
+        assertFalse(run(DoubleTask::class.java, TestType.SINGLE, ProgramInteractor::class.java, Test("21\n", null)))
         DoubleTask.broken = false
     }
 
@@ -673,7 +707,7 @@ class TesterTest : TestCase() {
             "src/" + directory.name, "", "Main", taskClass.name, TokenChecker::class.java.name, "", arrayOf<String>(),
             null, "", true, Reader::class.java.name, Printer::class.java.name, false, false, null,
             true, interactor.name
-        ).setExternalInteractor(command))
+        ).setExternalInteractor(command?.let { local(it) }))
         for ((name, text) in files) {
             File(directory, name).writeText(text)
             File(directory, name).setExecutable(true)
@@ -912,16 +946,25 @@ print("x" * int(n))
     }
 
     fun testWhatAProgramOfTheSettersLeftBehindIsStopped() {
-        if (!posix()) {
+        if (!hasPython()) {
             return
         }
         // the interactor starts a program, which also holds what the interactor prints to, and ends by
         // itself with that program still there
-        val script = "#!/bin/sh\nsleep 300 &\necho \$! > left.pid\nread n < \"\$1\"\necho \"\$n\"\nread got\nsleep 0.5\n" +
-            "[ \"\$got\" = \"\$((n * 2))\" ]\n"
+        val script = """
+import subprocess, sys, time
+left = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(300)"])
+with open("left.pid", "w") as file:
+    file.write(str(left.pid))
+n = int(open(sys.argv[1]).read())
+print(n, flush=True)
+got = sys.stdin.readline().strip()
+time.sleep(0.5)
+sys.exit(0 if got == str(2 * n) else 1)
+"""
         DoubleTask.broken = false
         bounded(60) {
-            external(DoubleTask::class.java, "./interactor.sh", mapOf("interactor.sh" to script), Test("21\n", null)) { ok, output, directory ->
+            external(DoubleTask::class.java, "python3 interactor.py", mapOf("interactor.py" to script), Test("21\n", null)) { ok, output, directory ->
                 assertTrue(output, ok)
                 val left = ProcessHandle.of(File(directory, "left.pid").readText().trim().toLong())
                 val until = System.currentTimeMillis() + 5000
@@ -1173,7 +1216,7 @@ sys.exit(0 if second.strip() == str(2 * int(n)) else "the second run printed " +
 
     fun testExternalInteractorProblems() {
         assertFalse(run(DoubleTask::class.java, TestType.SINGLE, MissingProgramInteractor::class.java, Test("1\n", null)))
-        if (posix() && hasPython()) {
+        if (hasPython()) {
             lastMessage = ""
             bridgeLeft = true
             assertFalse(run(DoubleTask::class.java, TestType.SINGLE, BrokenToolInteractor::class.java, Test("1\n", null)))
@@ -1183,14 +1226,14 @@ sys.exit(0 if second.strip() == str(2 * int(n)) else "the second run printed " +
     }
 
     fun testExternalInteractorDoesNotWaitForAStuckSolution() {
-        if (!posix()) {
+        if (!hasPython()) {
             return
         }
         // the interactor has rejected the answer and exited; the solution never finishes on its own
         // in a thread of its own: if the wait were unbounded again, this test fails instead of hanging
         val started = System.currentTimeMillis()
         var result: Boolean? = null
-        val thread = Thread { result = run(StubbornTask::class.java, TestType.SINGLE, ShellInteractor::class.java, Test("21\n", null)) }
+        val thread = Thread { result = run(StubbornTask::class.java, TestType.SINGLE, ProgramInteractor::class.java, Test("21\n", null)) }
         thread.isDaemon = true
         thread.start()
         thread.join(30000)
@@ -1202,7 +1245,7 @@ sys.exit(0 if second.strip() == str(2 * int(n)) else "the second run printed " +
     }
 
     fun testExternalTestingTool() {
-        if (!posix() || !hasPython()) {
+        if (!hasPython()) {
             return
         }
         DoubleTask.broken = false
@@ -1210,5 +1253,66 @@ sys.exit(0 if second.strip() == str(2 * int(n)) else "the second run printed " +
         DoubleTask.broken = true
         assertFalse(run(DoubleTask::class.java, TestType.SINGLE, ToolInteractor::class.java, Test("21\n", null)))
         DoubleTask.broken = false
+    }
+
+    /**
+     * The cases of e2e/scenario.json about a program of the setters that the JVM tester takes too (`"jvm"`
+     * of a case), run by it with the solution the other languages have there, [WordTask]: what the three
+     * testers of the projects say, this one says, in the same words. A case may have `jvmHas` for what
+     * this tester says in the place of `has`, see "Java and Kotlin" of e2e/INTERACTION.md.
+     */
+    fun testTheCasesAllTestersShare() {
+        if (!hasPython()) {
+            return
+        }
+        val file = generateSequence(File(System.getProperty("user.dir")).absoluteFile) { it.parentFile }
+            .map { File(it, "e2e/scenario.json") }.first { it.isFile }
+        val section = com.google.gson.JsonParser.parseString(file.readText()).asJsonObject.getAsJsonObject("interactions")
+        val first = section.getAsJsonObject("task").getAsJsonArray("tests")[0].asJsonObject.get("input").asString
+        // what the walk of the cases has by the time it comes to one: the test and the files of its task
+        var input = first
+        val files = LinkedHashMap<String, String>()
+        var taken = 0
+        for (element in section.getAsJsonArray("cases")) {
+            val case = element.asJsonObject
+            val what = case.get("name").asString
+            if (case.has("create")) {
+                input = first
+                files.clear()
+            }
+            case.get("input")?.let { input = it.asString }
+            for (written in case.getAsJsonArray("files") ?: com.google.gson.JsonArray()) {
+                files[written.asJsonObject.get("file").asString] = written.asJsonObject.get("text").asString
+            }
+            if (case.get("jvm")?.asBoolean != true) {
+                continue
+            }
+            taken++
+            fun strings(key: String) = case.getAsJsonArray(key)?.map { it.asString }
+            bounded(180) {
+                external(WordTask::class.java, case.get("command").asString, files, Test(input, null)) { ok, output, directory ->
+                    assertEquals("$what\n$output", case.get("passes").asBoolean, ok)
+                    for (has in strings("jvmHas") ?: strings("has") ?: emptyList()) {
+                        assertTrue("$what says $has:\n$output", output.contains(has))
+                    }
+                    for (lacks in strings("lacks") ?: emptyList()) {
+                        assertFalse("$what does not say $lacks:\n$output", output.contains(lacks))
+                    }
+                    case.get("gone")?.let {
+                        val left = ProcessHandle.of(File(directory, it.asString).readText().trim().toLong())
+                        val until = System.currentTimeMillis() + 5000
+                        while (left.isPresent && left.get().isAlive && System.currentTimeMillis() < until) {
+                            Thread.sleep(20)
+                        }
+                        val there = left.isPresent && left.get().isAlive
+                        if (there) {
+                            left.get().destroyForcibly()
+                        }
+                        assertFalse("$what: the program that was left behind is still running", there)
+                    }
+                }
+            }
+        }
+        assertTrue("the cases the JVM tester takes: $taken", taken >= 10)
     }
 }

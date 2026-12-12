@@ -60,10 +60,11 @@ intellijPlatform {
         }
     }
     // ./gradlew publishPlugin, see .github/workflows/publish.yml: the token of JetBrains Marketplace, and the
-    // channel, "beta" for one that only those who added the beta repository get; no channel is a release
+    // channel, "beta" for one that only those who added the beta repository get; without it, "default", a release
     publishing {
         token = providers.environmentVariable("PUBLISH_TOKEN").filter { it.isNotBlank() }
-        channels = providers.gradleProperty("chelperChannel").map { listOf(it) }.orElse(emptyList())
+        // the upload is made once for every channel named: with none named there would be none
+        channels = providers.gradleProperty("chelperChannel").map { listOf(it) }.orElse(listOf("default"))
     }
     // signed when the certificate is given (Base64 of the files, as the Marketplace documentation has it)
     signing {

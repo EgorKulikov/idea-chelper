@@ -471,9 +471,9 @@ class RustTaskTest : JavaCodeInsightFixtureTestCase() {
         configuration.tests = "2"
         // the tests a run would take, reported as plain text
         assertEquals(mapOf("RUST_BACKTRACE" to "1", "CHELPER_TESTS" to "2"),
-            net.egork.chelper.rust.RustDebugRunner.debugEnvironment(configuration, workspace, false))
-        assertEquals(mapOf("RUST_BACKTRACE" to "1", "CHELPER_STRESS" to "1"),
-            net.egork.chelper.rust.RustDebugRunner.debugEnvironment(configuration, workspace, true))
+            net.egork.chelper.rust.RustDebugRunner.debugEnvironment(configuration, workspace))
+        assertEquals(mapOf("CHELPER_TEAMCITY" to "1", "CARGO_TERM_COLOR" to "always", "RUST_BACKTRACE" to "1", "CHELPER_STRESS" to "1"),
+            configuration.testerEnvironment(workspace, "2", true))
         // the build is a setting of the task: debug to begin with, switched by the toolbar button or in
         // the settings of the task, where the task's own arguments for cargo are too
         assertEquals(listOf("cargo", "run", "--package", "b_second", "--bin", "b_second"), configuration.cargoCommand(workspace, true))

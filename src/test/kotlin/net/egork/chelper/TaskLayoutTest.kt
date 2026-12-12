@@ -542,13 +542,32 @@ class TaskLayoutTest : JavaCodeInsightFixtureTestCase() {
 
         // with nothing in the way the task is back, its class in the package of the place
         runWriteAction { base.findFileByRelativePath("src/tasks/A. Sum.json")!!.delete(this) }
-        assertFalse(restore(archived))
+        // the command of a program it runs comes from the archive: the user is told of it, in the words
+        // the other languages have
+        val said = ArrayList<String>()
+        com.intellij.openapi.application.ApplicationManager.getApplication().messageBus.connect(testRootDisposable)
+            .subscribe(com.intellij.notification.Notifications.TOPIC, object : com.intellij.notification.Notifications {
+                override fun notify(notification: com.intellij.notification.Notification) {
+                    said.add(notification.content)
+                }
+            })
+        assertFalse(restore(archived.setExternalInteractor(" python3 judge.py <{input}> ")))
+        com.intellij.testFramework.PlatformTestUtil.dispatchAllEventsInIdeEventQueue()
+        assertEquals(listOf("A. Sum: the task runs a program of its own as its interactor: python3 judge.py &lt;{input}&gt;"),
+            said.filter { it.contains("interactor") })
         base.refresh(false, true)
         assertEquals(listOf("A. Sum.json", "ASum.java"), there())
         assertTrue(File(root, "src/tasks/ASum.java").readText().startsWith("package tasks;"))
         val restored = TaskUtilities.mapper.readValue(File(root, "src/tasks/A. Sum.json"), Task::class.java)
         assertEquals("tasks.ASum", restored.taskClass)
         assertEquals("src/tasks", restored.location)
+        assertEquals("python3 judge.py <{input}>", restored.externalInteractor)
+        // and nothing is said of a task that runs none
+        said.clear()
+        runWriteAction { base.findFileByRelativePath("src/tasks/A. Sum.json")!!.delete(this) }
+        assertFalse(restore(archived))
+        com.intellij.testFramework.PlatformTestUtil.dispatchAllEventsInIdeEventQueue()
+        assertEquals(emptyList<String>(), said.filter { it.contains("interactor") })
     }
 
     fun testDirectoryNames() {

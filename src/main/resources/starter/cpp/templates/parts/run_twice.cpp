@@ -37,10 +37,13 @@ int main(int argc, char** argv) {
                 continue;
             }
         }
-        if (count.empty()) {
-            count = line;
-        }
         test += line + "\n";
+    }
+    // the first token of the test; a test with nothing in it has none, and none is sent
+    const char* blank = " \t\n\r\f";
+    size_t from = test.find_first_not_of(blank);
+    if (from != string::npos) {
+        count = test.substr(from, test.find_first_of(blank, from) - from);
     }
 
     cout << "first\n" << test << "##chelper next" << endl;
@@ -62,7 +65,7 @@ int main(int argc, char** argv) {
     }
 
     cout << "second\n";
-    if (TEST_CASES) {
+    if (TEST_CASES && !count.empty()) {
         cout << count << "\n";
     }
     cout << printed << flush;

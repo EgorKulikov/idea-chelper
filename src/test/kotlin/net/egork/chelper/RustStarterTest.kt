@@ -294,7 +294,7 @@ class RustStarterTest : JavaCodeInsightFixtureTestCase() {
         assertTrue(File(directory, "task.json").readText().contains("\"externalInteractor\": \"python3 judge.py {input}\""))
         File(directory, "judge.py").writeText("import sys\r\nsys.exit(0)\r\n")
         File(directory, "data.bin").writeBytes(byteArrayOf(0, 13, 10, -1))
-        // a file whose name in the archive is the name of a part: the part is what is kept
+        // a file whose name in the archive is the name of a part: the task is not archived with both
         File(directory, "checker.rs").writeText("// not the checker\n")
         File(directory, "notes").mkdirs()
         File(directory, "notes/readme.txt").writeText("not kept\n")
@@ -313,6 +313,13 @@ class RustStarterTest : JavaCodeInsightFixtureTestCase() {
         assertTrue(File(root, "Cargo.toml").readText().contains("\"tasks/a_sum\","))
         File(directory, "src/checker.rs").delete()
         main.writeText(source)
+        // and so would a file of the task and the part: neither is dropped for the other
+        for (mode in listOf(RustTasks.Archive.SOLUTION, RustTasks.Archive.SOLUTION_AND_TESTS)) {
+            assertEquals("its files src/bin/a_sum_checker.rs and checker.rs would be archived under one name: rename one of them",
+                refused("a file and a part") { RustTasks.archive(workspace, "a_sum", mode) })
+        }
+        assertFalse(File(root, "archive").exists() || File(root, "algo_lib/tests/a_sum").exists())
+        File(directory, "checker.rs").delete()
 
         RustTasks.archive(workspace, "a_sum", RustTasks.Archive.SOLUTION_AND_TESTS)
         assertFalse(directory.exists())

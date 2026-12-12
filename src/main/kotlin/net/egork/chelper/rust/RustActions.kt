@@ -247,12 +247,14 @@ object RustActions {
     /**
      * How the submitter is run for a submission: `<submitter> <address of the problem> <language> <file>`
      * in the root of the project, on the machine of the IDE, and told that what it has to ask it can ask
-     * the IDE ([Submissions] answers).
+     * the IDE ([Submissions] answers). The submitter is the command line of the settings, see
+     * [Submissions.command].
      *
      * @param file the submission, as [submissionCopy] names it: relative to the root
      */
     fun submitterCommandLine(workspace: RustWorkspace, url: String, file: String): com.intellij.execution.configurations.GeneralCommandLine =
-        workspace.localCommandLine(listOf(workspace.settings.submitterCommand, url, workspace.settings.submitLanguage, file),
+        workspace.localCommandLine(Submissions.command(workspace.settings.submitterCommand) +
+            listOf(url, workspace.settings.submitLanguage, file),
             mapOf(Submissions.EVENTS_VARIABLE to Submissions.EVENTS))
 
     /** Edit CHelper Project Settings: where things are in the project; makes a cargo project a Rust project. */
@@ -265,7 +267,10 @@ object RustActions {
             RustStarter.isNeeded(root, settings),
             if (before == null) { language -> RustStarter.isNeeded(root, RustSettings(language = language)) } else null)
         if (dialog.showAndGet()) {
-            configure(project, dialog.result(), dialog.createStarter)
+            val result = dialog.result()
+            val createStarter = dialog.createStarter
+            // the settings are a file, and so is what a new project gets, made under the lock of the tasks
+            ApplicationManager.getApplication().executeOnPooledThread { configure(project, result, createStarter) }
         }
     }
 
@@ -292,7 +297,8 @@ object RustActions {
 
     /**
      * Saves the settings, which makes the project a Rust project if it was none, and creates what a new
-     * project needs to have tasks if asked to.
+     * project needs to have tasks if asked to. Works with files, under the lock of the tasks: not for the
+     * UI thread.
      */
     fun configure(project: Project, settings: RustSettings, createStarter: Boolean) {
         val before = RustWorkspace.of(project)
@@ -314,7 +320,13 @@ object RustActions {
                 }
             }
             if (before == null && RustWorkspace.of(project) != null) {
-                RustSupport.activate(project)
+                // the toolbar is the UI thread's
+                val application = ApplicationManager.getApplication()
+                if (application.isDispatchThread) {
+                    RustSupport.activate(project)
+                } else {
+                    application.invokeLater({ RustSupport.activate(project) }, project.disposed)
+                }
             }
         } catch (e: Exception) {
             Messenger.publishMessage("Could not set the project up: ${Messenger.escape(e.message)}", NotificationType.ERROR)

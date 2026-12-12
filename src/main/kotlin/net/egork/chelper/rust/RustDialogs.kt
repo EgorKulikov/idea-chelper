@@ -160,8 +160,8 @@ class RustSettingsDialog(project: Project, private val settings: RustSettings,
 
 /**
  * The settings of a Rust task as a form: its description, how it is built and run, and the parts it may
- * get. How tests are read and whether the task is interactive is settled when the task is created and lives
- * in its source from then on.
+ * get, the one it is interacted with among them (the Interactor choice). How its tests are read is settled
+ * when the task is created and lives in its source from then on.
  *
  * @param createParts whether parts can be ticked to be created; otherwise the form only shows which are there
  */

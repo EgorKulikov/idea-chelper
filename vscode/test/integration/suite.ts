@@ -5,12 +5,16 @@ import * as http from 'http';
 import * as path from 'path';
 import * as vscode from 'vscode';
 import { defaultPython } from '../../src/commands';
+import * as tasks from '../../src/tasks';
+import { Workspace } from '../../src/workspace';
 
 /**
  * The walk of ../../../e2e/scenario.json in the window Visual Studio Code has started with the extension
  * on an empty folder, for the language run.ts names, and after it a debugging session on the task and,
  * for Python, a task that is run twice and the Testing view itself: runs that are started by its own
- * commands and by what its profiles call, of all the tests, of one, and of a task less a test. The
+ * commands and by what its profiles call, of all the tests, of one, and of a task less a test. Then, for
+ * Python, the `interactions` of the scenario, see ../../../e2e/README.md: every case of it is a step, a
+ * task that is given an interactor with CHelper: Set Interactor and run with CHelper: Run Task. The
  * extension is driven by its commands and by what the browser would send; what each step came to is
  * written to the file run.ts reads.
  */
@@ -30,6 +34,7 @@ interface TextFile {
 
 interface LanguageData {
     main: string;
+    taskDirectory: string;
     tests: string;
     submission: string;
     /** Whether the command of a run with a failed test ends with a status that is not 0. */
@@ -45,7 +50,64 @@ interface LanguageData {
     archived: string;
 }
 
+/** A case of the interactions. What it may have is in KNOWN below; a case with anything else is not walked. */
+interface InteractionCase extends Record<string, unknown> {
+    name: string;
+    /** That a machine where everything is meant to be there is to have walked it. */
+    required?: boolean;
+    create?: { name: string; directory: string; interactive: boolean };
+    interaction?: string;
+    command?: string;
+    needs?: string[];
+    timeLimit?: number;
+    parts?: string[];
+    is?: string;
+    input?: string;
+    answer?: string;
+    part?: Record<string, TextFile | undefined>;
+    files?: TextFile[];
+    stale?: string;
+    /** That `1.out` of the test is a directory with a file in it when the task is run: it cannot be written. */
+    outDirectory?: boolean;
+    /** What is typed to a task that is talked to in the console: not here, such a task is run in a terminal. */
+    typed?: string;
+    passes?: boolean;
+    has?: string[];
+    /** What the run does not print. */
+    lacks?: string[];
+    out?: string | null;
+    /** A file of the directory of the task with the number of a program that is to be gone once the run is over. */
+    gone?: string;
+    /** How long the run may take at most. */
+    seconds?: number;
+}
+
+/**
+ * What the walk of the interactions makes something of, in a case; `jvm` and `jvmHas` are what the tester of
+ * Java and Kotlin is told of the case, and nothing for this walk.
+ */
+const KNOWN = new Set(['name', 'required', 'create', 'interaction', 'command', 'needs', 'timeLimit', 'parts', 'is', 'input', 'answer',
+    'part', 'files', 'stale', 'outDirectory', 'typed', 'passes', 'has', 'lacks', 'out', 'gone', 'seconds', 'jvm', 'jvmHas']);
+
+/** Whether a program of that number is running. */
+function isRunning(pid: number): boolean {
+    try {
+        process.kill(pid, 0);
+        return true;
+    } catch (error) {
+        return (error as NodeJS.ErrnoException).code === 'EPERM';
+    }
+}
+
+interface Interactions {
+    task: Record<string, unknown>;
+    /** In the paths of these `{task}` is the directory of the task a case is about. */
+    languages: Record<string, { main: string; taskDirectory: string; tests: string; edits: { find: string; replace: string }[] } | undefined>;
+    cases: InteractionCase[];
+}
+
 interface Scenario {
+    interactions?: Interactions;
     task: { tests: { input: string; output: string }[] } & Record<string, unknown>;
     directory: string;
     output: string;
@@ -211,6 +273,8 @@ export async function run(): Promise<void> {
     const root = vscode.workspace.workspaceFolders![0].uri.fsPath;
     const task = scenario.directory;
     const main = path.join(root, data.main);
+    /** Where the tasks of the project are. */
+    const tasksDirectory = path.dirname(path.join(root, data.taskDirectory));
     const tests = path.join(root, data.tests);
     const first = scenario.task.tests[0];
     const steps: Step[] = [];
@@ -285,7 +349,7 @@ export async function run(): Promise<void> {
             assert.equal(await post(port, JSON.stringify({ ...scenario.task, name: 'From a page', url: '' }), origin), 403, `a post of ${origin}`);
         }
         await new Promise(resolve => setTimeout(resolve, SECOND));
-        assert.deepEqual(fs.readdirSync(path.join(root, 'tasks')), [task], 'the tasks of the project');
+        assert.deepEqual(fs.readdirSync(tasksDirectory), [task], 'the tasks of the project');
         assert.equal(vscode.window.activeTextEditor?.document.uri.fsPath, main);
         assert.ok(!read(main).includes('$'), `no $ is left in ${data.main}`);
         // the caret is told of a moment after the editor is
@@ -440,7 +504,7 @@ export async function run(): Promise<void> {
     await step('8. archive', async () => {
         await showMain();
         await execute('chelper.archive', [task], 'solution');
-        assert.ok(!fs.existsSync(path.join(root, 'tasks', task)), 'the directory of the task is gone');
+        assert.ok(!fs.existsSync(path.join(root, data.taskDirectory)), `the directory of the task, ${data.taskDirectory}, is gone`);
         archived = find(path.join(root, 'archive'), data.archived) ?? '';
         assert.notEqual(archived, '', `${data.archived} is in the archive`);
         assert.ok(vscode.window.tabGroups.all.flatMap(group => group.tabs)
@@ -534,10 +598,10 @@ export async function run(): Promise<void> {
 
         await step('the Testing view', async () => {
             // the task of the walk by itself, with a second stored test: a run of one test is not a run of them all
-            if (fs.existsSync(path.join(root, 'tasks', 'twice'))) {
+            if (fs.existsSync(path.join(tasksDirectory, 'twice'))) {
                 await execute('chelper.archive', ['twice'], 'delete');
             }
-            assert.deepEqual(fs.readdirSync(path.join(root, 'tasks')), [task], 'the tasks of the project');
+            assert.deepEqual(fs.readdirSync(tasksDirectory), [task], 'the tasks of the project');
             const one = `${task}/1`;
             const two = `${task}/2`;
             const three = `${task}/3`;
@@ -626,6 +690,198 @@ export async function run(): Promise<void> {
                 debugged.dispose();
             }
         });
+    }
+
+    // The interactions of the scenario: tasks that are interacted with in every way there is, each case a
+    // step. It is walked for Python, whose tester needs nothing built; ScenarioTest of the plugin walks it
+    // for every language, with what New Task and Edit Task call, and this does what it does through what
+    // the extension has commands for: the task comes from the browser, CHelper: Set Interactor gives it its
+    // interactor, CHelper: Run Task runs it, and what the run came to is asked of the extension.
+    const section = scenario.interactions;
+    const paths = section?.languages[id];
+    if (id === 'python' && section !== undefined && paths !== undefined) {
+        // the task the cases are about; null once the case that was to make it was passed over, with why
+        let current: string | null = null;
+        let passedOver: Skipped | LeftOut | null = null;
+        // python3 in a command of the scenario is the Python of this machine
+        const local = (command: string) => {
+            const words = command.split(' ');
+            return (words[0] === 'python3' ? [defaultPython(), ...words.slice(1)] : words).join(' ');
+        };
+        for (const [index, one] of section.cases.entries()) {
+            await step(`interaction ${index + 1}: ${one.name}`, async () => {
+                const what = `${id}, ${one.name}`;
+                const creates = one.create !== undefined;
+                // a case that has what this walk makes nothing of is not walked as if it had not: that is
+                // said, and it is a failure where the case says that it is to be walked
+                const unknown = Object.keys(one).filter(key => !KNOWN.has(key));
+                // and so is a way of interacting that the extension has no name for
+                for (const key of ['interaction', 'is']) {
+                    if (one[key] !== undefined && !tasks.INTERACTIONS.some(known => known.id === one[key])) {
+                        unknown.push(`${key}: ${one[key]}`);
+                    }
+                }
+                const lacking = (one.needs ?? []).find(need => !isThere(need === 'python3' ? defaultPython() : need));
+                let reason: Skipped | LeftOut | null = null;
+                if (unknown.length > 0) {
+                    const text = `the walk does not know what ${unknown.map(key => JSON.stringify(key)).join(', ')} of the case is: the case was not walked`;
+                    reason = one.required === true ? new Skipped(text) : new LeftOut(text);
+                } else if (one.typed !== undefined || one.interaction === 'CONSOLE') {
+                    // not for want of a tool: Run Task starts such a task in a terminal, and resolves to nothing
+                    reason = new LeftOut('the solution is talked to in the console: Visual Studio Code runs such a task in a terminal, ' +
+                        'where this walk can type nothing and is told nothing of the run');
+                } else if (lacking !== undefined) {
+                    reason = new Skipped(`${lacking} is not here`);
+                } else if (!creates && current === null) {
+                    const text = `the case before it, which makes its task, was passed over: ${passedOver?.message ?? 'there is none'}`;
+                    reason = passedOver instanceof LeftOut ? new LeftOut(text) : new Skipped(text);
+                }
+                if (reason !== null) {
+                    if (creates) {
+                        current = null;
+                        passedOver = reason;
+                    }
+                    throw reason;
+                }
+                const interaction = one.interaction;
+                const command = local(one.command ?? '');
+                if (one.create !== undefined) {
+                    // from the browser, as the task of the walk: the description, and then how it is interacted with
+                    current = null;
+                    const directory = one.create.directory;
+                    const solution = path.join(root, paths.main.split('{task}').join(directory));
+                    assert.ok(!fs.existsSync(solution), `${what}: there is no task ${directory} yet`);
+                    assert.equal(await post(port, 'json\n' + JSON.stringify({ ...section.task, name: one.create.name, interactive: one.create.interactive })), 200);
+                    await until(`${what}: the solution of the new task, ${solution}, is open`,
+                        () => vscode.window.activeTextEditor?.document.uri.fsPath === solution);
+                    current = directory;
+                    if (interaction !== undefined) {
+                        assert.deepEqual(await execute('chelper.setInteractor', interaction, command, current), [], `${what}: what could not be done`);
+                    }
+                    // the solution is written, in the editor, and saved
+                    const document = await vscode.workspace.openTextDocument(vscode.Uri.file(solution));
+                    for (const edit of paths.edits) {
+                        const text = document.getText();
+                        const find = text.includes(edit.find) ? edit.find : edit.find.replace(/\n/g, '\r\n');
+                        assert.equal(count(text, find), 1, `TODO the data of the scenario: interactions.languages.${id}.edits has the find text ` +
+                            `${JSON.stringify(edit.find)}, which is not once in the solution:\n${text}`);
+                        const change = new vscode.WorkspaceEdit();
+                        change.replace(document.uri, new vscode.Range(document.positionAt(text.indexOf(find)), document.positionAt(text.indexOf(find) + find.length)),
+                            edit.replace);
+                        assert.ok(await vscode.workspace.applyEdit(change), `${what}: the edit is made`);
+                    }
+                    assert.ok(await document.save(), `${what}: the solution is saved`);
+                } else if (interaction !== undefined) {
+                    assert.deepEqual(await execute('chelper.setInteractor', interaction, command, current), [], `${what}: what could not be done`);
+                }
+                const name = current!;
+                const where = (text: string) => path.join(root, text.split('{task}').join(name));
+                // the project as the extension sees it now, for what it has no command to ask
+                const workspace = Workspace.detect(root);
+                assert.ok(workspace, 'the folder is a project');
+                if (interaction !== undefined) {
+                    assert.deepEqual(tasks.interaction(workspace, name), { interaction, externalInteractor: interaction === 'EXTERNAL' ? command : '' },
+                        `${what}: how the task says it is interacted with`);
+                }
+                // what the plugin changes with Edit Task is the description and the files of the task here
+                const described = path.join(where(paths.taskDirectory), 'task.json');
+                if (one.timeLimit !== undefined) {
+                    fs.writeFileSync(described, JSON.stringify({ ...JSON.parse(fs.readFileSync(described, 'utf8')), timeLimit: one.timeLimit }, null, 2));
+                }
+                for (const part of one.parts ?? []) {
+                    tasks.createPart(workspace, name, part);
+                    assert.ok(fs.statSync(tasks.partFile(workspace, name, part)).isFile(), `${what}: the part ${part}`);
+                }
+                if (one.is !== undefined) {
+                    assert.equal(tasks.interaction(workspace, name).interaction, one.is, `${what}: how the task says it is interacted with`);
+                }
+                const tests = where(paths.tests);
+                if (one.input !== undefined) {
+                    fs.writeFileSync(path.join(tests, '1.in'), one.input);
+                }
+                if (one.answer !== undefined) {
+                    fs.writeFileSync(path.join(tests, '1.ans'), one.answer);
+                }
+                const part = one.part?.[id];
+                if (part !== undefined) {
+                    assert.ok(fs.statSync(where(part.file), { throwIfNoEntry: false })?.isFile(), `${what}: ${part.file} is the part the task was given`);
+                    fs.writeFileSync(where(part.file), part.text);
+                }
+                for (const file of one.files ?? []) {
+                    fs.writeFileSync(path.join(where(paths.taskDirectory), file.file), file.text);
+                }
+                // the output of an earlier run is not taken away here: that is the tester's, when the test starts
+                if (one.stale !== undefined) {
+                    fs.writeFileSync(path.join(tests, '1.out'), one.stale);
+                }
+
+                if (tasks.interaction(workspace, name).interaction === 'CONSOLE') {
+                    throw new LeftOut('the task is talked to in the console by now: Visual Studio Code runs it in a terminal, ' +
+                        'where this walk can type nothing and is told nothing of the run');
+                }
+                // a directory where the output of the test would be, with a file in it: it cannot be written, nor taken away
+                const output = path.join(tests, '1.out');
+                if (one.outDirectory === true) {
+                    fs.rmSync(output, { recursive: true, force: true });
+                    fs.mkdirSync(output, { recursive: true });
+                    fs.writeFileSync(path.join(output, 'in the way'), '');
+                }
+                await vscode.window.showTextDocument(vscode.Uri.file(where(paths.main)));
+                const started = Date.now();
+                let result: unknown;
+                try {
+                    result = await execute('chelper.run');
+                } finally {
+                    if (one.outDirectory === true) {
+                        fs.rmSync(output, { recursive: true, force: true });
+                    }
+                }
+                const took = (Date.now() - started) / SECOND;
+                const ran = api.lastRun();
+                const test = `${name}/1`;
+                const said = `\nRun Task resolved to ${result}; failed: ${api.failedTests().join(', ')}; passed: ${api.passedTests().join(', ')}; ` +
+                    `the command ended with ${ran.exitCode}; ${JSON.stringify(api.failures())}\n${ran.output}`;
+                if (one.gone !== undefined) {
+                    // a program that was to be gone with the run: stopped here if it is not, and then that is the failure
+                    const file = path.join(where(paths.taskDirectory), one.gone);
+                    assert.ok(fs.existsSync(file), `${what} wrote ${one.gone}:${said}`);
+                    const left = Number(read(file).trim());
+                    assert.ok(Number.isInteger(left) && left > 1, `${what}: ${one.gone} has the number of a program, not ${JSON.stringify(read(file))}`);
+                    await until('the program that was left behind ends', () => !isRunning(left), 5 * SECOND).catch(() => undefined);
+                    const there = isRunning(left);
+                    if (there) {
+                        try {
+                            process.kill(left, 'SIGKILL');
+                        } catch {
+                            // it ended just now
+                        }
+                    }
+                    assert.ok(!there, `${what}: the program that was left behind is still running:${said}`);
+                }
+                if (one.seconds !== undefined) {
+                    assert.ok(took <= one.seconds, `${what} took ${took} s, and has ${one.seconds}:${said}`);
+                }
+                assert.equal(typeof one.passes, 'boolean', `TODO the data of the scenario: the case ${one.name} does not say whether it passes`);
+                if (one.passes) {
+                    assert.ok(result === true && ran.exitCode === 0 && api.passedTests().includes(test) && api.failedTests().length === 0,
+                        `${what} passes:${said}`);
+                } else {
+                    assert.ok(result === false && api.failedTests().includes(test) && (ran.exitCode !== 0) === data.failedRunEndsWithError,
+                        `${what} fails, and the run ends as a failed run does:${said}`);
+                }
+                for (const has of one.has ?? []) {
+                    assert.ok(ran.output.includes(has), `${what} says ${JSON.stringify(has)}:${said}`);
+                }
+                for (const lacks of one.lacks ?? []) {
+                    assert.ok(!ran.output.includes(lacks), `${what} does not say ${JSON.stringify(lacks)}:${said}`);
+                }
+                if (one.out === null) {
+                    assert.ok(!fs.existsSync(path.join(tests, '1.out')), `${what} leaves no 1.out:${said}`);
+                } else if (one.out !== undefined) {
+                    assert.equal(read(path.join(tests, '1.out')), one.out, `${what}: 1.out${said}`);
+                }
+            });
+        }
     }
 
     const failed = steps.filter(result => result.status === 'failed');

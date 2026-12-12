@@ -58,8 +58,11 @@ class Submissions(private val project: Project) : PersistentStateComponent<Submi
     private class Running(val handler: OSProcessHandler) {
         val output = SubmitterOutput()
 
-        /** Set when the wait for a paste was noticed, so that it is looked at once. */
-        val pasteNoticed = AtomicBoolean()
+        /**
+         * The number of the wait for a paste that was noticed last, see [SubmitterOutput.pasteWaits]: every
+         * wait is looked at once, and a check is about the wait it was made for.
+         */
+        var pasteWait = 0
 
         /** Claimed by whoever announces the verdict, so that it is announced once. */
         val announced = AtomicBoolean()
@@ -286,16 +289,23 @@ class Submissions(private val project: Project) : PersistentStateComponent<Submi
     private fun follow(submission: Submission, entry: Running, news: (SubmitterOutput) -> Boolean) {
         var announce: Outcome? = null
         var stale = false
+        var wait = 0
         synchronized(lock) {
             // stopped by the user, or the project is gone: nothing to show and nothing to announce
             if (disposed || running[submission] !== entry) {
                 return
             }
             val output = entry.output
-            if (!news(output)) {
+            val told = news(output)
+            // every time the tool starts to wait, not the first only: what looked like a wait and was
+            // taken back says nothing of the wait that comes after it. Looked at whatever the news were:
+            // a wait that is taken back is no news of its own.
+            stale = output.waitsForPaste && output.pasteWaits != entry.pasteWait
+            entry.pasteWait = output.pasteWaits
+            wait = entry.pasteWait
+            if (!told && !stale) {
                 return
             }
-            stale = output.waitsForPaste && entry.pasteNoticed.compareAndSet(false, true)
             submission.status = output.status
             submission.submissionUrl = output.submissionUrl
             submission.log = output.log.toString()
@@ -313,7 +323,8 @@ class Submissions(private val project: Project) : PersistentStateComponent<Submi
                 // before it, and the tool is not given up, or after it, and is no question any more
                 var given = false
                 follow(submission, entry) { output ->
-                    given = output.giveUpWaitingForPaste()
+                    // the wait this check was made for: one that began later has its own time, and its own check
+                    given = entry.pasteWait == wait && output.giveUpWaitingForPaste()
                     given
                 }
                 if (given) {
@@ -427,6 +438,15 @@ class Submissions(private val project: Project) : PersistentStateComponent<Submi
             }
         }
         private const val LIMIT = 200
+
+        /**
+         * The submitterCommand of the settings as the words of a command: it is a command line, split
+         * the way the arguments for the build are, so that quotes keep a word together. What a submission
+         * is told follows them. One word, as it used to be, is that word.
+         */
+        @JvmStatic
+        fun command(submitterCommand: String): List<String> =
+            com.intellij.util.execution.ParametersListUtil.parse(submitterCommand).ifEmpty { listOf(submitterCommand) }
 
         fun of(project: Project): Submissions = project.getService(Submissions::class.java)
 

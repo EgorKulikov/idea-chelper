@@ -99,7 +99,25 @@ public class UnarchiveTaskAction extends CHelperAction {
         }
         VfsUtil.copy(this, taskFile.getParent(), parent);
         Utilities.createConfiguration(task, true, project);
+        warnOfInteractor(task);
         return false;
+    }
+
+    /**
+     * What the user is told of a restored task that runs a program of its own: the command comes from the
+     * archive and is run on this machine when the task is. The same words as for a task of the other
+     * languages; null for a task that has no such command.
+     */
+    static String interactorNotice(Task task) {
+        String command = task.externalInteractor == null ? "" : task.externalInteractor.trim();
+        return command.isEmpty() ? null : "the task runs a program of its own as its interactor: " + command;
+    }
+
+    private static void warnOfInteractor(Task task) {
+        String notice = interactorNotice(task);
+        if (notice != null) {
+            Messenger.publishMessage(Messenger.escape(task.name) + ": " + Messenger.escape(notice), NotificationType.WARNING);
+        }
     }
 
     /**
@@ -214,6 +232,7 @@ public class UnarchiveTaskAction extends CHelperAction {
         // the description goes last, as it is now: with the place and the classes the task has here
         FileUtilities.saveConfiguration(configuration, task, baseDirectory);
         Utilities.createConfiguration(task, true, project);
+        warnOfInteractor(task);
         return false;
     }
 }

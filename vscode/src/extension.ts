@@ -6,10 +6,10 @@ import { LANGUAGES, Language, SETTINGS_FILE, Settings, Workspace, isFile, readOr
 import { Properties } from './properties';
 import * as tasks from './tasks';
 import * as starter from './starter';
-import { SUBMITTER_SITES, builtDirectory, debugBuildCommand, debugConfiguration, kill, runCommand, splitArguments,
-    submissionCommand, testerEnvironment, testsCommand } from './commands';
+import { SUBMITTER_SITES, builtDirectory, debugBuildCommand, debugConfiguration, kill, runCommand, submissionCommand,
+    submitterCommand, testerEnvironment, testsCommand } from './commands';
 import { Listener } from './listener';
-import { Failure, Testing } from './testing';
+import { DRAIN, Failure, Testing } from './testing';
 import { plain } from './teamcity';
 
 /**
@@ -178,7 +178,8 @@ function updateStatus(): void {
     if (task === null) {
         taskStatus.hide();
     } else {
-        const release = workspace.language.id !== 'python' && tasks.load(workspace, task)?.release === true;
+        const described = tasks.load(workspace, task);
+        const release = workspace.language.id !== 'python' && (described?.release === true || described?.release === 'true');
         taskStatus.text = `$(play) ${task}` + (workspace.language.id === 'python' ? '' : release ? ' (release)' : ' (debug)');
         taskStatus.tooltip = 'CHelper: run the task on its tests';
         taskStatus.show();
@@ -390,9 +391,12 @@ async function toggleRelease(): Promise<void> {
         vscode.window.showInformationMessage('A Python task has one way of being run.');
         return;
     }
-    const description = tasks.load(workspace, task) ?? {};
-    description.release = description.release !== true;
-    tasks.save(workspace, task, description);
+    try {
+        // a description that cannot be read is not written over
+        tasks.toggleRelease(workspace, task);
+    } catch (error) {
+        report(error, `Could not switch the build of ${task}`);
+    }
     updateStatus();
 }
 
@@ -419,7 +423,13 @@ async function run(stress: boolean): Promise<boolean | undefined> {
                 `${workspace.settings.templatesDirectory}/parts/${tasks.STRESS}${workspace.sourceExtension}`);
             return false;
         }
-        const file = tasks.createPart(workspace, task, tasks.STRESS);
+        let file: string;
+        try {
+            file = tasks.createPart(workspace, task, tasks.STRESS);
+        } catch (error) {
+            report(error, `Could not create the stress set of ${task}`);
+            return false;
+        }
         if (tasks.isUntouched(workspace, task, tasks.STRESS)) {
             await open(file);
             vscode.window.showInformationMessage('Write the stress set of the task, then start the stress test again.');
@@ -468,7 +478,11 @@ async function libraryTests(): Promise<void> {
     await inTerminal(workspace, 'tests', testsCommand(workspace), {});
 }
 
-/** Runs a command of the project to its end, with a notification that can stop it. */
+/**
+ * Runs a command of the project to its end, with a notification that can stop it. It is over when its
+ * program has ended and what it printed is read, which is waited for no longer than [DRAIN]: a program
+ * that outlives it, a build server for one, may keep its output open for as long as it likes.
+ */
 function execute(workspace: Workspace, title: string, command: string[]): Thenable<{ code: number | null; text: string }> {
     return vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title, cancellable: true }, (_, token) =>
         new Promise(resolve => {
@@ -488,14 +502,33 @@ function execute(workspace: Workspace, title: string, command: string[]): Thenab
                 stream?.setEncoding('utf8');
                 stream?.on('data', (chunk: string) => text += chunk);
             }
+            let over = false;
+            let draining: NodeJS.Timeout | undefined;
             process.on('error', error => {
+                if (over) {
+                    return;
+                }
+                over = true;
+                clearTimeout(draining);
                 stop.dispose();
                 resolve({ code: null, text: `Could not run ${command[0]}: ${error.message}` });
             });
-            process.on('close', code => {
+            const ended = (code: number | null) => {
+                if (over) {
+                    return;
+                }
+                over = true;
+                clearTimeout(draining);
                 stop.dispose();
+                // what still holds the output is not read any longer
+                process.stdout?.destroy();
+                process.stderr?.destroy();
                 resolve({ code: token.isCancellationRequested ? null : code, text });
+            };
+            process.on('exit', code => {
+                draining = setTimeout(() => ended(code), DRAIN);
             });
+            process.on('close', code => ended(code));
         }));
 }
 
@@ -566,19 +599,25 @@ async function submit(): Promise<void> {
         return;
     }
     const description = tasks.load(workspace, task);
-    let url = typeof description?.url === 'string' ? description.url : '';
-    if (!tasks.isWebAddress(url)) {
-        url = (await vscode.window.showInputBox({ prompt: 'The task has no URL yet. Its problem page:' }))?.trim() ?? '';
-        if (url === '') {
+    // the address as an address is written, whatever the description has: it is an argument of a program
+    let url = tasks.webAddress(typeof description?.url === 'string' ? description.url : '');
+    if (url === '') {
+        const entered = (await vscode.window.showInputBox({ prompt: 'The task has no URL yet. Its problem page:' }))?.trim() ?? '';
+        if (entered === '') {
             return;
         }
-        if (!tasks.isWebAddress(url)) {
-            vscode.window.showErrorMessage(`Not a web address: ${url}`);
+        url = tasks.webAddress(entered);
+        if (url === '') {
+            vscode.window.showErrorMessage(`Not a web address: ${entered}`);
             return;
         }
         if (description !== null) {
             description.url = url;
-            tasks.save(workspace, task, description);
+            try {
+                tasks.save(workspace, task, description);
+            } catch (error) {
+                report(error, `Could not keep the URL of ${task}`);
+            }
         }
     }
     const source = await submission(workspace, task);
@@ -592,8 +631,7 @@ async function submit(): Promise<void> {
     }
     try {
         const file = submissionCopy(workspace, source);
-        const command = [...splitArguments(workspace.settings.submitterCommand), url, workspace.settings.submitLanguage, file];
-        await inTerminal(workspace, `submit ${task}`, command, {});
+        await inTerminal(workspace, `submit ${task}`, submitterCommand(workspace, url, file), {});
     } catch (error) {
         report(error, 'Could not submit');
     }

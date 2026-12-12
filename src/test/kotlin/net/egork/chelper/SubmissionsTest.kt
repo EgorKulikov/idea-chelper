@@ -272,6 +272,14 @@ class SubmissionsTest : BasePlatformTestCase() {
             assertEquals(directory, jvm.workDirectory)
             assertEquals(mapOf("SUBMITTER_EVENTS" to "ask"), jvm.environment)
             assertEquals(Charsets.UTF_8, jvm.charset)
+            // the submitter is a command line: double quotes keep a word together, as in the arguments for
+            // the build, and what is told follows its words
+            val words = net.egork.chelper.actions.SubmitAction.submitterCommandLine(directory.path,
+                "\"my tools/submitter\" --profile \"second one\" it's", url, "kotlin", file)
+            assertEquals("my tools/submitter", words.exePath)
+            assertEquals(listOf("--profile", "second one", "it's", url, "kotlin", file), words.parametersList.list)
+            assertEquals(listOf("C:\\tools\\submitter.exe"), Submissions.command("C:\\tools\\submitter.exe"))
+            assertEquals(listOf(""), Submissions.command(""))
         } finally {
             directory.deleteRecursively()
         }
@@ -291,6 +299,13 @@ class SubmissionsTest : BasePlatformTestCase() {
             assertEquals(root.canonicalFile, line.workDirectory.canonicalFile)
             assertEquals(mapOf("SUBMITTER_EVENTS" to "ask"), line.environment)
             assertEquals(Charsets.UTF_8, line.charset)
+            // a command line here too, split the same way
+            File(root, "chelper.properties").writeText("language=python\nsubmitterCommand=wsl.exe \"my submitter\" -v\npythonSubmitLanguage=python3\n")
+            holder.forget()
+            val words = net.egork.chelper.rust.RustActions.submitterCommandLine(net.egork.chelper.rust.RustWorkspace.of(project)!!,
+                url, "build/chelper/1/main.py")
+            assertEquals("wsl.exe", words.exePath)
+            assertEquals(listOf("my submitter", "-v", url, "python3", "build/chelper/1/main.py"), words.parametersList.list)
         } finally {
             File(root, "tools").deleteRecursively()
             File(root, "chelper.properties").delete()
@@ -495,6 +510,54 @@ class SubmissionsTest : BasePlatformTestCase() {
         assertFalse(net.egork.chelper.submit.Web.submitterKnows("https://example.org/problem/1"))
     }
 
+    /**
+     * Every wait for a paste has its time: what looked like the question and went on to be another line
+     * does not use up the look at the question that comes after it, and the check that was made for it
+     * does not give up the wait that began later.
+     */
+    fun testEveryWaitForAPasteIsLookedAt() {
+        if (missing(test, Tools.noPython())) {
+            return
+        }
+        val submissions = Submissions(project)
+        submissions.sound = false
+        val directory = com.intellij.openapi.util.io.FileUtil.createTempDirectory("chelper-submitter", null)
+        try {
+            val go = File(directory, "go")
+            val script = File(directory, "submitter.py")
+            script.writeText("""
+                import os, sys, time
+                sys.stdout.write("Paste the JSON cookies array: ")
+                sys.stdout.flush()
+                while not os.path.exists(sys.argv[1]):
+                    time.sleep(0.05)
+                print("is what an old tool would say")
+                sys.stdout.write("Paste the JSON cookies array: ")
+                sys.stdout.flush()
+                sys.stdin.readline()
+                print("never")
+            """.trimIndent())
+            val checks = java.util.concurrent.CopyOnWriteArrayList<Runnable>()
+            submissions.afterPasteWait = { check -> checks.add(check) }
+            submissions.submit("A. Twice", "", GeneralCommandLine(Tools.python, script.path, go.path))
+            until("it is seen to wait for a paste") { checks.size == 1 }
+            go.writeText("")
+            until("it is seen to wait again") { checks.size == 2 }
+            // the check of the wait that was none is not about the one that is
+            checks[0].run()
+            assertEquals(Outcome.PENDING, submissions.submissions.single().outcome())
+            assertEquals(1, submissions.followed)
+            checks[1].run()
+            assertEquals(Outcome.FAILED, submissions.submissions.single().outcome())
+            assertEquals(SubmitterOutput.NOT_LOGGED_IN, submissions.submissions.single().status)
+            until("it is stopped") { submissions.followed == 0 }
+            assertEquals(2, checks.size)
+        } finally {
+            submissions.dispose()
+            directory.deleteRecursively()
+        }
+    }
+
     fun testSubmittersEndWithTheProject() {
         if (missing(test, Tools.noShell())) {
             return
@@ -608,7 +671,7 @@ class SubmissionsTest : BasePlatformTestCase() {
         submissions.loadState(copy)
 
         if (shell) {
-            // stopping a submission takes it away without a verdict; the history has a limit
+            // stopping a submission takes it away without a verdict
             var stopped: com.intellij.execution.process.OSProcessHandler? = null
             submissions.started = { _, handler -> stopped = handler }
             submissions.submit("E. Slow", "", GeneralCommandLine("sh", "-c", "exec sleep 60"))
@@ -622,14 +685,14 @@ class SubmissionsTest : BasePlatformTestCase() {
             assertTrue("its submitter is stopped", stopped!!.waitFor(15000))
             PlatformTestUtil.dispatchAllEventsInIdeEventQueue()
             assertEquals("a stopped submission stays as it was", Outcome.PENDING, slow.outcome())
-            repeat(205) { submissions.submit("F$it", "", GeneralCommandLine("sh", "-c", "exit 0")) }
-            assertEquals(200, submissions.submissions.size)
-            assertEquals("F204", submissions.submissions[0].task)
-            val end = System.currentTimeMillis() + 30000
-            while (submissions.submissions.any { !it.outcome().isFinal } && System.currentTimeMillis() < end) {
-                Thread.sleep(20)
-            }
         }
+        // the history has a limit: seen with a submitter that cannot be started, so that nothing is run for it
+        repeat(205) { submissions.submit("F$it", "", GeneralCommandLine("/no/such/submitter-binary")) }
+        assertEquals(200, submissions.submissions.size)
+        assertEquals("F204", submissions.submissions[0].task)
+        assertEquals("F5", submissions.submissions[199].task)
+        assertTrue(submissions.submissions.all { it.outcome() == Outcome.FAILED })
+        assertEquals(0, submissions.followed)
         submissions.clearFinished()
         assertTrue(submissions.submissions.isEmpty())
     }

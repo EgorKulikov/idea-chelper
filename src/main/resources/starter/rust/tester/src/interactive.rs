@@ -486,20 +486,24 @@ fn run_with_interactor(task: &Task, input: &Path, answer: &Path, output: &Path) 
     // as testlib has it: the test, a file for what the interactor wants to keep, the answer
     let kept = task.scratch.join("interactor.out");
     let answer_given = task.answer_given(answer);
+    // the program as the command names it: what is said of one that could not be started
+    let written;
     let mut interactor = match &task.interaction {
         Interaction::External(command) => {
-            let (program, arguments) = task.command(command, input, &kept, &answer_given);
+            let (program, arguments, name) = task.command(command, input, &kept, &answer_given);
+            written = name;
             let arguments: Vec<&OsStr> = arguments.iter().map(|argument| argument.as_os_str()).collect();
             Process::start_in(Some(&task.directory), &program, &arguments, Stream::Pipe, Stream::Pipe, Stream::Pipe)
         }
         Interaction::RunTwice(program) | Interaction::Interactor(program) => {
             let arguments: [&OsStr; 3] = [input.as_ref(), kept.as_ref(), answer_given.as_ref()];
+            written = program.display().to_string();
             Process::start(program, &arguments, Stream::Pipe, Stream::Pipe, Stream::Pipe)
         }
         _ => unreachable!("the task has no interactor"),
     };
-    if let Some(program) = &interactor.not_started {
-        return Verdict::new(Kind::WrongAnswer, format!("the interactor could not be started: {program}"));
+    if let Some(why) = &interactor.not_started {
+        return Verdict::new(Kind::WrongAnswer, format!("the interactor could not be started: {written} ({why})"));
     }
     let (sender, events) = std::sync::mpsc::channel();
     let from_interactor = interactor.take_output();
@@ -550,6 +554,11 @@ fn run_with_interactor(task: &Task, input: &Path, answer: &Path, output: &Path) 
     let mut gone: Option<Instant> = None;
     // a verdict that needs no more waiting
     let mut verdict: Option<Verdict> = None;
+    // The interactor has ended and did not accept: its wrong answer is the verdict, whatever the
+    // solution does from then on. A run that still goes on is given the end of its input, and
+    // `AFTER_END` from that moment (`cut_off`) to end; then it is stopped, and nothing is made of it.
+    let mut rejected = false;
+    let mut cut_off: Option<Instant> = None;
     loop {
         let event = if silent || next_asked {
             std::thread::sleep(Duration::from_millis(1));
@@ -589,7 +598,9 @@ fn run_with_interactor(task: &Task, input: &Path, answer: &Path, output: &Path) 
             let took = run.started.elapsed().as_millis() as u64;
             exited = Some(Instant::now());
             milliseconds += took;
-            if !run.solution.description.is_empty() {
+            if rejected {
+                // how a run ends after the interactor has rejected is nobody's failure
+            } else if !run.solution.description.is_empty() {
                 failed = Some(Kind::RuntimeError);
             } else if took > task.time_limit {
                 failed = Some(Kind::TimeLimit);
@@ -616,6 +627,8 @@ fn run_with_interactor(task: &Task, input: &Path, answer: &Path, output: &Path) 
         if interactor_ended && gone.is_none() {
             gone = Some(Instant::now());
         }
+        // known from here on: a run that is seen to end after this has ended after the interactor
+        rejected = interactor_ended && !interactor.description.is_empty();
         // all that the run printed and was read is with the interactor, or with nobody if the
         // interactor has ended
         let dealt = done.load(Ordering::SeqCst);
@@ -636,6 +649,7 @@ fn run_with_interactor(task: &Task, input: &Path, answer: &Path, output: &Path) 
                     ending = None;
                     exited = None;
                     read = None;
+                    cut_off = None;
                     continue;
                 }
             }
@@ -668,6 +682,18 @@ fn run_with_interactor(task: &Task, input: &Path, answer: &Path, output: &Path) 
                     Some(kind) => Verdict::new(kind, of_run(named(number), number, &run.solution.description)),
                     None => Verdict::new(Kind::WrongAnswer, "the interactor did not end after the solution had"),
                 });
+                break;
+            }
+        } else if rejected {
+            // the run goes on after the interactor said no: what the interactor printed last is
+            // passed on first, not waited for long if something it started still holds its output
+            if run.to_solution.is_some() && gone.is_some_and(|gone| gone.elapsed() > DRAIN) {
+                run.to_solution = None;
+            }
+            if run.to_solution.is_none() && cut_off.get_or_insert_with(Instant::now).elapsed() > AFTER_END {
+                // the usual solution that reads until there is nothing and never looks: no Time Limit
+                run.solution.stop();
+                milliseconds += run.started.elapsed().as_millis() as u64;
                 break;
             }
         } else if run.started.elapsed() > Duration::from_millis(task.kill_limit()) {
@@ -723,13 +749,13 @@ fn run_tool(task: &Task, command: &[String], input: &Path, answer: &Path) -> Ver
     let started = Instant::now();
     let kept = task.scratch.join("tool.out");
     let answer = task.answer_given(answer);
-    let (program, arguments) = task.command(command, input, &kept, &answer);
+    let (program, arguments, written) = task.command(command, input, &kept, &answer);
     let arguments: Vec<&OsStr> = arguments.iter().map(|argument| argument.as_os_str()).collect();
     let test = Stream::File(input.to_path_buf());
     // what it prints and what it says on the error stream come through one pipe, in their order
     let mut tool = Process::start_in(Some(&task.directory), &program, &arguments, test, Stream::Pipe, Stream::ToOutput);
-    if let Some(program) = &tool.not_started {
-        return Verdict::new(Kind::WrongAnswer, format!("the testing tool could not be started: {program}"));
+    if let Some(why) = &tool.not_started {
+        return Verdict::new(Kind::WrongAnswer, format!("the testing tool could not be started: {written} ({why})"));
     }
     // it is shown, and the end of it is the reason if the tool does not accept
     let printed = Arc::new(Mutex::new(LastLines::default()));

@@ -205,16 +205,19 @@ class Verdict:
         return self.kind + (" (" + self.message + ")" if self.message else "")
 
 
+# what is said of the signals that are the usual ends of a program that crashed
+SIGNALS = {11: " (segmentation fault)", 6: " (aborted)", 8: " (arithmetic error)", 9: " (killed)"}
+
+
 def description(code):
-    """How a program ended, if not well."""
+    """How a program ended, if not well: in the words the testers of the other languages have, see "The
+    words" of the contract."""
     if code == 0:
         return ""
     if code < 0:
-        try:
-            return "killed by " + signal.Signals(-code).name
-        except ValueError:
-            return "killed by signal %d" % -code
-    return "exit code " + (hex(code) if code > 0xFFFF else str(code))
+        return "signal %d%s" % (-code, SIGNALS.get(-code, ""))
+    # the way Windows says how a program crashed
+    return "exit code 0x%08X" % code if code >= 0x80000000 else "exit code %d" % code
 
 
 class Task:
@@ -627,8 +630,9 @@ def since(moment):
 
 
 def split_command(line, windows=os.name == "nt"):
-    """The arguments of a command line, split the way a shell splits it: quotes keep an argument together.
-    What is in single quotes is taken as it is. A backslash makes the next character an ordinary one, in
+    """The arguments of a command line, split the way a shell splits it, at the spaces and tabs and at
+    nothing else (a line end, or a space that is not the ASCII one, is a character of an argument): quotes
+    keep an argument together. What is in single quotes is taken as it is. A backslash makes the next character an ordinary one, in
     double quotes only a " or a backslash; on Windows, where paths are written with it, only a " ever."""
     arguments = []
     current = None
@@ -650,7 +654,7 @@ def split_command(line, windows=os.name == "nt"):
         elif character in "\"'":
             quote = character
             current = current or ""
-        elif character.isspace():
+        elif character in " \t":
             if current is not None:
                 arguments.append(current)
             current = None
@@ -669,8 +673,9 @@ PLACEHOLDER = re.compile(r"\{(?:input|output|answer|solution)\}")
 
 
 def external_command(task, input, answer, solution=None):
-    """The command of the externalInteractor of the task for a test. A testing tool is given the command
-    of the solution; an interactor that names none of the files gets them as testlib has it."""
+    """The command of the externalInteractor of the task for a test, and its program as the command names
+    it, which is what a message says. A testing tool is given the command of the solution; an interactor
+    that names none of the files gets them as testlib has it."""
     if task.external_problem:
         raise ValueError(task.external_problem)
     files = {"{input}": str(input), "{output}": str(task.scratch / "interactor.out"),
@@ -692,9 +697,10 @@ def external_command(task, input, answer, solution=None):
     # a program named with a path is looked for in the directory of the task, whatever the system makes of
     # a relative name; a bare name is looked for on the PATH. The command is run as it is written: a
     # Python program is "python3 interactor.py"
+    written = command[0]
     if any(separator in command[0] for separator in ("/", os.sep)):
         command[0] = str(task.directory / command[0])
-    return command
+    return command, written
 
 
 class Run:
@@ -719,6 +725,10 @@ class Run:
         self.delivered = False
         self.end_sent = False
         self.thread = None
+        # the run ended when the interactor had ended and not accepted: how it ended is nobody's failure
+        self.after_rejection = False
+        # the interactor has ended and not accepted, and the run, which goes on, has no more to read: since when
+        self.cut_off = None
 
     def milliseconds(self):
         return int(((self.ended or time.monotonic()) - self.started) * 1000)
@@ -755,6 +765,9 @@ class Dialogue:
         self.restarting = False
         # whether it is all over: what a program that would not end still says is nobody's business
         self.over = False
+        # what the interactor printed and nobody has looked at yet: it is read as it comes, always
+        self.inbox = queue.Queue()
+        self.reader = threading.Thread(target=self.read, daemon=True)
         self.talker = threading.Thread(target=self.talk, daemon=True)
         self.listener = threading.Thread(target=self.listen, daemon=True)
         self.writer = threading.Thread(target=self.deliver, daemon=True)
@@ -776,7 +789,10 @@ class Dialogue:
 
     def problem(self, run):
         """What is wrong with a run that has ended, as the verdict and what there is to say; None if it
-        ended well and in time. There is no next run after one that did not."""
+        ended well and in time. There is no next run after one that did not. Nothing is wrong with a run
+        that ended after the interactor had rejected: that wrong answer is the verdict then."""
+        if run.after_rejection:
+            return None
         if run.solution.returncode != 0:
             return Verdict.RUNTIME_ERROR, description(run.solution.returncode)
         if run.milliseconds() > self.task.time_limit:
@@ -834,6 +850,7 @@ class Dialogue:
                 if run.solution.poll() is None:
                     return False
                 run.ended = time.monotonic()
+                run.after_rejection = self.interactor.returncode not in (None, 0)
             if not run.sealed and (not run.thread.is_alive() or since(run.ended) > DRAIN * 1000):
                 self.seal(run)
                 if self.problem(run) and not run.asked:
@@ -892,8 +909,23 @@ class Dialogue:
                     except (OSError, AttributeError, ValueError):
                         pass
 
+    def read(self):
+        """What the interactor prints is read as it comes, whatever is being done with what it printed
+        before: an interactor that prints for the next run before it has read the last of this one is never
+        kept waiting by a pipe that is full."""
+        while True:
+            try:
+                data = os.read(self.interactor.stdout.fileno(), 4096)
+            except (OSError, ValueError):
+                break
+            if not data or self.over:
+                break
+            self.inbox.put(data)
+        self.inbox.put(None)
+
     def talk(self):
-        """What the interactor prints goes to the solution, but for the line that asks for the next run."""
+        """What the interactor printed goes to the solution, but for the line that asks for the next run:
+        what comes after that line waits here for the run to be started."""
         echo = Echo("< ", self.task.quiet)
 
         def forward(data):
@@ -904,10 +936,12 @@ class Dialogue:
         line_start = True
         while True:
             try:
-                data = os.read(self.interactor.stdout.fileno(), 4096)
-            except OSError:
-                break
-            if not data:
+                data = self.inbox.get(timeout=0.05)
+            except queue.Empty:
+                if self.over or self.silent:
+                    return
+                continue
+            if data is None:
                 break
             if self.over or self.silent:
                 return
@@ -987,6 +1021,7 @@ class Dialogue:
             self.listener.start()
             self.writer.start()
             self.start_run()
+            self.reader.start()
             self.talker.start()
             gone = None
             while not self.failure:
@@ -995,6 +1030,10 @@ class Dialogue:
                     self.out_of_time(run)
                     break
                 ended = has_ended(self.interactor)
+                if self.cut_short(run):
+                    # the wrong answer of the interactor, in the words it has for it: see below
+                    self.fail(Verdict.WRONG_ANSWER, None)
+                    break
                 if not self.talker.is_alive() or self.silent:
                     # the interactor has nothing more to say: the last run is given its time, and then the
                     # interactor is, if it is still there; no run is started any more
@@ -1028,18 +1067,19 @@ class Dialogue:
                     self.seal(run)
             self.interactor.wait()
             self.outbox.put(("close", True))
-            self.writer.join(DRAIN)
-            self.listener.join(DRAIN)
-            self.talker.join(DRAIN)
+            for thread in (self.writer, self.listener, self.talker):
+                # one that was never started, the solution having not been, cannot be waited for
+                if thread.ident is not None:
+                    thread.join(DRAIN)
             self.over = True
             if self.errors:
                 self.errors.close()
         verdict = Verdict(milliseconds=sum(run.milliseconds() for run in self.runs))
         last = self.runs[-1]
         slow = [run for run in self.runs if run.milliseconds() > task.time_limit]
-        if self.failure:
+        if self.failure and self.failure[1] is not None:
             verdict.kind, verdict.message = self.failure
-        elif self.interactor.returncode != 0:
+        elif self.failure or self.interactor.returncode != 0:
             # the interactor knows best: a solution it has stopped talking to may well have crashed after
             verdict.kind = Verdict.WRONG_ANSWER
             verdict.message = first_lines(self.said.decode("utf-8", "replace").strip()) or \
@@ -1057,7 +1097,8 @@ class Dialogue:
         well, the input of the interactor ends a time limit after the run, and at once after a run that
         did not; and then the interactor has AFTER_END to end."""
         if not self.watch(run):
-            return since(run.started) > limit
+            # a run that goes on after the interactor has rejected is not out of time: see cut_short
+            return self.interactor.returncode in (None, 0) and since(run.started) > limit
         if has_ended(self.interactor):
             return False
         passed = since(run.ended)
@@ -1069,6 +1110,19 @@ class Dialogue:
             if not run.asked and passed > self.task.time_limit:
                 self.end_input()
         return False
+
+    def cut_short(self, run):
+        """Whether the run still goes on AFTER_END after the interactor had ended and not accepted and the
+        run was given the end of its input: it is stopped then, and the verdict is the wrong answer of the
+        interactor, as it is whatever the solution does once the interactor has rejected. (The usual
+        solution that reads until nothing comes, and never looks whether anything did, is no Time Limit.)"""
+        if self.interactor.returncode in (None, 0) or self.watch(run):
+            return False
+        if run.cut_off is None:
+            if run.solution.stdin.closed:
+                run.cut_off = time.monotonic()
+            return False
+        return since(run.cut_off) > AFTER_END
 
     def out_of_time(self, run):
         if run.ended is None:
@@ -1087,7 +1141,8 @@ def run_dialogue(task, input, answer, output, solution=None):
     run printed is written to the output and checked; the output is not written otherwise."""
     if task.interaction == Task.EXTERNAL:
         try:
-            command, directory = external_command(task, input, answer), str(task.directory)
+            command, written = external_command(task, input, answer)
+            directory = str(task.directory)
         except (ValueError, IndexError) as error:
             return Verdict(Verdict.WRONG_ANSWER, "externalInteractor of task.json is not a command: %s" % error)
         environment = task.setters_environment()
@@ -1096,6 +1151,7 @@ def run_dialogue(task, input, answer, output, solution=None):
         # as testlib has it: the test, a file for what the interactor wants to keep, the answer
         program = task.run_twice if task.interaction == Task.RUN_TWICE else task.interactor
         command = task.command(program, input, task.scratch / "interactor.out", answer_given(task, answer))
+        written = command[0]
         directory = None
     twice = task.interaction == Task.RUN_TWICE
     pipes = dict(stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -1107,7 +1163,7 @@ def run_dialogue(task, input, answer, output, solution=None):
             interactor = launch(command, env=environment, cwd=directory, bufsize=0, **pipes)
     except OSError as error:
         return Verdict(Verdict.WRONG_ANSWER, "the interactor could not be started: %s (%s)"
-                       % (command[0], error.strerror or error))
+                       % (written, error.strerror or error))
     solution = solution or (task.command(task.main), task.environment, None)
     last_run = task.scratch / "last_run.out"
     verdict = Dialogue(task, interactor, last_run if twice else None, solution, twice).wait()
@@ -1126,7 +1182,7 @@ def run_dialogue(task, input, answer, output, solution=None):
 def run_tool(task, input, answer):
     """Runs the testing tool of the task, which starts the solution itself: this tool sees only what it prints."""
     try:
-        command = external_command(task, input, answer, task.command(task.main))
+        command, written = external_command(task, input, answer, task.command(task.main))
     except (ValueError, IndexError) as error:
         return Verdict(Verdict.WRONG_ANSWER, "externalInteractor of task.json is not a command: %s" % error)
     limit = 10 * task.time_limit + 10000
@@ -1167,7 +1223,7 @@ def run_tool(task, input, answer):
                                env=task.setters_environment(), cwd=str(task.directory))
     except OSError as error:
         return Verdict(Verdict.WRONG_ANSWER, "the testing tool could not be started: %s (%s)"
-                       % (command[0], error.strerror or error))
+                       % (written, error.strerror or error))
     shown = threading.Thread(target=show, args=(tool.stdout,), daemon=True)
     shown.start()
     try:
@@ -2215,9 +2271,10 @@ def action_submission(settings, name):
 def action_tests(settings):
     if settings.kept_tests is None:
         sys.exit("The project keeps no tasks as tests: enableUnitTests and testDirectory of chelper.properties say where")
-    # a kept task is a directory with a task.json; one whose solution is gone is said to be skipped
+    # a kept task is a directory with a task.json, and nothing else is: one whose solution is gone is said
+    # to be skipped, and a directory with a main.py and no task.json is not a task
     tasks = sorted(directory for directory in settings.kept_tests.iterdir()
-                   if (directory / "main.py").is_file() or (directory / "task.json").is_file()) \
+                   if (directory / "task.json").is_file()) \
         if settings.kept_tests.is_dir() else []
     failed = []
     skipped = []

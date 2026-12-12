@@ -33,7 +33,7 @@ directory of the task the case is about.
 The `cases` are walked in order. For each:
 
 1. with `create`, a task is created from `task` with that `name` and `interactive`, together with the
-   `interaction` (`RUN_TWICE`, `CUSTOM`, `EXTERNAL`) and its `command`, as New Task does: it is the
+   `interaction` (`NONE`, `CONSOLE`, `RUN_TWICE`, `CUSTOM`, `EXTERNAL`) and its `command`, as New Task does: it is the
    directory `create.directory`, nothing could not be done, and the solution is written. Without `create` the
    case is about the task of the case before it, and an `interaction` it names is set on that task, as Edit
    Task does: nothing could not be done either;
@@ -44,12 +44,21 @@ The `cases` are walked in order. For each:
 4. `input` is written as test 1 and `answer` as its answer; the text of `part.<language>` is written over the
    file of the part, which is there by then; the `files` are written into the directory of the task; `stale`
    is written as `1.out` of the tests of the task, the output an earlier run left. Nothing else is done about
-   `1.out` before the run: taking it away is the tester's;
-5. the task is run: with `passes` the run ends with 0 and test 1 is finished and not failed, without it
-   test 1 is failed and the run ends as a failed run of the language does (`failedRunEndsWithError` of the
-   first walk); either way what is printed has every text of `has` (the reasons are the ones `INTERACTION.md`
+   `1.out` before the run: taking it away is the tester's. With `outDirectory`, `1.out` is made a directory
+   with a file in it, which can be neither written nor taken away, and is removed again after the run;
+5. the task is run, with `typed` (nothing, if there is none) as its standard input, which then ends: with
+   `passes` the run ends with 0 and test 1 is finished and not failed, without it test 1 is failed and the
+   run ends as a failed run of the language does (`failedRunEndsWithError` of the first walk); either way
+   what is printed has every text of `has` and none of `lacks` (the reasons are the ones `INTERACTION.md`
    lists under "The words");
-6. with `out`, that is `1.out` of the tests of the task; with an `out` that is `null`, there is no `1.out`.
+6. with `out`, that is `1.out` of the tests of the task; with an `out` that is `null`, there is no `1.out`;
+7. with `gone`, the file of that name in the directory of the task has the id of a process, which is not
+   running any more (it is looked for for five seconds); with `seconds`, the run, the build of the task
+   included, took no longer than that.
+
+What a case sets stays for the cases after it that are about the same task: its test, its time limit, its
+files. `slow` marks a case that waits a limit out, for a walk that wants to leave such out; `jvm` marks a
+case that the tester of Java and Kotlin tasks takes too, see below.
 
 A case that `needs` a program that is not there (`<program> --version` does not run) is passed over, and
 so are the cases after it that are about the task it was to create. `python3`, as a need and as the first
@@ -63,13 +72,41 @@ task given the part of two runs as well, which is then the one that is used (a l
 has" says that the other is not: the testers word the rest of it differently); an interactor that asks for the
 next run when its input was ended already; an external interactor whose command has a quote that is not
 closed, one that cannot be started, and one that rejects with a reason; a testing tool that runs the solution
-itself and one that fails, neither of which leaves an output.
+itself and one that fails, neither of which leaves an output. Then the rest of "The words": an external
+interactor that accepts, also with its test named as `{in""put}`; one that rejects and says nothing, with 7
+and with 127, which is not "could not be started"; one whose reason is cut to 2000 characters; a line
+`##chelper next ` with a space at its end, which is data; an interactor that does not end after the solution
+has (half a second and two seconds more); one that rejects a solution that then never ends, whose Wrong
+Answer is the verdict; one that leaves a program behind that holds what it printed to, which is gone when
+the test has its verdict; a testing tool that rejects and prints nothing, and one that does not end and is
+stopped (the time limit is 100 ms, so after about eleven seconds). A classic task whose `1.out` cannot be
+written, and then can; and a task that is talked to in the console, run with what is `typed` and then the
+end of its input: a solution that ends well, and one that ends with the exit code 3.
+
+### The tasks kept as tests
+
+`interactions.kept` ends the walk: the project is told to keep tasks as tests in
+`languages.<language>.testDirectory` (`enableUnitTests`, `testDirectory`), every task of `tasks`, which the
+cases made, is archived with its tests, and `languages.<language>.command` is run in the root of the
+project. It ends with 0, and what it prints, colours apart, has every text of
+`languages.<language>.has`: the line of the task that is talked to in the console and is skipped, in the
+words every tester has, and the summary, which counts and names it. For C++ the tests are run by ctest,
+which shows what a test printed only if it failed: there it is ctest's list of the tests that did not run.
+
+### Java and Kotlin
+
+The tester of Java and Kotlin tasks has no project of this kind to walk, and is run on the cases that are
+marked `jvm`, the ones about a program of the setters: for each, the `command`, the `files` and the test
+the walk has by then are given to it with a solution that does what the solutions of this section do, and
+it `passes` or not, says every text of `has` (of `jvmHas`, where the case has one: this tester has no Time
+Limit) and none of `lacks`, and leaves no process of `gone`. That is `TesterTest.testTheCasesAllTestersShare`.
 
 ## Who runs it
 
-- the plugin, headless: `ScenarioTest` (`./gradlew test --tests '*ScenarioTest*'`), the interactions too;
-- the extension, in a real Visual Studio Code: `npm run integration` in `vscode/` (the walk of the task; the
-  interactions are there for it to walk the same way);
+- the plugin, headless: `ScenarioTest` (`./gradlew test --tests '*ScenarioTest*'`), the interactions too,
+  and `TesterTest` for the cases of the JVM tester;
+- the extension, in a real Visual Studio Code: `npm run integration` in `vscode/` (the walk of the task for the
+  three languages, and the interactions for Python, less the ones typed in the console);
 - the real IDEs (RustRover, CLion, PyCharm), up to a breakpoint in a debugger: `smoke/`.
 
 `docker/run.sh` runs all of them in a container with a display of its own, so that no window opens on

@@ -20,6 +20,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.LinkedBlockingQueue;
 
 /**
  * A program of the problem setters run against the solution: what {@link SolutionRunner#externalInteractor}
@@ -35,6 +37,9 @@ import java.util.Map;
  * <li>a run that was given the end of its input, the next one being asked for, and has not ended
  * {@link SolutionRunner#RUN_END_TIMEOUT} later never will: the test fails with "run N of the solution did
  * not end", a RunTime Error, there being no Time Limit among the verdicts here;</li>
+ * <li>once the interactor has ended without accepting, its wrong answer is the verdict: a run that still goes
+ * on is waited for for {@link SolutionRunner#PUMP_TIMEOUT} and no longer, also one that was given the end of
+ * its input because the next run was asked for, and what a run throws after that is no failure of its own;</li>
  * <li>an interactor that asks for the next run and ends while the run it ended is still finishing has that
  * run started all the same, within the same wait: it reads what the interactor printed after the line, and
  * is itself waited for that long;</li>
@@ -110,8 +115,8 @@ final class ExternalProgram {
             try {
                 process = builder.start();
             } catch (IOException e) {
-                return new Verdict(Verdict.VerdictType.WA, "the interactor could not be started: " + command.get(0)
-                        + " (" + e.getMessage() + ")");
+                return new Verdict(Verdict.VerdictType.WA, "the interactor could not be started: "
+                        + written(arguments, files, null).get(0) + " (" + e.getMessage() + ")");
             }
             return new Dialogue(runner, new Family(process)).see();
         } finally {
@@ -125,8 +130,8 @@ final class ExternalProgram {
     }
 
     /**
-     * The arguments of a command line, split the way a shell splits it: quotes keep an argument together.
-     * What is in single quotes is taken as it is. A backslash makes the next character an ordinary one, in
+     * The arguments of a command line, split the way a shell splits it, at the spaces and tabs: quotes keep
+     * an argument together. What is in single quotes is taken as it is. A backslash makes the next character an ordinary one, in
      * double quotes only a " or a backslash; on Windows, where paths are written with it, only a " ever.
      */
     static List<String> split(String line, boolean windows) {
@@ -153,7 +158,8 @@ final class ExternalProgram {
                 }
                 continue;
             }
-            if (Character.isWhitespace(c)) {
+            // at a space or a tab, and at nothing else: a line end is a character of an argument
+            if (c == ' ' || c == '\t') {
                 if (current != null) {
                     arguments.add(current.toString());
                 }
@@ -198,6 +204,21 @@ final class ExternalProgram {
      */
     static List<String> command(List<String> arguments, Map<String, String> files, List<String> solution,
                                 File directory) {
+        List<String> command = written(arguments, files, solution);
+        // a program named with a path is looked for in the directory of the task, whatever the system makes
+        // of a relative name; a bare name is looked for on the PATH
+        String program = command.get(0);
+        if ((program.indexOf('/') != -1 || program.indexOf(File.separatorChar) != -1) && !new File(program).isAbsolute()) {
+            command.set(0, new File(directory, program).getPath());
+        }
+        return command;
+    }
+
+    /**
+     * The command as it is written, the placeholders replaced: its first argument is the program as the
+     * command names it, which is what a message says of one that could not be started.
+     */
+    static List<String> written(List<String> arguments, Map<String, String> files, List<String> solution) {
         Map<String, String> values = new LinkedHashMap<String, String>(files);
         if (solution != null) {
             // as a part of an argument: the command as one string, as a shell would be given it
@@ -221,12 +242,6 @@ final class ExternalProgram {
         }
         if (solution == null && !named) {
             command.addAll(files.values());
-        }
-        // a program named with a path is looked for in the directory of the task, whatever the system makes
-        // of a relative name; a bare name is looked for on the PATH
-        String program = command.get(0);
-        if ((program.indexOf('/') != -1 || program.indexOf(File.separatorChar) != -1) && !new File(program).isAbsolute()) {
-            command.set(0, new File(directory, program).getPath());
         }
         return command;
     }
@@ -372,8 +387,12 @@ final class ExternalProgram {
         return (System.nanoTime() - moment) / 1000000;
     }
 
+    /**
+     * How a program that did not accept ended, in the words the other testers have: the way Windows says
+     * that a program crashed is an exit code of 0x80000000 or more, which is a negative number here.
+     */
     private static String exitCode(int status) {
-        return "exit code " + status;
+        return status < 0 ? String.format(Locale.ROOT, "exit code 0x%08X", status) : "exit code " + status;
     }
 
     /** One run of the solution in an interaction. */
@@ -391,6 +410,12 @@ final class ExternalProgram {
         volatile boolean inLine;
         /** Whether the interactor had ended already when the run was started: it asked for it before. */
         volatile boolean queued;
+        /** Whether all it printed is with the interactor, or with nobody: an interactor that has ended takes nothing. */
+        volatile boolean delivered;
+        /** Whether the line that ends it is, the next run having been asked for. */
+        volatile boolean endSent;
+        /** Whether the interactor had ended and not accepted when the run ended: how it ended is no failure then. */
+        volatile boolean afterRejection;
 
         Run(int number, SolutionRunner.Interaction interaction) {
             this.number = number;
@@ -398,8 +423,39 @@ final class ExternalProgram {
         }
     }
 
-    /** The solution and an interactor, with the tester between them. */
+    /** What the thread that writes to the interactor is told, see {@link Dialogue#deliver()}. */
+    private static final class Message {
+        /** A run printed this. */
+        static final int DATA = 0;
+        /** That was all the run printed. */
+        static final int READ = 1;
+        /** The line that ends the run. */
+        static final int END = 2;
+        /** The end of the input of the interactor. */
+        static final int CLOSE = 3;
+        /** The same, and nothing comes after it. */
+        static final int STOP = 4;
+        final int kind;
+        final Run run;
+        final byte[] data;
+
+        Message(int kind, Run run, byte[] data) {
+            this.kind = kind;
+            this.run = run;
+            this.data = data;
+        }
+    }
+
+    /**
+     * The solution and an interactor, with the tester between them. What a run prints is read by a thread of
+     * the run, which ends when the solution of the run has, and is written to the interactor by one thread
+     * of its own, in order: an interactor that does not read holds up that thread only, and the watch that
+     * is kept on it goes on. What the interactor prints is read by a thread that does nothing else, always,
+     * and passed on by another, which is the one that waits when the next run is asked for.
+     */
     private static final class Dialogue {
+        /** The end of what the interactor printed. */
+        private static final byte[] NOTHING_MORE = new byte[0];
         private final SolutionRunner runner;
         private final Family family;
         private final Process process;
@@ -412,7 +468,18 @@ final class ExternalProgram {
         private volatile Run current;
         /** Whether the next run was asked for and is not started yet: the run before it is waited for. */
         private volatile boolean restarting;
+        /** What is to be written to the interactor, in the order it is. */
+        private final BlockingQueue<Message> outbox = new LinkedBlockingQueue<Message>();
+        /** What the interactor printed and nobody has looked at yet. */
+        private final BlockingQueue<byte[]> inbox = new LinkedBlockingQueue<byte[]>();
+        /** Whether the input of the interactor was ended, and when. */
+        private volatile boolean closed;
+        private volatile long closedAt;
+        /** When the interactor was first seen to have ended without accepting; 0 if it was not. */
+        private volatile long rejectedAt;
         private final Thread talker;
+        private final Thread reader;
+        private final Thread writer;
 
         Dialogue(SolutionRunner runner, Family family) {
             this.runner = runner;
@@ -427,6 +494,20 @@ final class ExternalProgram {
                 }
             }, "Interactor to solution");
             talker.setDaemon(true);
+            reader = new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    read();
+                }
+            }, "What the interactor prints");
+            reader.setDaemon(true);
+            writer = new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    deliver();
+                }
+            }, "Solution to interactor");
+            writer.setDaemon(true);
         }
 
         private String name(Run run, String message) {
@@ -455,47 +536,116 @@ final class ExternalProgram {
                 public void run() {
                     hear(run);
                 }
-            }, "Solution to interactor");
+            }, "What the solution prints");
             run.thread.setDaemon(true);
             current = run;
             run.thread.start();
         }
 
-        /** What a run of the solution prints goes to the interactor. */
+        /**
+         * What a run of the solution prints is read and handed on for the interactor. This ends when the
+         * solution of the run has, whatever the interactor has taken by then: that is when the run has ended.
+         */
         private void hear(Run run) {
             byte[] buffer = new byte[8192];
-            boolean listening = true;
             try {
                 int read;
                 while ((read = run.interaction.fromSolution.read(buffer)) != -1) {
                     if (read > 0) {
                         run.inLine = buffer[read - 1] != '\n';
+                        outbox.add(new Message(Message.DATA, run, Arrays.copyOf(buffer, read)));
                     }
-                    // an interactor that has ended is not listening: the solution prints on all the same
-                    listening = listening && send(buffer, read);
                 }
             } catch (IOException ignored) {
             }
-            // the solution has ended: the end of what it prints comes after it has thrown, if it has
-            run.failed = runner.thrown() != null;
+            // the solution has ended: the end of what it prints comes after it has thrown, if it has. What
+            // it does once the interactor has rejected is not its failure: that wrong answer is the verdict
+            run.afterRejection = rejected();
+            run.failed = runner.thrown() != null && !run.afterRejection;
             run.endedAt = System.nanoTime();
             run.ended = true;
+            outbox.add(new Message(Message.READ, run, null));
             if (run.failed) {
                 // it will print no more, and there is no next run after this one
-                close(toInteractor);
+                outbox.add(new Message(Message.CLOSE, run, null));
             }
         }
 
-        private boolean send(byte[] data, int length) {
-            try {
-                synchronized (toInteractor) {
-                    toInteractor.write(data, 0, length);
-                    toInteractor.flush();
+        /**
+         * Writes to the interactor what the runs printed, the lines that end them, and the end of it all, to
+         * the end: nothing is left out because it took long. An interactor that does not read holds up this
+         * thread only, and one that has ended takes nothing.
+         */
+        private void deliver() {
+            boolean taking = true;
+            while (true) {
+                Message message;
+                try {
+                    message = outbox.take();
+                } catch (InterruptedException e) {
+                    return;
                 }
+                if (message.kind == Message.DATA) {
+                    taking = taking && write(message.data);
+                } else if (message.kind == Message.READ) {
+                    message.run.delivered = true;
+                } else if (message.kind == Message.END) {
+                    // the line is a line of its own, also after a run that did not end its last one
+                    String line = (message.run.inLine ? "\n" : "") + END + "\n";
+                    taking = taking && write(line.getBytes(StandardCharsets.ISO_8859_1));
+                    message.run.endSent = true;
+                } else {
+                    taking = false;
+                    close(toInteractor);
+                    if (!closed) {
+                        closedAt = System.nanoTime();
+                        closed = true;
+                    }
+                    if (message.kind == Message.STOP) {
+                        return;
+                    }
+                }
+            }
+        }
+
+        private boolean write(byte[] data) {
+            try {
+                toInteractor.write(data);
+                toInteractor.flush();
                 return true;
             } catch (IOException e) {
                 return false;
             }
+        }
+
+        /** The interactor is given the end of its input, after what is still on its way to it. */
+        private void endInput() {
+            synchronized (lock) {
+                if (!late) {
+                    late = true;
+                    outbox.add(new Message(Message.CLOSE, null, null));
+                }
+            }
+        }
+
+        /** Whether the interactor has ended and did not accept: that is the verdict, whatever comes after. */
+        private boolean rejected() {
+            return !process.isAlive() && process.exitValue() != 0;
+        }
+
+        /**
+         * Whether the interactor ended without accepting {@link SolutionRunner#PUMP_TIMEOUT} ago: a run that
+         * was given the end of its input and still goes on then is not waited for any more, and nothing
+         * is made of it.
+         */
+        private boolean cutShort() {
+            if (!rejected()) {
+                return false;
+            }
+            if (rejectedAt == 0) {
+                rejectedAt = System.nanoTime();
+            }
+            return since(rejectedAt) > SolutionRunner.PUMP_TIMEOUT;
         }
 
         private void close(OutputStream stream) {
@@ -517,39 +667,65 @@ final class ExternalProgram {
             }
         }
 
-        /** What the interactor prints goes to the solution, but for the line that asks for the next run. */
-        private void talk() {
+        /**
+         * What the interactor prints is read as it comes, whatever is being done with what it printed before:
+         * an interactor that prints for the next run before it has read the last of this one is never kept
+         * waiting by a pipe that is full.
+         */
+        private void read() {
             InputStream source = process.getInputStream();
             byte[] buffer = new byte[8192];
-            // a byte is a character here, so that whatever the interactor prints is passed on as it is
-            String pending = "";
-            boolean lineStart = true;
             try {
                 int read;
                 while ((read = source.read(buffer)) != -1) {
-                    pending += new String(buffer, 0, read, StandardCharsets.ISO_8859_1);
-                    int end;
-                    while ((end = pending.indexOf('\n')) != -1) {
-                        String line = pending.substring(0, end);
-                        pending = pending.substring(end + 1);
-                        if (lineStart && isNext(line)) {
-                            if (!nextRun()) {
-                                return;
-                            }
-                        } else {
-                            forward(line + "\n");
-                        }
-                        lineStart = true;
-                    }
-                    // a line that is not whole yet is sent on as it is, unless it may become the one that is not
-                    if (!pending.isEmpty() && !(lineStart && (NEXT.startsWith(pending) || isNext(pending)))) {
-                        forward(pending);
-                        pending = "";
-                        lineStart = false;
+                    if (read > 0) {
+                        inbox.add(Arrays.copyOf(buffer, read));
                     }
                 }
             } catch (IOException ignored) {
                 // the interactor was stopped
+            }
+            inbox.add(NOTHING_MORE);
+        }
+
+        /**
+         * What the interactor printed goes to the solution, but for the line that asks for the next run:
+         * what came after that line waits here for the run to be started.
+         */
+        private void talk() {
+            // a byte is a character here, so that whatever the interactor prints is passed on as it is
+            String pending = "";
+            boolean lineStart = true;
+            while (true) {
+                byte[] data;
+                try {
+                    data = inbox.take();
+                } catch (InterruptedException e) {
+                    return;
+                }
+                if (data == NOTHING_MORE) {
+                    break;
+                }
+                pending += new String(data, StandardCharsets.ISO_8859_1);
+                int end;
+                while ((end = pending.indexOf('\n')) != -1) {
+                    String line = pending.substring(0, end);
+                    pending = pending.substring(end + 1);
+                    if (lineStart && isNext(line)) {
+                        if (!nextRun()) {
+                            return;
+                        }
+                    } else {
+                        forward(line + "\n");
+                    }
+                    lineStart = true;
+                }
+                // a line that is not whole yet is sent on as it is, unless it may become the one that is not
+                if (!pending.isEmpty() && !(lineStart && (NEXT.startsWith(pending) || isNext(pending)))) {
+                    forward(pending);
+                    pending = "";
+                    lineStart = false;
+                }
             }
             if (!pending.isEmpty()) {
                 forward(pending);
@@ -600,6 +776,10 @@ final class ExternalProgram {
                 if (failure != null) {
                     return false;
                 }
+                // the interactor has rejected meanwhile: that is the verdict, and the run has had its time
+                if (cutShort()) {
+                    return false;
+                }
                 // a run that makes nothing of the end of its input is not waited for for ever
                 if (since(asked) > SolutionRunner.RUN_END_TIMEOUT) {
                     fail(Verdict.VerdictType.RTE, SolutionRunner.didNotEnd(run.number));
@@ -610,10 +790,24 @@ final class ExternalProgram {
                 fail(Verdict.VerdictType.RTE, name(run, "the solution failed"));
                 return false;
             }
-            // the line is a line of its own, also after a run that did not end its last one; an interactor
+            if (run.afterRejection && runner.thrown() != null) {
+                // it threw after the interactor had rejected: no failure of its own, and no next run
+                return false;
+            }
+            // The line that ends the run, after all the run printed: written by the thread that writes to
+            // the interactor, so that one that does not read it is seen not to, see overdue. An interactor
             // that has ended does not take it
-            byte[] line = ((run.inLine ? "\n" : "") + END + "\n").getBytes(StandardCharsets.ISO_8859_1);
-            send(line, line.length);
+            outbox.add(new Message(Message.END, run, null));
+            while (!run.endSent) {
+                if (failure != null) {
+                    return false;
+                }
+                try {
+                    Thread.sleep(1);
+                } catch (InterruptedException e) {
+                    return false;
+                }
+            }
             synchronized (lock) {
                 if (failure != null) {
                     return false;
@@ -631,27 +825,27 @@ final class ExternalProgram {
         }
 
         /**
-         * Whether the interactor has had its time after the run. A run that has ended well with no next one
-         * asked for leaves the interactor a time limit to ask, and then its input ends.
+         * Whether the interactor has had its time after the run. Once the solution of the run has ended,
+         * the interactor has a time limit and {@link #PATIENCE} to take what the run printed, and the line
+         * that ends it if the next run was asked for; with none asked for after a run that ended well, its
+         * input ends a time limit after the run, and at once after a run that threw; and then it has
+         * {@link #PATIENCE} to end.
          */
         private boolean overdue(Run run) {
             if (!run.ended) {
                 return false;
             }
             long passed = since(run.endedAt);
-            if (run.failed) {
-                return passed > PATIENCE;
+            if (!(run.delivered && (run.endSent || !run.asked))) {
+                return passed > TIME_LIMIT + PATIENCE;
             }
-            if (passed <= TIME_LIMIT) {
-                return false;
+            if (closed) {
+                return since(closedAt) > PATIENCE;
             }
-            synchronized (lock) {
-                if (!run.asked && !late) {
-                    late = true;
-                    close(toInteractor);
-                }
+            if (!run.asked && !run.failed && passed > TIME_LIMIT) {
+                endInput();
             }
-            return !run.asked && passed > TIME_LIMIT + PATIENCE;
+            return false;
         }
 
         private void outOfTime(Run run) {
@@ -669,6 +863,8 @@ final class ExternalProgram {
                 synchronized (lock) {
                     startRun();
                 }
+                writer.start();
+                reader.start();
                 talker.start();
                 // the interactor decides: when it has ended the test is over, whatever the solution is doing
                 while (process.isAlive() && failure == null) {
@@ -695,7 +891,7 @@ final class ExternalProgram {
                     close(current.interaction.toSolution);
                 }
                 Run last = current;
-                if (last.queued && failure == null) {
+                if (last.queued && failure == null && !rejected()) {
                     // it was started when the interactor had ended, and has what the interactor left it to
                     // read: it is given the time a run has to end
                     last.thread.join(SolutionRunner.RUN_END_TIMEOUT);
@@ -710,7 +906,8 @@ final class ExternalProgram {
                 family.stop();
             }
             int status = process.waitFor();
-            close(toInteractor);
+            // by the thread that writes there: nothing is closed under a write that waits
+            outbox.add(new Message(Message.STOP, null, null));
             String reason = said.text().trim();
             Verdict failed = failure;
             if (failed != null) {
@@ -765,8 +962,8 @@ final class ExternalProgram {
             try {
                 process = builder.start();
             } catch (IOException e) {
-                return new Verdict(Verdict.VerdictType.WA, "the testing tool could not be started: " + command.get(0)
-                        + " (" + e.getMessage() + ")");
+                return new Verdict(Verdict.VerdictType.WA, "the testing tool could not be started: "
+                        + written(arguments, files, relay).get(0) + " (" + e.getMessage() + ")");
             }
             final Family family = new Family(process);
             // what the tool prints is shown, and the end of it is the reason of its verdict: the last three

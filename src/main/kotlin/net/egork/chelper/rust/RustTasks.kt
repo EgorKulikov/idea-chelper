@@ -31,7 +31,16 @@ object RustTasks {
     /** More tests than this in a description is not a task: something else was sent to the port. */
     const val MAX_TESTS = 100
 
-    /** Crate name for a task: lower case letters, digits and underscores. */
+    /** A name from outside is not taken whole: this many characters of it are the name of the task. */
+    const val MAX_NAME = 64
+
+    /** The names Windows keeps for its devices, with any extension: no file or directory can have one. */
+    private val DEVICES = setOf("con", "prn", "aux", "nul") + (1..9).map { "com$it" } + (1..9).map { "lpt$it" }
+
+    /**
+     * Crate name for a task: lower case letters, digits and underscores, [MAX_NAME] of them at most, and
+     * not the name of a device of Windows, which gets `task_` before it.
+     */
     fun taskName(name: String): String {
         val res = StringBuilder()
         for (c in name) {
@@ -49,7 +58,8 @@ object RustTasks {
         if (res.isEmpty()) {
             res.append("task_").append(Random.nextInt(65536))
         }
-        return res.toString()
+        val cut = res.toString().take(MAX_NAME)
+        return if (cut.lowercase() in DEVICES) "task_$cut" else cut
     }
 
     /** A task description in the format Competitive Companion sends. */
@@ -219,8 +229,7 @@ object RustTasks {
     /**
      * Creates the crate of a task from the templates of the workspace and adds it to the workspace members.
      * If the task is there already, nothing changes.
-     */
-    /**
+     *
      * @param interaction how the task is interacted with, as New Task says it: a part to make, or the command
      * of a program. It is no part of the description: a description comes from the browser too, and what a
      * page sends must not become a command that is run. What could not be done about it does not undo the
@@ -264,6 +273,10 @@ object RustTasks {
             (workspace.language == Language.CPP && isTakenTarget(name)) || isPartName(workspace, name)) {
             // a name that is only in the way of the build is no task
             if (manifest.any { it.contains("\"${workspace.member(name)}\"") } || Files.exists(workspace.taskDirectory(name))) {
+                // a line of the manifest with nothing behind it is no task either
+                if (!Files.exists(workspace.taskDirectory(name))) {
+                    throw IOException("Cargo.toml lists the task ${workspace.member(name)}, which has no directory: remove that line")
+                }
                 // what an archive could not delete is no task, and is not taken for one silently
                 if (isLeftover(workspace, name)) {
                     throw leftover(workspace, name)
@@ -300,7 +313,7 @@ object RustTasks {
 
         val interactive = task.get("interactive").asBoolean
         val interactiveText = template(if (interactive) "interactive" else "classic")
-        val site = task.string("group").split(' ').firstOrNull()?.lowercase() ?: "default"
+        val site = task.string("group").split(' ').first().lowercase()
         var solve = (if (site.matches(Regex("[a-z0-9_-]+"))) template("sites/$site") else null)
             ?: required("sites/default")
         val invoke = template(when (task.string("testType")) {
@@ -450,8 +463,11 @@ object RustTasks {
      * Whether a task of that name would have the name of a part of another: where the parts of a Rust task
      * are programs, the checker of the task a is the program a_checker.
      */
-    private fun isPartName(workspace: RustWorkspace, name: String): Boolean =
-        workspace.processTester && RustTaskSettings.parts(workspace).any { name.endsWith("_$it") }
+    private fun isPartName(workspace: RustWorkspace, name: String): Boolean = partNamed(workspace, name) != null
+
+    /** The part a task of that name would have the name of, see [isPartName]: the first of them by name. */
+    private fun partNamed(workspace: RustWorkspace, name: String): String? =
+        if (!workspace.processTester) null else RustTaskSettings.parts(workspace).firstOrNull { name.endsWith("_$it") }
 
     /** Where the sources of the tasks that are kept as tests are: the examples of the crate the tests are of. */
     private fun keptSources(tests: Path): Path = tests.toAbsolutePath().parent.resolve("examples")
@@ -624,8 +640,9 @@ object RustTasks {
      * `<task>_<module>.rs`, the parts that are programs under the name they have, `<task>_<part>.rs`, and
      * the parts of a C++ or Python task as `<task>_<part>.<ext>`. Then, for Rust, every other file of
      * src, as `<task>_<file name>`, listed as `src/<file name>`, and every other regular file of the task
-     * directory, as `<task>_<file name>` too. A name that is taken by then is not kept. Directories are
-     * not kept.
+     * directory, as `<task>_<file name>` too. Directories are not kept.
+     *
+     * @throws IOException if two files of the task would be archived under one name
      */
     private fun keptFiles(workspace: RustWorkspace, name: String, declared: Set<String>): List<Kept> {
         val extension = workspace.sourceExtension
@@ -667,15 +684,15 @@ object RustTasks {
                 }
             }
         }
-        val taken = HashSet<String>()
-        taken.add(name + extension)
-        taken.add("$name.json")
-        result.forEach { taken.add(it.name) }
         val files = regularFiles(directory).filter { it !in own }.map { Kept(directory.resolve(it), "${name}_$it", it) }
-        for (file in others + files) {
-            if (taken.add(file.name)) {
-                result.add(file)
-            }
+        result.addAll(others)
+        result.addAll(files)
+        // no file is archived over another: the one of src (a source, or a file of it) is named first
+        val named = HashMap<String, Kept>()
+        for (file in result) {
+            val other = named.put(file.name, file) ?: continue
+            fun path(kept: Kept) = directory.relativize(kept.file).toString().replace('\\', '/')
+            throw IOException("its files ${path(other)} and ${path(file)} would be archived under one name: rename one of them")
         }
         return result
     }
@@ -736,6 +753,9 @@ object RustTasks {
         val directory = workspace.taskDirectory(name)
         // the test a task becomes is moved only once the archive is written and the workspace has forgotten the task
         var move: Pair<Path, Path>? = null
+        // what goes to the directory of the tests, written once the archive is; and what was made there by then
+        var toTests: (() -> Unit)? = null
+        val made = ArrayList<Path>()
         if (mode != Archive.DELETE) {
             // ---- 1. everything that can be found out is found out before anything is written ----
             val main = lines(workspace.mainFile(name))
@@ -780,7 +800,11 @@ object RustTasks {
                 val tests = workspace.libraryTests
                     ?: throw IOException("The project does not say where tasks are kept as tests: switch that on " +
                         "in the project settings")
-                if (Files.exists(tests.resolve(name)) || Files.exists(keptSources(tests).resolve("$name.rs"))) {
+                // every name that is written there: the example, the parts next to it, the directory of the tests
+                val written = listOf(tests.resolve(name), keptSources(tests).resolve("$name.rs")) +
+                    RustTaskSettings.parts(workspace).filter { RustTaskSettings.hasPart(workspace, name, it) }
+                        .map { keptSources(tests).resolve(RustTaskSettings.partFile(workspace, name, it).fileName.toString()) }
+                if (written.any { Files.exists(it) }) {
                     throw IOException("it cannot be archived with tests: there is a test called $name already. " +
                         "Archive it without them")
                 }
@@ -832,16 +856,21 @@ object RustTasks {
             }
             Files.writeString(path.resolve("$name.json"), GSON.toJson(description) + "\n")
 
-            // ---- 3. what goes to the directory of the tests; nothing of the task is moved yet ----
+            // ---- 3. what goes to the directory of the tests; nothing of the task is moved yet. Nothing
+            // that is written there was there, and each is noted before it is made: see the roll back ----
+            toTests = {
             if (example != null) {
                 val tests = workspace.libraryTests!!
                 val sources = keptSources(tests)
                 Files.createDirectories(sources)
+                made.add(tests.resolve(name))
                 Files.createDirectories(tests.resolve(name))
+                made.add(sources.resolve("$name.rs"))
                 Files.writeString(sources.resolve("$name.rs"), example + "\n")
                 for (part in RustTaskSettings.parts(workspace)) {
                     if (RustTaskSettings.hasPart(workspace, name, part)) {
                         val file = RustTaskSettings.partFile(workspace, name, part)
+                        made.add(sources.resolve(file.fileName.toString()))
                         Files.copy(file, sources.resolve(file.fileName.toString()))
                     }
                 }
@@ -866,11 +895,13 @@ object RustTasks {
             if (test != null) {
                 val tests = workspace.libraryTests!!
                 Files.createDirectories(tests)
+                made.add(tests.resolve("$name.rs"))
                 Files.writeString(tests.resolve("$name.rs"), test)
                 move = directory.resolve("tests") to tests.resolve(name)
             }
             if (kept != null) {
                 // the task as it is: its sources, its description and its tests, less what a run left
+                made.add(kept)
                 Files.createDirectories(kept.resolve("tests"))
                 Files.newDirectoryStream(directory).use { stored ->
                     for (file in stored) {
@@ -889,16 +920,41 @@ object RustTasks {
                     }
                 }
             }
+            }
         }
-        // ---- 4. the workspace forgets the task before its files go: a directory that cannot be deleted
-        // whole must not be left as a member that has no manifest. Its line is found the way it is when a
-        // task is created: the one that names the member.
-        if (rust) {
-            val manifest = root.resolve("Cargo.toml")
-            writeLines(manifest, lines(manifest).filter { !it.contains("\"${workspace.member(name)}\"") })
+        // the text of the manifest before the task was taken off it, and whether its tests were moved
+        var listed: String? = null
+        var moved = false
+        try {
+            toTests?.invoke()
+            // ---- 4. the workspace forgets the task before its files go: a directory that cannot be deleted
+            // whole must not be left as a member that has no manifest. Its line is found the way it is when a
+            // task is created: the one that names the member.
+            if (rust) {
+                val manifest = root.resolve("Cargo.toml")
+                val before = Files.readString(manifest)
+                val left = lines(manifest).filter { !it.contains("\"${workspace.member(name)}\"") }
+                listed = before
+                writeLines(manifest, left)
+            }
+            // ---- 5. the tests of the task become the tests of the test it became ----
+            move?.let { (from, to) ->
+                Files.move(from, to)
+                moved = true
+            }
+        } catch (e: Exception) {
+            // The task is put back as it was, to be archived again: its tests where they were, its line in
+            // the manifest, and nothing of it among the tests. The archive that was written may stay.
+            // What cannot be put back is left: the error that is told is the one that stopped the archive.
+            if (moved) {
+                move?.let { (from, to) -> attempt { Files.move(to, from) } }
+            }
+            listed?.let { text -> attempt { Files.writeString(root.resolve("Cargo.toml"), text) } }
+            for (path in made.reversed()) {
+                attempt { deleteRecursively(path) }
+            }
+            throw e
         }
-        // ---- 5. the tests of the task become the tests of the test it became ----
-        move?.let { (from, to) -> Files.move(from, to) }
         // ---- 6. the directory of the task ----
         if (mode == Archive.DELETE) {
             deleteRecursively(directory)
@@ -910,6 +966,13 @@ object RustTasks {
         } catch (e: Exception) {
             listOf("the task was archived, but its directory could not be deleted: ${e.message ?: e.toString()}; " +
                 "delete ${shown(workspace, directory)} yourself")
+        }
+    }
+
+    private inline fun attempt(action: () -> Unit) {
+        try {
+            action()
+        } catch (ignored: Exception) {
         }
     }
 
@@ -1014,6 +1077,11 @@ object RustTasks {
         }
         if (workspace.language == Language.CPP && isTakenTarget(name)) {
             throw IOException("a task cannot be called $name in this project: rename the file")
+        }
+        // the rule of a new task: where the parts are programs, the name of one is not the name of a task
+        partNamed(workspace, name)?.let { part ->
+            throw IOException("a task cannot be called $name in this project: it is the name of the $part of a task " +
+                "${name.removeSuffix("_$part")}; rename the file")
         }
         val templates = workspace.templates
         fun required(path: String): String =
@@ -1133,8 +1201,11 @@ object RustTasks {
         }
         // a command of the archive is run on this machine when the task is: the user is to know of it
         val command = description.string("externalInteractor").trim()
-        return Restored(name, stored != null, if (command.isEmpty()) emptyList() else
-            listOf("the task runs a program of its own as its interactor: $command"))
+        // and so are arguments the archive gives to cargo, or to what builds the task in its place
+        val arguments = description.string("cargoArguments").trim()
+        return Restored(name, stored != null, listOfNotNull(
+            if (command.isEmpty()) null else "the task runs a program of its own as its interactor: $command",
+            if (arguments.isEmpty()) null else "the task has arguments for cargo of its own: $arguments"))
     }
 
     private fun deleteRecursively(path: Path) {

@@ -29,8 +29,11 @@ pub struct Process {
     pub exit_code: i32,
     /// Empty for a program that ended well, otherwise how it ended.
     pub description: String,
-    /// For a program that could not be started: the program and, in brackets, what the system said.
+    /// For a program that could not be started: what the system said.
     pub not_started: Option<String>,
+    /// A program that is not of the project, see `start_in`: how it ended is said in the words
+    /// every tester has, with nothing of Rust in them.
+    foreign: bool,
     /// For a program that is not of the project: it and the programs it starts, stopped together.
     /// Gone once the program has ended: the group was stopped then, and is not named after that.
     group: Option<Group>,
@@ -59,7 +62,8 @@ impl Process {
             finished: true,
             exit_code: -1,
             description: format!("it could not be started: {} ({})", program.display(), why),
-            not_started: Some(format!("{} ({})", program.display(), why)),
+            not_started: Some(why),
+            foreign: directory.is_some(),
             group: None,
             merged: None,
         };
@@ -79,7 +83,8 @@ impl Process {
                 }
             };
         }
-        Process { child: Some(child), finished: false, exit_code: -1, description: String::new(), not_started: None, group, merged }
+        let foreign = directory.is_some();
+        Process { child: Some(child), finished: false, exit_code: -1, description: String::new(), not_started: None, foreign, group, merged }
     }
 
     fn spawn(
@@ -181,7 +186,7 @@ impl Process {
         };
         match status {
             Ok(None) => return false,
-            Ok(Some(status)) => (self.exit_code, self.description) = describe(status),
+            Ok(Some(status)) => (self.exit_code, self.description) = describe(status, self.foreign),
             Err(_) => self.description = "it was lost".to_string(),
         }
         self.finished = true;
@@ -218,8 +223,10 @@ impl Drop for Process {
     }
 }
 
-/// The exit code of a program that has ended and, unless it ended well, how it ended.
-fn describe(status: ExitStatus) -> (i32, String) {
+/// The exit code of a program that has ended and, unless it ended well, how it ended: the words
+/// are the ones the testers of the other languages have, see "The words" of the contract. A
+/// program of the project is a Rust one, and 101 is how one that panicked ends.
+fn describe(status: ExitStatus, foreign: bool) -> (i32, String) {
     #[cfg(unix)]
     {
         use std::os::unix::process::ExitStatusExt;
@@ -239,7 +246,7 @@ fn describe(status: ExitStatus) -> (i32, String) {
         // the way Windows says how a program crashed
         Some(code) if (code as u32) >= 0x8000_0000 => (code, format!("exit code 0x{:08X}", code as u32)),
         // how a Rust program that panicked ends
-        Some(101) => (101, "exit code 101, a panic".to_string()),
+        Some(101) if !foreign => (101, "exit code 101, a panic".to_string()),
         Some(code) => (code, format!("exit code {code}")),
         None => (-1, "it was stopped".to_string()),
     }

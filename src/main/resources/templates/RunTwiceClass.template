@@ -38,7 +38,11 @@ public class %InteractorClass% implements Interactor {
         // the second run, the solution started anew, reads "second" and what the first run printed
         String header = "second\n";
         if (MULTI_TEST) {
-            header += new StringTokenizer(test).nextToken() + "\n";
+            // the first token of the test; a test with nothing in it has none, and none is sent
+            StringTokenizer tokens = new StringTokenizer(test, " \t\n\r\f");
+            if (tokens.hasMoreTokens()) {
+                header += tokens.nextToken() + "\n";
+            }
         }
         solution = runner.run();
         solution.toSolution.write((header + first).getBytes(StandardCharsets.UTF_8));

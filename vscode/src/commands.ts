@@ -132,6 +132,15 @@ export interface RunOptions {
 }
 
 /**
+ * What a run of a task is asked for, as a text: two requests with the same one ask for the same run, and
+ * the second of them can take what the first comes to. A stress run, the task as it is, or those of its
+ * stored tests, in whatever order they were named.
+ */
+export function requestKey(options: RunOptions): string {
+    return options.stress ? 'stress' : options.tests === undefined ? 'task' : 'tests:' + [...new Set(options.tests)].sort().join(',');
+}
+
+/**
  * What the tester of a task is told through its environment: to report, and then either that this is a
  * stress run, or which tests to run, or which tests are switched off.
  */
@@ -178,6 +187,16 @@ export function testsLeft(workspace: Workspace, task: string, isLeftOut: (test: 
 /** The sites the submitter tool knows; for the rest the submission is copied to the clipboard. */
 export const SUBMITTER_SITES = new Set(['codeforces', 'codechef', 'ucup', 'eolymp', 'toph', 'yandex', 'uoj', 'kattis',
     'atcoder', 'luogu', 'kep', 'repovive', 'yosupo', 'doj', 'samcoding']);
+
+/**
+ * What submits a file: the submitter of the project, which is a command line, so that a program can be given
+ * arguments of its own (`wsl submitter`), with the address of the task, the language and the file after
+ * them, each one argument. A setting that names nothing is the tool by its name.
+ */
+export function submitterCommand(workspace: Workspace, url: string, file: string): string[] {
+    const submitter = splitArguments(workspace.settings.submitterCommand);
+    return [...(submitter.length === 0 ? ['submitter'] : submitter), url, workspace.settings.submitLanguage, file];
+}
 
 /** Where the build of the project keeps what it makes: a copy of a submission goes under it. */
 export function builtDirectory(workspace: Workspace): string {

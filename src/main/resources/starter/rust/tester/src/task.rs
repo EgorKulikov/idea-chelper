@@ -238,8 +238,9 @@ const SOLUTION: &str = "{solution}";
 /// command of a program of the problem setters.
 const FILES: [&str; 3] = ["{input}", "{output}", "{answer}"];
 
-/// Splits a command line the way a POSIX shell does: at the whitespace that is not between
-/// quotes. Between single quotes everything is as it is written; between double quotes a
+/// Splits a command line the way a POSIX shell does: at the spaces and tabs (and at nothing
+/// else: a line end or a space that is not the ASCII one is a character of an argument) that are
+/// not between quotes. Between single quotes everything is as it is written; between double quotes a
 /// backslash makes the `"` or `\` after it an ordinary character and is one itself before anything
 /// else; outside quotes it makes the character after it, whatever that is, an ordinary one. On
 /// Windows, where it is a part of every path, a backslash is an ordinary character except before
@@ -272,7 +273,7 @@ pub fn split_command(line: &str) -> Result<Vec<String>, String> {
         } else if c == '\'' || c == '"' {
             quote = Some(c);
             begun = true;
-        } else if c.is_whitespace() {
+        } else if c == ' ' || c == '\t' {
             if begun {
                 arguments.push(std::mem::take(&mut argument));
                 begun = false;
@@ -295,7 +296,8 @@ impl Task {
     /// The command of a program of the problem setters for a test: its program and its arguments
     /// with the placeholders replaced. A command that names none of the three files is given
     /// them at its end, the way an interactor is started, unless it is a testing tool.
-    pub fn command(&self, command: &[String], input: &Path, kept: &Path, answer: &Path) -> (PathBuf, Vec<OsString>) {
+    /// The third is the program as the command names it, which is what a message says.
+    pub fn command(&self, command: &[String], input: &Path, kept: &Path, answer: &Path) -> (PathBuf, Vec<OsString>, String) {
         let files = [input, kept, answer];
         let tool = matches!(self.interaction, Interaction::Tool(_));
         let named = command.iter().any(|argument| FILES.iter().any(|file| argument.contains(file)));
@@ -326,12 +328,13 @@ impl Task {
             arguments.extend(files.iter().map(|file| file.as_os_str().to_os_string()));
         }
         let mut program = PathBuf::from(arguments.remove(0));
+        let written = program.to_string_lossy().into_owned();
         // a program named by a path is in the directory of the task; a bare name is looked for
         // where programs are
         if program.is_relative() && program.components().count() > 1 {
             program = self.directory.join(program);
         }
-        (program, arguments)
+        (program, arguments, written)
     }
 }
 

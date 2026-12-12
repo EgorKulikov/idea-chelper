@@ -89,18 +89,26 @@ public class SubmitAction extends CHelperAction {
             return;
         }
         String language = "kt".equals(source.getExtension()) ? data.kotlinSubmitLanguage : data.javaSubmitLanguage;
-        GeneralCommandLine commandLine = submitterCommandLine(project.getBasePath(), data.submitterCommand, task.url,
+        final GeneralCommandLine commandLine = submitterCommandLine(project.getBasePath(), data.submitterCommand, task.url,
                 language, VfsUtilCore.virtualToIoFile(source).getPath());
-        Submissions.Companion.of(project).submit(task.name, task.url, commandLine);
+        final Task submitted = task;
+        // the submitter is a program that is started: not on the UI thread
+        com.intellij.openapi.application.ApplicationManager.getApplication().executeOnPooledThread(
+                () -> Submissions.Companion.of(project).submit(submitted.name, submitted.url, commandLine));
     }
 
     /**
      * How the submitter is run for a submission: {@code <submitter> <address of the problem> <language> <file>}
-     * in the directory of the project, told that what it has to ask it can ask the IDE.
+     * in the directory of the project, told that what it has to ask it can ask the IDE. The submitter is a
+     * command line, see {@link Submissions#command}: the three follow what it is split into.
      */
     public static GeneralCommandLine submitterCommandLine(String directory, String submitter, String url, String language,
                                                           String file) {
-        return new GeneralCommandLine(submitter, url, language, file)
+        java.util.List<String> command = new java.util.ArrayList<>(Submissions.command(submitter));
+        command.add(url);
+        command.add(language);
+        command.add(file);
+        return new GeneralCommandLine(command)
                 .withWorkDirectory(directory)
                 .withCharset(StandardCharsets.UTF_8)
                 .withEnvironment(Submissions.EVENTS_VARIABLE, Submissions.EVENTS);

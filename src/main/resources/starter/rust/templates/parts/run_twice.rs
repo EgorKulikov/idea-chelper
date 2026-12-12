@@ -71,8 +71,10 @@ fn main() {
     // the second run
     send(b"second");
     if MULTI_TEST {
-        if let Some(count) = test.first() {
-            send(count.trim_ascii());
+        // the first token of the test; a test with nothing in it has none, and none is sent
+        let mut tokens = test.iter().flat_map(|line| line.split(u8::is_ascii_whitespace));
+        if let Some(count) = tokens.find(|token| !token.is_empty()) {
+            send(count);
         }
     }
     for line in &printed {

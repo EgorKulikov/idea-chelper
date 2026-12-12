@@ -177,11 +177,15 @@ class ScenarioTest : JavaCodeInsightFixtureTestCase() {
     }
 
     /** Runs the task the way the IDE does: the command and the environment of its run configuration. */
-    private fun run(workspace: RustWorkspace, task: String, tools: Map<String, String>, stress: Boolean = false): Ran {
+    private fun run(workspace: RustWorkspace, task: String, tools: Map<String, String>, stress: Boolean = false,
+                    typed: String = ""): Ran {
         val configuration = RustSupport.configuration(project, task, false).configuration as RustTaskConfiguration
         return execute(configuration.cargoCommand(workspace, true), root,
-            configuration.testerEnvironment(workspace, null, stress) + tools)
+            configuration.testerEnvironment(workspace, null, stress) + tools, typed)
     }
+
+    /** What a tool printed, without the colours it printed it in. */
+    private fun plain(output: String) = output.replace(Regex("\u001B\\[[0-9;]*m"), "")
 
     private fun walk(language: Language, tools: Map<String, String>) {
         val data = scenario.getAsJsonObject("languages").getAsJsonObject(language.id)
@@ -350,8 +354,38 @@ class ScenarioTest : JavaCodeInsightFixtureTestCase() {
             // The output of an earlier run is not taken away here: every tester does that itself when the
             // test starts. A case can leave one there to see that it goes.
             case.get("stale")?.let { File(tests, "1.out").writeText(it.asString) }
+            // a directory where the output of the test would be, with a file in it: it cannot be written, nor taken away
+            val blocked = case.get("outDirectory")?.asBoolean == true
+            if (blocked) {
+                File(tests, "1.out").delete()
+                File(tests, "1.out").mkdirs()
+                File(tests, "1.out/in the way").writeText("")
+            }
 
-            val ran = run(workspace, task!!, tools)
+            val started = System.nanoTime()
+            val ran = run(workspace, task!!, tools, typed = case.get("typed")?.asString ?: "")
+            val took = TimeUnit.NANOSECONDS.toSeconds(System.nanoTime() - started)
+            if (blocked) {
+                File(tests, "1.out").deleteRecursively()
+            }
+            // a program that was to be gone with the run: stopped here if it is not, and then that is the failure
+            case.get("gone")?.let {
+                val file = File(path(data.get("taskDirectory").asString), it.asString)
+                assertTrue("$what wrote ${it.asString}:\n${ran.output}", file.isFile)
+                val left = ProcessHandle.of(file.readText().trim().toLong())
+                val until = System.currentTimeMillis() + 5000
+                while (left.isPresent && left.get().isAlive && System.currentTimeMillis() < until) {
+                    Thread.sleep(20)
+                }
+                val there = left.isPresent && left.get().isAlive
+                if (there) {
+                    left.get().destroyForcibly()
+                }
+                assertFalse("$what: the program that was left behind is still running\n${ran.output}", there)
+            }
+            case.get("seconds")?.let {
+                assertTrue("$what took $took s, and has ${it.asLong}:\n${ran.output}", took <= it.asLong)
+            }
             val finished = ran.output.contains("##teamcity[testFinished name='Test 1'")
             val failed = ran.output.contains("##teamcity[testFailed name='Test 1'")
             if (case.get("passes").asBoolean) {
@@ -362,6 +396,9 @@ class ScenarioTest : JavaCodeInsightFixtureTestCase() {
             for (has in case.get("has")?.let { strings(it.asJsonArray) } ?: emptyList()) {
                 assertTrue("$what says $has:\n${ran.output}", ran.output.contains(has))
             }
+            for (lacks in case.get("lacks")?.let { strings(it.asJsonArray) } ?: emptyList()) {
+                assertFalse("$what does not say $lacks:\n${ran.output}", ran.output.contains(lacks))
+            }
             case.get("out")?.let {
                 if (it.isJsonNull) {
                     assertFalse("$what leaves no 1.out:\n${ran.output}", File(tests, "1.out").exists())
@@ -369,6 +406,36 @@ class ScenarioTest : JavaCodeInsightFixtureTestCase() {
                     assertEquals("$what\n${ran.output}", it.asString, text(File(tests, "1.out")))
                 }
             }
+        }
+        kept(language, tools, workspace, section.getAsJsonObject("kept"))
+    }
+
+    /**
+     * The tasks of the interactions that are kept as tests, and the `tests` action of the project, which
+     * runs them: the one that is talked to in the console is not run, and that is said, in the words every
+     * tester has for it, and in the summary.
+     */
+    private fun kept(language: Language, tools: Map<String, String>, workspace: RustWorkspace, section: JsonObject) {
+        val what = "${language.id}, the tasks kept as tests"
+        val data = section.getAsJsonObject("languages").getAsJsonObject(language.id)
+        val tasks = strings(section.getAsJsonArray("tasks"))
+        if (missing("$test: $what", tasks.firstOrNull { !workspace.hasTask(it) }?.let { "the case that makes $it was passed over" })) {
+            return
+        }
+        workspace.settings.enableUnitTests = true
+        workspace.settings.testDirectory = data.get("testDirectory").asString
+        workspace.settings.save(root.toPath())
+        project.getService(RustWorkspace.Holder::class.java).forget()
+        val testing = RustWorkspace.of(project)!!
+        assertTrue(what, RustTasks.canArchiveWithTests(testing))
+        for (task in tasks) {
+            assertEquals("$what: $task", emptyList<String>(), RustTasks.archive(testing, task, RustTasks.Archive.SOLUTION_AND_TESTS))
+        }
+        val ran = execute(Tools.local(strings(data.getAsJsonArray("command"))), root, tools)
+        val output = plain(ran.output)
+        assertEquals("$what\n$output", 0, ran.code)
+        for (has in strings(data.getAsJsonArray("has"))) {
+            assertTrue("$what says $has:\n$output", output.contains(has))
         }
     }
 

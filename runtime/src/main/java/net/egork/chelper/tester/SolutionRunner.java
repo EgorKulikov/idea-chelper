@@ -298,11 +298,11 @@ public final class SolutionRunner {
         }
         String header = "second\n";
         if (multiNumber) {
-            StringTokenizer tokens = new StringTokenizer(test);
-            if (!tokens.hasMoreTokens()) {
-                return new Verdict(Verdict.VerdictType.WA, "the test does not start with the number of test cases");
+            // the first token of the test; a test with nothing in it has none, and none is sent
+            StringTokenizer tokens = new StringTokenizer(test, " \t\n\r\f");
+            if (tokens.hasMoreTokens()) {
+                header += tokens.nextToken() + "\n";
             }
-            header += tokens.nextToken() + "\n";
         }
         String second = exchange(header + first);
         if (failure != null) {

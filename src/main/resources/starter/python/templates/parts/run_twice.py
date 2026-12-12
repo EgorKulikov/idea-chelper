@@ -11,6 +11,7 @@
 #
 # As it is, the first run reads "first" and the test, and the second one "second" and what the first
 # run printed. Change it to what the statement says.
+import re
 import sys
 
 # whether the test starts with the number of test cases: the second run is then given it too,
@@ -43,8 +44,10 @@ def main():
         # the first run failed or took too long: there is no second one
         sys.exit("the first run was not ended with ##chelper end")
     print("second")
-    if MULTI_TEST and test:
-        print(test[0])
+    # the first token of the test; a test with nothing in it has none, and none is sent
+    count = re.search(r"[^ \t\n\r\f]+", "\n".join(test))
+    if MULTI_TEST and count:
+        print(count.group())
     for line in printed:
         print(line)
     sys.stdout.flush()

@@ -111,11 +111,18 @@ class ArchiveRulesTest : JavaCodeInsightFixtureTestCase() {
         assertFalse(File(root, "archive").exists())
         File(directory, "src/checker.rs").delete()
 
+        // D3: two files that would be one file of the archive are not reduced to one
+        assertEquals("its files src/data.txt and data.txt would be archived under one name: rename one of them",
+            refused("two files of one name") { RustTasks.archive(workspace, "a_sum", RustTasks.Archive.SOLUTION) })
+        assertFalse(File(root, "archive").exists())
+        assertTrue(File(root, "Cargo.toml").readText().contains("\"tasks/a_sum\","))
+        File(directory, "data.txt").delete()
+
         assertEquals(emptyList<String>(), RustTasks.archive(workspace, "a_sum", RustTasks.Archive.SOLUTION))
         val archive = folder()
         assertEquals(listOf("a_sum.json", "a_sum.rs", "a_sum_checker.rs", "a_sum_data.txt", "a_sum_extra.rs", "a_sum_helper.rs",
             "a_sum_notes.txt", "a_sum_tester.rs", "a_sum_zeta.txt"), files(archive))
-        // of two files of one name the one of src is kept; the list is in alphabetical order
+        // the list is in alphabetical order
         assertEquals("[\"notes.txt\",\"src/data.txt\",\"src/extra.rs\",\"src/tester.rs\",\"src/zeta.txt\"]", listed(File(archive, "a_sum.json")))
         assertEquals("of src\n", File(archive, "a_sum_data.txt").readText())
         assertEquals("// declared nowhere\r\n", File(archive, "a_sum_extra.rs").readText())
@@ -314,6 +321,185 @@ class ArchiveRulesTest : JavaCodeInsightFixtureTestCase() {
         assertEquals(listOf("the task runs a program of its own as its interactor: python3 judge.py {input}"), restored.notices)
         assertTrue(File(root, "tasks/a_sum/judge.py").isFile)
         assertEquals("python3 judge.py {input}", RustTaskSettings.read(workspace, "a_sum").externalInteractor)
+    }
+
+    /** A project that keeps tasks as tests, in the directory the starter of the language would have them in. */
+    private fun testing(language: Language, tests: String): RustWorkspace {
+        workspace(language)
+        File(root, "chelper.properties").appendText("enableUnitTests=true\ntestDirectory=$tests\n")
+        project.getService(RustWorkspace.Holder::class.java).forget()
+        return RustWorkspace.of(project)!!.also { assertTrue(RustTasks.canArchiveWithTests(it)) }
+    }
+
+    /** Whether a file can be closed to reading here: not on Windows, and not for root. */
+    private fun unreadable(file: File): Boolean {
+        file.setReadable(false, false)
+        return try {
+            file.readBytes()
+            file.setReadable(true, false)
+            false
+        } catch (e: java.io.IOException) {
+            true
+        }
+    }
+
+    private val already = "it cannot be archived with tests: there is a test called a_sum already. Archive it without them"
+
+    /** D1: every name an archive with tests writes among the tests is looked for before anything is written. */
+    fun testEveryNameAmongTheTestsIsChecked() {
+        val workspace = testing(Language.RUST, "algo_lib/tests")
+        RustTasks.create(workspace, RustTasks.parse(task))
+        RustTaskSettings.createPart(workspace, "a_sum", "checker")
+        val examples = File(root, "algo_lib/examples")
+        examples.mkdirs()
+        val taken = listOf(File(examples, "a_sum_checker.rs"), File(examples, "a_sum.rs"), File(root, "algo_lib/tests/a_sum"))
+        for (file in taken) {
+            file.writeText("// of somebody else\n")
+            assertEquals(file.name, already, refused(file.name) { RustTasks.archive(workspace, "a_sum", RustTasks.Archive.SOLUTION_AND_TESTS) })
+            assertFalse("nothing is written", File(root, "archive").exists())
+            assertEquals("// of somebody else\n", file.readText())
+            file.delete()
+            assertEquals(emptyList<String>(), taken.filter { it.exists() })
+            assertTrue(File(root, "Cargo.toml").readText().contains("\"tasks/a_sum\","))
+        }
+        // the example of a part the task does not have is nothing it would write
+        File(examples, "a_sum_interactor.rs").writeText("// of somebody else\n")
+        assertEquals(emptyList<String>(), RustTasks.archive(workspace, "a_sum", RustTasks.Archive.SOLUTION_AND_TESTS))
+        assertEquals(listOf("a_sum.rs", "a_sum_checker.rs", "a_sum_interactor.rs"), files(examples))
+    }
+
+    /** D2: an archive with tests that fails once it has written among the tests takes that away again. */
+    fun testAnArchiveThatFailsAmongTheTestsIsRolledBack() {
+        val workspace = testing(Language.RUST, "algo_lib/tests")
+        RustTasks.create(workspace, RustTasks.parse(task))
+        RustTaskSettings.createPart(workspace, "a_sum", "checker")
+        val manifest = File(root, "Cargo.toml")
+        val listed = manifest.readText()
+        val input = File(root, "tasks/a_sum/tests/1.in")
+        // a test that cannot be copied: the example, the part and the description are written by then
+        if (!missing("$test: a step among the tests that fails", if (unreadable(input)) null else "a file cannot be closed to reading here", true)) {
+            try {
+                refused("a test that cannot be read") { RustTasks.archive(workspace, "a_sum", RustTasks.Archive.SOLUTION_AND_TESTS) }
+            } finally {
+                input.setReadable(true, false)
+            }
+            assertFalse(File(root, "algo_lib/tests/a_sum").exists())
+            assertEquals("nothing of it among the examples", emptyList<String>(),
+                File(root, "algo_lib/examples").list()!!.filter { it.startsWith("a_sum") })
+            assertEquals(listed, manifest.readText())
+            assertTrue(workspace.hasTask("a_sum") && File(root, "tasks/a_sum/src/bin/a_sum_checker.rs").isFile)
+            // the copies in the folder of the contest may stay
+            assertTrue(File(folder(), "a_sum.rs").isFile)
+        }
+        // a manifest that cannot be rewritten: everything among the tests is written by then
+        manifest.setWritable(false, false)
+        val closed = try {
+            java.nio.file.Files.writeString(manifest.toPath(), listed)
+            false
+        } catch (e: java.io.IOException) {
+            true
+        }
+        if (!missing("$test: a manifest that cannot be rewritten", if (closed) null else "a file cannot be closed to writing here", true)) {
+            try {
+                refused("a manifest that cannot be written") { RustTasks.archive(workspace, "a_sum", RustTasks.Archive.SOLUTION_AND_TESTS) }
+            } finally {
+                manifest.setWritable(true, false)
+            }
+            assertFalse(File(root, "algo_lib/tests/a_sum").exists())
+            assertEquals(emptyList<String>(), File(root, "algo_lib/examples").list()!!.filter { it.startsWith("a_sum") })
+            assertEquals(listed, manifest.readText())
+            assertTrue(workspace.hasTask("a_sum"))
+        }
+        manifest.setWritable(true, false)
+        // the task is as it was, and is archived again
+        assertEquals(emptyList<String>(), RustTasks.archive(workspace, "a_sum", RustTasks.Archive.SOLUTION_AND_TESTS))
+        assertEquals(listOf("task.json", "tests"), files(File(root, "algo_lib/tests/a_sum")))
+        assertEquals(listOf("a_sum.rs", "a_sum_checker.rs"), files(File(root, "algo_lib/examples")).filter { it.startsWith("a_sum") })
+        assertFalse(manifest.readText().contains("tasks/a_sum"))
+    }
+
+    /** D2 where a task is kept as it is: what was copied of it goes again. */
+    fun testAKeptTaskThatCannotBeCopiedWholeIsNotKept() {
+        val workspace = testing(Language.PYTHON, "library_tests")
+        RustTasks.create(workspace, RustTasks.parse(task))
+        val input = File(root, "tasks/a_sum/tests/1.in")
+        if (missing(test, if (unreadable(input)) null else "a file cannot be closed to reading here", true)) {
+            return
+        }
+        try {
+            refused("a test that cannot be read") { RustTasks.archive(workspace, "a_sum", RustTasks.Archive.SOLUTION_AND_TESTS) }
+        } finally {
+            input.setReadable(true, false)
+        }
+        assertFalse(File(root, "library_tests/a_sum").exists())
+        assertTrue(workspace.hasTask("a_sum"))
+        assertEquals(emptyList<String>(), RustTasks.archive(workspace, "a_sum", RustTasks.Archive.SOLUTION_AND_TESTS))
+        assertEquals(listOf("main.py", "task.json", "tests"), files(File(root, "library_tests/a_sum")))
+    }
+
+    /** D4: a task the manifest lists and that has no directory is not there, and is not made over the line. */
+    fun testATaskThatIsOnlyALineOfTheManifest() {
+        val workspace = workspace(Language.RUST)
+        val manifest = File(root, "Cargo.toml")
+        manifest.writeText(manifest.readText().replace("members = [\n", "members = [\n    \"tasks/a_sum\",\n"))
+        assertTrue(manifest.readText().contains("\"tasks/a_sum\","))
+        val before = manifest.readText()
+        assertEquals("Cargo.toml lists the task tasks/a_sum, which has no directory: remove that line",
+            refused("a task over a line of the manifest") { RustTasks.create(workspace, RustTasks.parse(task)) })
+        assertFalse(File(root, "tasks/a_sum").exists())
+        assertEquals(before, manifest.readText())
+        manifest.writeText(before.replace("    \"tasks/a_sum\",\n", ""))
+        assertFalse(RustTasks.create(workspace, RustTasks.parse(task)).existed)
+    }
+
+    /** D5: Restore Task has the rule of New Task: where the parts are programs, the name of one is no name of a task. */
+    fun testARestoredTaskIsNotCalledAsAPartIs() {
+        val workspace = workspace(Language.RUST)
+        val archive = File(root, "archive/2026/01/2026.01.01 - Somewhere")
+        archive.mkdirs()
+        File(archive, "x_checker.rs").writeText("fn main() {}\n")
+        val manifest = File(root, "Cargo.toml").readText()
+        assertEquals("a task cannot be called x_checker in this project: it is the name of the checker of a task x; rename the file",
+            refused("a task called as a part is") { RustTasks.restore(workspace, File(archive, "x_checker.rs").toPath()) })
+        assertFalse(File(root, "tasks/x_checker").exists())
+        assertEquals(manifest, File(root, "Cargo.toml").readText())
+        // as New Task has it, which gives such a name a number
+        assertEquals("x_checker_2", RustTasks.create(workspace, RustTasks.parse(named("X Checker"))).task)
+    }
+
+    /** D6: a restored task that has arguments for cargo of its own says so, after what it says of its program. */
+    fun testARestoredTaskWithArgumentsOfItsOwnSaysSo() {
+        val workspace = workspace(Language.RUST)
+        RustTasks.create(workspace, RustTasks.parse(task), RustTaskSettings.Interaction.EXTERNAL, "python3 judge.py {input}")
+        val settings = RustTaskSettings.read(workspace, "a_sum")
+        settings.cargoArguments = "--config build.rustc-wrapper=\"x\""
+        assertEquals(emptyList<String>(), RustTaskSettings.write(workspace, "a_sum", settings))
+        RustTasks.archive(workspace, "a_sum", RustTasks.Archive.SOLUTION)
+        assertEquals(listOf("the task runs a program of its own as its interactor: python3 judge.py {input}",
+            "the task has arguments for cargo of its own: --config build.rustc-wrapper=\"x\""),
+            RustTasks.restore(workspace, File(folder(), "a_sum.rs").toPath()).notices)
+        // blank ones are none
+        val description = File(folder(), "a_sum.json")
+        RustTasks.archive(workspace, "a_sum", RustTasks.Archive.DELETE)
+        description.writeText(description.readText().replace("--config build.rustc-wrapper=\\\"x\\\"", "  ")
+            .replace("python3 judge.py {input}", ""))
+        assertTrue(description.readText(), description.readText().contains("\"cargoArguments\": \"  \""))
+        assertEquals(emptyList<String>(), RustTasks.restore(workspace, File(folder(), "a_sum.rs").toPath()).notices)
+    }
+
+    /** D7: a name from outside is cut, and is not the name of a device of Windows. */
+    fun testNamesFromOutside() {
+        assertEquals("a".repeat(64), RustTasks.taskName("A".repeat(80)))
+        assertEquals("ab_" + "c".repeat(61), RustTasks.taskName("ab " + "c".repeat(100)))
+        for (device in listOf("con", "PRN", "Aux", "nul", "COM1", "com9", "lpt1", "LPT9")) {
+            assertEquals("task_" + device.lowercase(), RustTasks.taskName(device))
+        }
+        // only the names themselves, as they are after the cut
+        assertEquals("com10", RustTasks.taskName("COM10"))
+        assertEquals("com0", RustTasks.taskName("com0"))
+        assertEquals("con_", RustTasks.taskName("con."))
+        assertEquals("console", RustTasks.taskName("Console"))
+        assertEquals("a_con", RustTasks.taskName("A. Con"))
     }
 
     /** The stress set of a task that was archived meanwhile is not made: its directory does not come back. */

@@ -65,6 +65,19 @@ class SubmitterOutput {
 
     /** Whether the tool has asked for cookies the way one that cannot ask a tool does: it then waits for ever. */
     var waitsForPaste = false
+        private set(value) {
+            if (value && !field) {
+                pasteWaits++
+            }
+            field = value
+        }
+
+    /**
+     * How many times the tool has started to wait for a paste, see [waitsForPaste]: what looked like the
+     * question and went on to be another line is taken back, and the question may follow it, in one piece
+     * of output even.
+     */
+    var pasteWaits = 0
         private set
 
     /** Whether [waitsForPaste] is set by a line that is not ended yet, and may still become another line. */

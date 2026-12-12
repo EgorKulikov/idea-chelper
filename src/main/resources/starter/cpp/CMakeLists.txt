@@ -11,7 +11,8 @@
 #
 # A task archived "with tests" is kept, with its tests, in the tests directory: there it goes on
 # being built, as test.<task>, and is a test of the project (ctest), which is how a change of the
-# library that breaks an old solution is seen.
+# library that breaks an old solution is seen. A kept task is a directory with a task.json: one
+# that has a main.cpp and no task.json is not one, and is neither built nor run.
 #
 # Where the directories are is what chelper.properties says, see tools/settings.cmake.
 #
@@ -110,6 +111,10 @@ if(CHELPER_TESTS)
     foreach(SOURCE ${CHELPER_TEST_MAINS})
         get_filename_component(DIRECTORY ${SOURCE} DIRECTORY)
         get_filename_component(TASK ${DIRECTORY} NAME)
+        if(NOT EXISTS ${DIRECTORY}/task.json)
+            # no task: other programs may live there too
+            continue()
+        endif()
         chelper_programs(test.${TASK} ${DIRECTORY})
         list(APPEND CHELPER_TEST_TARGETS test.${TASK} ${CHELPER_PART_TARGETS})
         add_test(NAME ${TASK}

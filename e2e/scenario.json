@@ -374,19 +374,19 @@
         },
         "interaction": "CUSTOM",
         "command": "",
-        "timeLimit": 500,
+        "timeLimit": 2000,
         "part": {
           "python": {
             "file": "tasks/{task}/interactor.py",
-            "text": "import sys\nimport time\n\n\ndef main():\n    with open(sys.argv[1]) as file:\n        n = int(file.read())\n    print(\"first\")\n    print(n, flush=True)\n    input()\n    # the solution has ended by now; one time limit later this program is given the end of its input\n    time.sleep(1.5)\n    try:\n        print(\"##chelper next\", flush=True)\n    except OSError:\n        pass\n\n\nif __name__ == \"__main__\":\n    main()\n"
+            "text": "import sys\nimport time\n\n\ndef main():\n    with open(sys.argv[1]) as file:\n        n = int(file.read())\n    print(\"first\")\n    print(n, flush=True)\n    input()\n    # the solution has ended by now; one time limit later this program is given the end of its input\n    time.sleep(3)\n    try:\n        print(\"##chelper next\", flush=True)\n    except OSError:\n        pass\n\n\nif __name__ == \"__main__\":\n    main()\n"
           },
           "cpp": {
             "file": "tasks/{task}/interactor.cpp",
-            "text": "#include <chrono>\n#include <fstream>\n#include <iostream>\n#include <thread>\n\nusing namespace std;\n\nint main(int argc, char** argv) {\n    if (argc < 2) {\n        return 3;\n    }\n    ifstream input(argv[1]);\n    long long n;\n    input >> n;\n    cout << \"first\\n\" << n << endl;\n    long long doubled;\n    cin >> doubled;\n    // the solution has ended by now; one time limit later this program is given the end of its input\n    this_thread::sleep_for(chrono::milliseconds(1500));\n    cout << \"##chelper next\" << endl;\n    return 0;\n}\n"
+            "text": "#include <chrono>\n#include <fstream>\n#include <iostream>\n#include <thread>\n\nusing namespace std;\n\nint main(int argc, char** argv) {\n    if (argc < 2) {\n        return 3;\n    }\n    ifstream input(argv[1]);\n    long long n;\n    input >> n;\n    cout << \"first\\n\" << n << endl;\n    long long doubled;\n    cin >> doubled;\n    // the solution has ended by now; one time limit later this program is given the end of its input\n    this_thread::sleep_for(chrono::milliseconds(3000));\n    cout << \"##chelper next\" << endl;\n    return 0;\n}\n"
           },
           "rust": {
             "file": "tasks/{task}/src/bin/{task}_interactor.rs",
-            "text": "use std::io::{BufRead, Write};\n\nfn main() {\n    let arguments: Vec<String> = std::env::args().collect();\n    let n: i64 = std::fs::read_to_string(&arguments[1]).unwrap().trim().parse().unwrap();\n    println!(\"first\\n{}\", n);\n    std::io::stdout().flush().unwrap();\n    let mut line = String::new();\n    std::io::stdin().lock().read_line(&mut line).unwrap();\n    // the solution has ended by now; one time limit later this program is given the end of its input\n    std::thread::sleep(std::time::Duration::from_millis(1500));\n    let mut out = std::io::stdout();\n    let _ = writeln!(out, \"##chelper next\");\n    let _ = out.flush();\n}\n"
+            "text": "use std::io::{BufRead, Write};\n\nfn main() {\n    let arguments: Vec<String> = std::env::args().collect();\n    let n: i64 = std::fs::read_to_string(&arguments[1]).unwrap().trim().parse().unwrap();\n    println!(\"first\\n{}\", n);\n    std::io::stdout().flush().unwrap();\n    let mut line = String::new();\n    std::io::stdin().lock().read_line(&mut line).unwrap();\n    // the solution has ended by now; one time limit later this program is given the end of its input\n    std::thread::sleep(std::time::Duration::from_millis(3000));\n    let mut out = std::io::stdout();\n    let _ = writeln!(out, \"##chelper next\");\n    let _ = out.flush();\n}\n"
           }
         },
         "passes": false,
@@ -408,7 +408,8 @@
         "has": [
           "Wrong Answer",
           "externalInteractor of task.json is not a command: no closing quotation"
-        ]
+        ],
+        "jvm": true
       },
       {
         "name": "an external interactor that cannot be started",
@@ -419,7 +420,8 @@
           "Wrong Answer",
           "the interactor could not be started: ",
           "chelper-no-such-interactor"
-        ]
+        ],
+        "jvm": true
       },
       {
         "name": "an external interactor that rejects",
@@ -437,7 +439,8 @@
         "passes": false,
         "has": [
           "the judge wanted 7, not 10"
-        ]
+        ],
+        "jvm": true
       },
       {
         "name": "a testing tool that runs the solution itself",
@@ -457,7 +460,8 @@
         "has": [
           "the tool is content with 10"
         ],
-        "out": null
+        "out": null,
+        "jvm": true
       },
       {
         "name": "a testing tool that fails",
@@ -479,8 +483,340 @@
           "the tool saw nothing it liked",
           "the tool is not content"
         ],
+        "out": null,
+        "jvm": true
+      },
+      {
+        "name": "an external interactor that accepts",
+        "interaction": "EXTERNAL",
+        "command": "python3 accepts.py {input}",
+        "files": [
+          {
+            "file": "accepts.py",
+            "text": "import sys\n\n# the test and nothing else: a command that names it gets nothing appended\nif len(sys.argv) != 2:\n    sys.exit(\"the judge was given %d arguments\" % (len(sys.argv) - 1))\nwith open(sys.argv[1]) as file:\n    n = int(file.read())\nprint(\"first\")\nprint(n, flush=True)\nreply = input().strip()\nif reply != str(2 * n):\n    sys.exit(\"the judge wanted %d, not %s\" % (2 * n, reply))\n"
+          }
+        ],
+        "needs": [
+          "python3"
+        ],
+        "jvm": true,
+        "passes": true,
+        "has": [
+          "> 10"
+        ]
+      },
+      {
+        "name": "a placeholder that has quotes inside it",
+        "interaction": "EXTERNAL",
+        "command": "python3 accepts.py {in\"\"put}",
+        "needs": [
+          "python3"
+        ],
+        "jvm": true,
+        "passes": true,
+        "has": [
+          "> 10"
+        ]
+      },
+      {
+        "name": "an external interactor that rejects and says nothing",
+        "interaction": "EXTERNAL",
+        "command": "python3 silent.py {input} 7",
+        "files": [
+          {
+            "file": "silent.py",
+            "text": "import sys\n\nwith open(sys.argv[1]) as file:\n    n = int(file.read())\nprint(\"first\")\nprint(n, flush=True)\ninput()\nsys.exit(int(sys.argv[2]))\n"
+          }
+        ],
+        "needs": [
+          "python3"
+        ],
+        "jvm": true,
+        "passes": false,
+        "has": [
+          "Wrong Answer",
+          "interactor: exit code 7"
+        ]
+      },
+      {
+        "name": "an external interactor that ends with the exit code 127",
+        "interaction": "EXTERNAL",
+        "command": "python3 silent.py {input} 127",
+        "needs": [
+          "python3"
+        ],
+        "jvm": true,
+        "passes": false,
+        "has": [
+          "Wrong Answer",
+          "interactor: exit code 127"
+        ],
+        "lacks": [
+          "could not be started"
+        ]
+      },
+      {
+        "name": "an external interactor whose reason is longer than 2000 characters",
+        "interaction": "EXTERNAL",
+        "command": "python3 wordy.py {input}",
+        "files": [
+          {
+            "file": "wordy.py",
+            "text": "import sys\n\nwith open(sys.argv[1]) as file:\n    n = int(file.read())\nprint(\"first\")\nprint(n, flush=True)\ninput()\n# 2000 characters end with the digits; what follows them is cut\nsys.exit(\"a\" * 1990 + \"0123456789\" + \"b\" * 500)\n"
+          }
+        ],
+        "needs": [
+          "python3"
+        ],
+        "jvm": true,
+        "passes": false,
+        "has": [
+          "Wrong Answer",
+          "0123456789..."
+        ],
+        "lacks": [
+          "0123456789b..."
+        ]
+      },
+      {
+        "name": "a line that is the request for the next run with a space at its end",
+        "interaction": "EXTERNAL",
+        "command": "python3 spaced.py {input}",
+        "files": [
+          {
+            "file": "spaced.py",
+            "text": "import sys\n\nwith open(sys.argv[1]) as file:\n    n = int(file.read())\n# the third line is data: the solution is not started again, and does not read it\nsys.stdout.write(\"first\\n%d\\n##chelper next \\n\" % n)\nsys.stdout.flush()\nreply = input().strip()\nif reply != str(2 * n):\n    sys.exit(\"the judge wanted %d, not %s\" % (2 * n, reply))\n"
+          }
+        ],
+        "needs": [
+          "python3"
+        ],
+        "jvm": true,
+        "passes": true,
+        "has": [
+          "< ##chelper next",
+          "> 10"
+        ],
+        "lacks": [
+          "--- run 2 ---"
+        ]
+      },
+      {
+        "name": "an external interactor that does not end after the solution has",
+        "interaction": "EXTERNAL",
+        "command": "python3 stays.py {input}",
+        "timeLimit": 500,
+        "files": [
+          {
+            "file": "stays.py",
+            "text": "import time\nimport sys\n\nwith open(sys.argv[1]) as file:\n    n = int(file.read())\nprint(\"first\")\nprint(n, flush=True)\ninput()\n# the solution has ended; this program does not, whatever its input does\ntime.sleep(60)\n"
+          }
+        ],
+        "needs": [
+          "python3"
+        ],
+        "jvm": true,
+        "passes": false,
+        "has": [
+          "Wrong Answer",
+          "the interactor did not end after the solution had"
+        ]
+      },
+      {
+        "name": "an external interactor that rejects, and a solution that then never ends",
+        "interaction": "EXTERNAL",
+        "command": "python3 enough.py {input}",
+        "timeLimit": 500,
+        "input": "77\n",
+        "files": [
+          {
+            "file": "enough.py",
+            "text": "import sys\n\nwith open(sys.argv[1]) as file:\n    n = int(file.read())\nprint(\"first\")\nprint(n, flush=True)\nsys.exit(\"the judge has seen enough\")\n"
+          }
+        ],
+        "needs": [
+          "python3"
+        ],
+        "jvm": true,
+        "passes": false,
+        "has": [
+          "Wrong Answer",
+          "the judge has seen enough"
+        ],
+        "lacks": [
+          "Time Limit"
+        ]
+      },
+      {
+        "name": "an external interactor that leaves a program behind",
+        "interaction": "EXTERNAL",
+        "command": "python3 leaves.py {input}",
+        "timeLimit": 2000,
+        "input": "5\n",
+        "files": [
+          {
+            "file": "leaves.py",
+            "text": "import subprocess\nimport sys\n\n# a program that holds what this one prints to, and is still there when this one has ended\nleft = subprocess.Popen([sys.executable, \"-c\", \"import time; time.sleep(600)\"])\nwith open(\"left.pid\", \"w\") as file:\n    file.write(str(left.pid))\nwith open(sys.argv[1]) as file:\n    n = int(file.read())\nprint(\"first\")\nprint(n, flush=True)\nreply = input().strip()\nif reply != str(2 * n):\n    sys.exit(\"the judge wanted %d, not %s\" % (2 * n, reply))\n"
+          }
+        ],
+        "needs": [
+          "python3"
+        ],
+        "jvm": true,
+        "passes": true,
+        "seconds": 300,
+        "gone": "left.pid"
+      },
+      {
+        "name": "a testing tool that rejects and prints nothing",
+        "interaction": "EXTERNAL",
+        "command": "python3 mute.py {solution}",
+        "files": [
+          {
+            "file": "mute.py",
+            "text": "import sys\n\nsys.exit(5)\n"
+          }
+        ],
+        "needs": [
+          "python3"
+        ],
+        "jvm": true,
+        "stale": "left by an earlier run\n",
+        "passes": false,
+        "has": [
+          "Wrong Answer",
+          "testing tool: exit code 5"
+        ],
         "out": null
+      },
+      {
+        "name": "a testing tool that does not end",
+        "interaction": "EXTERNAL",
+        "command": "python3 forever.py {solution}",
+        "timeLimit": 100,
+        "slow": true,
+        "files": [
+          {
+            "file": "forever.py",
+            "text": "import time\n\nprint(\"the tool has started\", flush=True)\ntime.sleep(600)\n"
+          }
+        ],
+        "needs": [
+          "python3"
+        ],
+        "jvm": true,
+        "passes": false,
+        "has": [
+          "Time Limit",
+          "the tool has started",
+          "the testing tool was stopped after "
+        ],
+        "jvmHas": [
+          "Wrong Answer",
+          "the tool has started",
+          "the testing tool was stopped after "
+        ],
+        "seconds": 300
+      },
+      {
+        "name": "a test whose output cannot be written",
+        "create": {
+          "name": "F. Plain",
+          "directory": "f_plain",
+          "interactive": false
+        },
+        "interaction": "NONE",
+        "command": "",
+        "timeLimit": 2000,
+        "input": "first\n5\n",
+        "answer": "10\n",
+        "outDirectory": true,
+        "passes": false,
+        "has": [
+          "Runtime Error",
+          "1.out could not be written: "
+        ]
+      },
+      {
+        "name": "the same test once its output can be written",
+        "passes": true,
+        "out": "10\n"
+      },
+      {
+        "name": "a console task whose solution ends well when its input does",
+        "create": {
+          "name": "G. Talk",
+          "directory": "g_talk",
+          "interactive": true
+        },
+        "interaction": "CONSOLE",
+        "command": "",
+        "timeLimit": 2000,
+        "typed": "first\n5\n",
+        "passes": true,
+        "has": [
+          "> 10"
+        ]
+      },
+      {
+        "name": "a console task whose solution ends with an error",
+        "typed": "second\n90\n",
+        "passes": false,
+        "has": [
+          "Runtime Error",
+          "exit code 3"
+        ]
       }
-    ]
+    ],
+    "kept": {
+      "tasks": [
+        "f_plain",
+        "g_talk"
+      ],
+      "languages": {
+        "python": {
+          "testDirectory": "library_tests",
+          "command": [
+            "python3",
+            "tools/chelper.py",
+            "tests"
+          ],
+          "has": [
+            "skipped g_talk: the solution is talked to in the console, and nobody types here",
+            "All 1 tasks passed, 1 skipped: g_talk"
+          ]
+        },
+        "cpp": {
+          "testDirectory": "library_tests",
+          "command": [
+            "cmake",
+            "-DACTION=tests",
+            "-DCONFIG=Debug",
+            "-P",
+            "tools/chelper.cmake"
+          ],
+          "has": [
+            "The following tests did not run:",
+            "g_talk (Skipped)"
+          ]
+        },
+        "rust": {
+          "testDirectory": "algo_lib/tests",
+          "command": [
+            "cargo",
+            "run",
+            "--quiet",
+            "--package",
+            "tester",
+            "--",
+            "tests"
+          ],
+          "has": [
+            "skipped g_talk: the solution is talked to in the console, and nobody types here",
+            "All 1 tasks passed, 1 skipped: g_talk"
+          ]
+        }
+      }
+    }
   }
 }

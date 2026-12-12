@@ -83,6 +83,16 @@ and that flag has to go.
       version numbers for the plugin and the extension.
 - [ ] Decide: betas only from tags, or also from every push to a `beta` branch?
 
+## Who may publish
+
+The three publishing jobs run in the GitHub environment `release`. As it comes, an environment asks for
+nothing, and any pushed version tag publishes. To have a person approve each release:
+
+- [ ] Settings → Environments → `release` → Required reviewers: yourself; and, if wanted, "Deployment
+      branches and tags" limited to tags `v*`.
+- [ ] The secrets (`PUBLISH_TOKEN`, the signing ones, `OVSX_TOKEN`) can then be secrets of that
+      environment instead of the repository, so that no other workflow can read them.
+
 ## Before a tag is pushed
 
 The workflow runs the tests of `tests.yml` and `verifyPlugin`, and nothing that needs a real IDE: RustRover

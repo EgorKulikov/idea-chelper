@@ -42,7 +42,11 @@ kotlin {
 }
 
 // -PchelperPlugin=<zip>: the plugin to test; the root build makes it with buildPlugin
-val pluginZip = providers.gradleProperty("chelperPlugin").getOrElse("../build/distributions/chelper-5.0.0.zip")
+// without it, the newest zip the root build has made: its name has the version in it, which changes
+val pluginZip = providers.gradleProperty("chelperPlugin").orNull
+    ?: file("../build/distributions").listFiles { candidate -> candidate.name.endsWith(".zip") }
+        ?.maxByOrNull { it.lastModified() }?.path
+    ?: "../build/distributions/chelper.zip"
 // -PsmokeWork=<dir>: where the IDEs are downloaded to and run, and the projects are made. Not on a Windows
 // drive mounted into WSL: an IDE needs a file system with Unix sockets, and a fast one
 val smokeWork = providers.gradleProperty("smokeWork").getOrElse(System.getProperty("user.home") + "/.cache/chelper-smoke")

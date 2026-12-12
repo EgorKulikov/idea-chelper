@@ -6,9 +6,20 @@
   (`chrome-extension://`, `moz-extension://`, `safari-web-extension://`): a web page that is open in the
   browser can no longer create tasks in the project: its request is answered 403, and one that is not a
   POST 405.
+- The listener also refuses (403) a request whose `Host` is not `localhost`, `127.0.0.1` or `[::1]`, with
+  or without a port, as the plugin does.
+- The name of the directory of a task from outside is cut to 64 characters, and a name Windows keeps for a
+  device (`con`, `prn`, `aux`, `nul`, `com1`-`com9`, `lpt1`-`lpt9`) gets `task_` before it. The address
+  of a task is kept the way a browser writes it (`new URL(...).href`), so that the submitter gets it as
+  one clean argument; two ways of writing one address are one task.
+- New Task (Rust): a task that `Cargo.toml` lists and that has no directory is no longer taken for a task
+  that is there: "Cargo.toml lists the task tasks/x, which has no directory: remove that line".
 - Stopping the listener while it is starting no longer leaves it on, and starts that overlap are one.
 - A task runs once at a time: Run Task and the Testing view asking for a task that is running wait for
-  that run and take its result. A run of several tasks keeps the failed tests of all of them.
+  that run and take its result, if they ask for the same (the same tests, or a stress run as well).
+  A request for something else, Stress Test while the tests run, or the whole task while one test runs,
+  waits for that run to end and then runs itself, where it used to take the result of the other. A run
+  of several tasks keeps the failed tests of all of them.
 - Stopping a run sends SIGTERM first, so that the tester ends the programs it started, and SIGKILL two
   seconds later; on Windows the run itself is ended if `taskkill` could not end its tree.
 - An interactive task with no interactor is not run in the Testing view, where nothing can be typed: its
@@ -31,7 +42,21 @@
   task is archived. New Task and Restore Task say so when they find a directory with no `task.json` and no
   solution in the place of the task, instead of taking it for the task. In a Rust project whose tester is
   a library, a task is not archived with tests over a test of the same name.
-- Restore Task warns when the restored task runs a program of its own as its interactor, with the command.
+- Restore Task warns when the restored task runs a program of its own as its interactor, with the command,
+  and when it has arguments for cargo of its own. In a Rust project whose parts are programs it refuses a
+  file whose name is that of a part of a task (`<task>_<part>.rs`), as New Task avoids such a name.
+- Archive with tests looks at every name it is going to write where the tests are kept before it writes
+  anything, the examples that the parts of the task become too. If it fails after that, it takes away
+  what it wrote there, moves the tests back if it had moved them and gives `Cargo.toml` its member line
+  back, so that the task is as it was.
+- Archive refuses a task two of whose files would get one name in the archive (`src/notes.txt` and
+  `notes.txt`, or a module or a part and a file of the directory called the same) instead of keeping one
+  of them.
+- `submitterCommand` is a command line: a setting that is blank is `submitter`.
+- Switch Between Debug and Release Build does not write over a `task.json` that cannot be read, and says
+  so; a stress set or the URL of a task that cannot be written is an error message, not a silent failure.
+- Copy Submission, Submit and the build before debugging are over when their command has ended, a second
+  after at the latest, even if a program it started keeps its output open.
 - A part counts as not written yet only while its lines are those of its template: the ends of the lines
   and blank lines at the end of the file aside, any change is one, also of the indentation. Set Interactor
   takes the interactor it made away again if the task could not be saved.

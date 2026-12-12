@@ -205,6 +205,9 @@ fn run_stress(task: &mut Task) -> bool {
     let answer = task.scratch.join("stress.ans");
     let output = task.scratch.join("stress.out");
     task.quiet = true;
+    // Nobody watches a single generated test: a solution that does not end on one is stopped, a
+    // Time Limit, and that test is kept as any other that failed.
+    task.stopping = true;
     let started = Instant::now();
     let mut reported = started;
     for number in 1u64.. {

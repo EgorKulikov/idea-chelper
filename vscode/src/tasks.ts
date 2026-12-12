@@ -961,10 +961,31 @@ function archivedDescription(workspace: Workspace, name: string, task: Descripti
     const directory = path.join(workspace.taskDirectory(name), 'tests');
     const tests = testNames(workspace, name).map(test => ({
         name: test,
-        input: readOrNull(path.join(directory, test + workspace.settings.inputExtension)) ?? '',
-        output: readOrNull(path.join(directory, test + workspace.settings.answerExtension)),
+        input: testText(workspace, path.join(directory, test + workspace.settings.inputExtension)) ?? '',
+        output: testText(workspace, path.join(directory, test + workspace.settings.answerExtension)),
     }));
     return { ...(task ?? {}), tests };
+}
+
+/**
+ * A file of a test as the text the archived description has of it, or null if there is no such file. The
+ * description is text, and the file is deleted once the task is archived: one that is no UTF-8 text would
+ * be archived as something else than it is, so it is an error that names it, and nothing is archived.
+ */
+function testText(workspace: Workspace, file: string): string | null {
+    if (!isFile(file)) {
+        return null;
+    }
+    try {
+        // a byte order mark is kept, as it is by every other read here
+        return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(fs.readFileSync(file));
+    } catch (error) {
+        if (error instanceof TypeError) {
+            throw new Error(`${shownPath(workspace, file)} is not UTF-8 text, and the archive keeps the tests as text: ` +
+                'make it text, or delete the test');
+        }
+        throw error;
+    }
 }
 
 /** Whether a name listed as a file of a task is just the name of a file, and so stays in its directory. */
@@ -986,16 +1007,55 @@ function listedFile(workspace: Workspace, listed: unknown): { name: string; inSo
     return null;
 }
 
+/** How long the name of a contest may be in the name of its folder, in UTF-16 units. */
+const LONGEST_CONTEST = 120;
+
+/**
+ * The name of a contest as it is in the name of its folder in the archive. It is what the page of a judge
+ * says, so anything may be in it: a character that cannot be in the name of a file, on Windows or
+ * anywhere, and a control character become `_`, no more than [LONGEST_CONTEST] of it is taken, never half
+ * of a character that is two units, and it does not end with a dot or a space, which Windows drops.
+ */
+export function contestFolderName(group: string): string {
+    let contest = contestName(group).replace(/[:/\\*?"<>|\u0000-\u001f\u007f]/g, '_');
+    if (contest.length > LONGEST_CONTEST) {
+        const last = contest.charCodeAt(LONGEST_CONTEST - 1);
+        contest = contest.slice(0, last >= 0xd800 && last <= 0xdbff ? LONGEST_CONTEST - 1 : LONGEST_CONTEST);
+    }
+    return contest.replace(/[ .]+$/, '');
+}
+
 /** Where the solution of a task is archived: `<archive>/<year>/<month>/<date> - <contest>/`. */
 export function archiveFolder(workspace: Workspace, task: Description | null): string {
     const given = /^(\d{4})-(\d{2})-(\d{2})$/.exec(text(task, 'date')) ?? /^(\d{4})-(\d{2})-(\d{2})$/.exec(today())!;
-    const contest = contestName(text(task, 'group')).replace(/[:/\\*?"<>|]/g, '_');
-    const folder = `${given[1]}.${given[2]}.${given[3]} - ${contest}`.replace(/[ .]+$/, '');
+    const folder = `${given[1]}.${given[2]}.${given[3]} - ${contestFolderName(text(task, 'group'))}`.replace(/[ .]+$/, '');
     return path.join(workspace.archive, given[1], given[2], folder);
 }
 
-/** The directories that building and running make, wherever in a task they are: nothing of them is archived. */
-const BUILT = new Set(['target', 'build', '__pycache__', '.git']);
+/**
+ * The directories a build makes, and the one of a checkout: they are that in the directory of a task
+ * itself only. Deeper in it, a directory called so is the user's, and is kept as any other.
+ */
+const BUILT = new Set(['target', 'build', '.git']);
+
+/**
+ * Whether a path of a task, from its directory with forward slashes, is what a build or a run leaves, and
+ * no part of the task: the directories of [BUILT] in the directory of the task, a `__pycache__` wherever
+ * it is, which nobody makes but Python, and the outputs a run writes next to the tests, `tests/<test>.out`.
+ * A file ending `.out` anywhere else is a file of the user.
+ */
+function isLeftByRuns(relative: string, name: string, isDirectory: boolean): boolean {
+    if (isDirectory) {
+        return name === '__pycache__' || (relative === name && BUILT.has(name));
+    }
+    return relative === 'tests/' + name && name.endsWith('.out');
+}
+
+/** The files of the stored tests of a task, by their paths from its directory: its inputs and its answers. */
+function testFiles(workspace: Workspace, name: string): Set<string> {
+    return new Set(testNames(workspace, name).flatMap(test =>
+        [workspace.settings.inputExtension, workspace.settings.answerExtension].map(extension => `tests/${test}${extension}`)));
+}
 
 /**
  * The files under a directory, each as its path from it with forward slashes, in the order of their names.
@@ -1044,21 +1104,26 @@ function mainPath(workspace: Workspace): string {
  * they are under the directory `<task>/`, by those paths.
  *
  * Not among them: `task.json` and the solution, which are `<task>.json` and `<task>.<ext>` of the folder;
- * the directory `tests` of the task, whose tests are in the description; the directories a build or a run
- * makes, see [BUILT], and the files a run leaves, `*.out`, wherever they are; and for Rust what a new task
- * is given anyway, while it is still what the templates give for this task now, see [settled]: its
- * `Cargo.toml` and `build.rs`, and the `src/tester.rs` of a project whose tester is a library.
+ * the inputs and the answers of its stored tests, which are in the description, while whatever else its
+ * directory `tests` has, a file the tests read or a directory, is a file as any other; what a build or a
+ * run leaves, see [isLeftByRuns]; and for Rust what a new task is given anyway, while it is still what the
+ * templates give for this task now, see [settled]: its `Cargo.toml` and `build.rs`, and the
+ * `src/tester.rs` of a project whose tester is a library.
  */
 function archivedTree(workspace: Workspace, name: string, description: Description | null): string[] {
     const rust = workspace.language.id === 'rust';
     const directory = workspace.taskDirectory(name);
     const main = mainPath(workspace);
     const template = (file: string) => readOrNull(path.join(workspace.templates, file));
+    const tests = testFiles(workspace, name);
     return tree(directory, (relative, file, isDirectory) => {
-        if (isDirectory) {
-            return BUILT.has(file) || relative === 'tests';
+        if (isLeftByRuns(relative, file, isDirectory)) {
+            return true;
         }
-        if (file.endsWith('.out') || relative === 'task.json' || relative === main) {
+        if (isDirectory) {
+            return false;
+        }
+        if (relative === 'task.json' || relative === main || tests.has(relative)) {
             return true;
         }
         if (rust && relative === 'Cargo.toml') {
@@ -1074,9 +1139,9 @@ function archivedTree(workspace: Workspace, name: string, description: Descripti
     });
 }
 
-/** What of a C++ or a Python task is kept when it is kept as a test: all of it, less what is built and what a run leaves. */
+/** What of a C++ or a Python task is kept when it is kept as a test: all of it, less what a build or a run leaves. */
 function keptTree(workspace: Workspace, name: string): string[] {
-    return tree(workspace.taskDirectory(name), (_, file, isDirectory) => isDirectory ? BUILT.has(file) : file.endsWith('.out'));
+    return tree(workspace.taskDirectory(name), isLeftByRuns);
 }
 
 /** Copies a file of one tree to its place in another, with the directories it is in. */
@@ -1302,11 +1367,10 @@ export function archive(workspace: Workspace, name: string, mode: ArchiveMode): 
                         copyInto(directory, path.join(tests, name), file);
                     }
                 }
-                if (isDirectory(path.join(directory, 'tests'))) {
-                    for (const file of fs.readdirSync(path.join(directory, 'tests'))) {
-                        if (isFile(path.join(directory, 'tests', file)) && !file.endsWith('.out')) {
-                            fs.copyFileSync(path.join(directory, 'tests', file), path.join(tests, name, 'tests', file));
-                        }
+                // and its tests as the files they are: the rest of the directory of the tests is among the above
+                for (const file of testFiles(workspace, name)) {
+                    if (isFile(path.join(directory, ...file.split('/')))) {
+                        copyInto(directory, path.join(tests, name), file);
                     }
                 }
             }
@@ -1412,9 +1476,10 @@ export interface Restored {
 /**
  * Brings an archived task back: it is made again from the archived solution, `<task>.<ext>`, with the
  * description and the tests of `<task>.json`, and with the files that are archived under the directory
- * `<task>/` next to them, each where it was in the directory of the task. A `Cargo.toml`, a `build.rs`
- * and a `src/tester.rs` that are archived there are the ones the task gets, in place of what the
- * templates give; nothing else that is made here is written over by a file of that directory.
+ * `<task>/` next to them, each where it was in the directory of the task, those of its directory `tests`
+ * that are no tests among them. A `Cargo.toml`, a `build.rs` and a `src/tester.rs` that are archived
+ * there are the ones the task gets, in place of what the templates give; nothing else that is made here
+ * is written over by a file of that directory.
  *
  * Where there is no such directory the archive is taken for one made before tasks had directories there:
  * the files of the task are next to the solution as `<task>_<file>`, the modules of a Rust solution and

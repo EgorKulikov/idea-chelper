@@ -94,6 +94,25 @@ All five templates (`run_twice.rs`, `run_twice.cpp`, `run_twice.py`, `RunTwiceCl
 
 ## Details all three agree on
 
+- A run of the solution is not stopped for taking too long when the task is run by the one who works on it
+  (a run of the task, the tests a program of extra_tests makes): it is let run to its end, however long
+  that takes, and is a Time Limit then if it took longer than the time limit; a solution that never ends
+  runs until its user stops the tester. The runs nobody watches are stopped, at twice the time limit or two
+  seconds over it, whichever is later: those of a task that is kept as a test (the `tests` action, or
+  `CHELPER_KEPT` in the environment of a run), of the generated tests of a stress run, and of the trial the
+  Python tester makes of a submission it wrote. Such a run is a Time Limit `stopped after Ss`; a stress run
+  keeps the generated test as a test of the task (`_1`, `_2`, ...) like any other that failed. A testing
+  tool keeps its own limit everywhere, and so do the limits of an interactor: those are not on the solution.
+- When the tester is stopped by SIGINT, SIGTERM or SIGHUP it kills every program it has started that still
+  runs (the solution, the parts of the task, the group of a program of the setters) before it ends. On
+  Linux every program the tester starts is also killed by the system when the tester dies with no chance
+  to do anything (SIGKILL). On Windows only a program of the setters ends with the tester by itself (its
+  job); the IDE and the extension stop the whole tree of the tester when a run is stopped.
+- When an interactor has exited and something it started still holds its output, the end of that output is
+  waited for for one second; then what was read is passed on and the solution is given the end of its
+  input, after an interactor that accepted as after one that rejected. That second counts in the time of
+  the run.
+
 - The interactor part is used whatever `"interactive"` says.
 - A run is named ("run 2: ...") in a Time Limit or Runtime Error of a run twice task always, of another
   task once the solution was started again: a `##chelper next` after which no run was started names nothing.
@@ -207,6 +226,19 @@ All five templates (`run_twice.rs`, `run_twice.cpp`, `run_twice.py`, `RunTwiceCl
   the end of the input are noticed at once, also while a solution that has stopped reading leaves the pipe
   full, the two seconds count from that moment, and the input of the solution is ended once what was queued
   has been written.
+- A run of the solution that holds more memory than the project lets one is stopped and is a Runtime Error
+  `the solution used more than N MB of memory and was stopped` (`run N: ` before it where runs are named):
+  in a classic run, with an interactor or run twice, and in a console run, where it is looked at while the
+  solution waits for what is typed and in the two seconds after its input ended. A solution that a testing
+  tool starts itself is not measured: the tester does not see it. With an interactor, a run is not measured
+  once the interactor has rejected or the run has ended: the verdict is the one there was. The limit is `memoryLimit` of chelper.properties,
+  megabytes, 16384 where the file does not say and none at 0; it is of the project and not of a task, and
+  is there to keep a solution that goes wrong from taking the memory of the machine. What is measured is
+  what the program of the solution itself holds in memory, looked at every 20 ms or so (on Linux its resident set and what of it was swapped out;
+  on Windows the larger of its working set and what it has committed; where there is no /proc, what `ps`
+  says, four times a second): not what programs it starts hold (but for Python on Windows in a virtual
+  environment, whose python.exe only starts the real interpreter: that one is counted), and a solution may be over the limit for
+  a moment before it is seen. The Java and Kotlin tester has no such limit: the heap of its JVM is the one.
 - A run that prints without end is stopped and is a Runtime Error `the solution printed more than 64 MiB`
   (67108864 bytes): with an interactor, as soon as what the tester has read from the runs and the interactor
   has not yet taken is more than that; in a classic task and in a run twice task, whose output is kept, as
@@ -239,9 +271,11 @@ starts with `run N: ` (or is `run N` alone) where runs are named.
 | The interactor rejects and wrote nothing to the standard error | Wrong Answer | `interactor: exit code N` |
 | The testing tool rejects and printed nothing | Wrong Answer | `testing tool: exit code N` |
 | The testing tool runs longer than it may | Time Limit (JVM: Wrong Answer) | `the testing tool was stopped after Ss` |
-| A run is stopped at twice the time limit (two seconds more, if that is longer) | Time Limit | `stopped after Ss` |
+| A run of a task kept as a test, of a generated test of a stress run, or of the trial of a submission is stopped at twice the time limit (two seconds more, if that is longer) | Time Limit | `stopped after Ss` |
+| A run ended by itself after more than the time limit | Time Limit | nothing, or `run N` where runs are named |
 | A console run does not end within two seconds after the end of its input | Runtime Error | `the solution did not end after its input had, and was stopped` |
 | A run printed more than 64 MiB that the interactor has not taken, or at all where its output is kept | Runtime Error | `the solution printed more than 64 MiB` |
+| A run of the solution held more memory than `memoryLimit` of chelper.properties says, in megabytes (16384 without; 0 is no limit) | Runtime Error | `the solution used more than N MB of memory and was stopped` |
 | An external interactor accepts and the solution has not ended two seconds after the end of its input (JVM, which cannot stop it) | Runtime Error | `the solution did not end after its input had` |
 | `task.json` cannot be read or is not a JSON object (a line of the tester, no verdict) | | `task.json of <task> could not be read (<why>): its defaults are assumed (a time limit of 2000 ms, no externalInteractor, not interactive, no test switched off)` |
 | `tests/<name>.out` cannot be written | Runtime Error | `<the file> could not be written: <why>` |

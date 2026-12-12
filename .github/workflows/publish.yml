@@ -33,16 +33,25 @@ jobs:
     steps:
       - id: version
         run: |
+          set -euo pipefail
           version=${GITHUB_REF_NAME#v}
+          # numbers as they are written: 5.09.0 is no version (and 09 no number to the shell, which would
+          # leave "beta" empty and send a beta to everybody)
+          if ! echo "$version" | grep -Eq '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'; then
+            echo "::error::$GITHUB_REF_NAME is not a version such as v5.1.0"
+            exit 1
+          fi
           minor=$(echo "$version" | cut -d. -f2)
+          if [ $((10#$minor % 2)) -eq 1 ]; then beta=true; else beta=false; fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "beta=$([ $((minor % 2)) -eq 1 ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+          echo "beta=$beta" >> "$GITHUB_OUTPUT"
 
   tests:
     uses: ./.github/workflows/tests.yml
 
-  # The plugin is built where nothing can publish, as the extension is: what the build runs (Gradle, its
-  # plugins, what they download) never sees the token or the key.
+  # The plugin is built and tested where nothing can publish. (Its upload, below, is a Gradle task of its own
+  # and builds the plugin again, from the same sources, in the step that has the token: Gradle and its
+  # plugins do see it there, which is why that job runs nothing else and uses no cache.)
   plugin:
     needs: [version, tests]
     runs-on: ubuntu-latest
@@ -76,8 +85,9 @@ jobs:
           # nothing a cache holds is run where the token is
           cache-disabled: true
       - name: Publish to JetBrains Marketplace
-        # the secrets are for this step alone; it signs (if a key is given) and uploads what it builds
-        # from the same sources as the job above
+        # the secrets are for this step alone; it builds the plugin again from the same sources, signs it
+        # (if a key is given) and uploads that: the file of the GitHub release is the unsigned one of the
+        # job above
         env:
           PUBLISH_TOKEN: ${{ secrets.PUBLISH_TOKEN }}
           CERTIFICATE_CHAIN: ${{ secrets.CERTIFICATE_CHAIN }}
@@ -131,7 +141,7 @@ jobs:
           name: extension
       - name: Publish to the Visual Studio Marketplace
         # --oidc came with vsce 4: the one the project is developed with is older
-        run: npx --yes @vscode/vsce@4.1.1 publish --oidc --packagePath chelper.vsix
+        run: npx --yes @vscode/vsce@4.1.1 publish --oidc --skip-duplicate --packagePath chelper.vsix
 
   openvsx:
     needs: [version, extension]
@@ -152,17 +162,21 @@ jobs:
           # ovsx reads the token from here: it is on no command line
           OVSX_PAT: ${{ secrets.OVSX_TOKEN }}
         if: env.OVSX_PAT != ''
-        run: npx --yes ovsx@1.5.0 publish chelper.vsix $PRE_RELEASE
+        run: npx --yes ovsx@1.5.0 publish chelper.vsix --skip-duplicate $PRE_RELEASE
 
   release:
-    # the files are attached once the plugin and the package are made, whatever the stores did with them
+    # the files are attached once the plugin and the package are made, whatever the stores did with them.
+    # It makes them public, so it waits for the same approval as the stores do
     needs: [version, plugin, extension]
     runs-on: ubuntu-latest
+    environment: release
     permissions:
       contents: write
     steps:
       - uses: actions/download-artifact@v4
         with:
+          # the two packages, and not what the tests left
+          pattern: '{plugin,extension}'
           merge-multiple: true
       - name: The files of the version, on GitHub
         env:

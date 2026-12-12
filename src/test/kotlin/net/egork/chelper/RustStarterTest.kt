@@ -1,8 +1,10 @@
 package net.egork.chelper
 
 import com.intellij.testFramework.fixtures.JavaCodeInsightFixtureTestCase
+import net.egork.chelper.rust.Language
 import net.egork.chelper.rust.RustActions
 import net.egork.chelper.rust.RustSettings
+import net.egork.chelper.rust.RustSettingsDialog
 import net.egork.chelper.rust.RustStarter
 import net.egork.chelper.rust.RustTaskSettings
 import net.egork.chelper.rust.RustTasks
@@ -315,8 +317,8 @@ class RustStarterTest : JavaCodeInsightFixtureTestCase() {
         val archive = File(root, "archive").walkTopDown().single { it.name == "a_sum.rs" && it.parentFile.name != "examples" }.parentFile
         fun tree(of: File) = of.walkTopDown().filter { it.isFile }.map { it.relativeTo(of).path.replace('\\', '/') }.sorted().toList()
         assertEquals(listOf("a_sum", "a_sum.json", "a_sum.rs"), archive.list()!!.sorted())
-        assertEquals(listOf("checker.rs", "data.bin", "judge.py", "judge/tools/judge.py", "notes/readme.txt", "src/bin/a_sum_checker.rs",
-            "src/checker.rs"), tree(File(archive, "a_sum")))
+        assertEquals(listOf("checker.rs", "data.bin", "judge.py", "judge/tools/judge.py", "notes/readme.txt", "run.out",
+            "src/bin/a_sum_checker.rs", "src/checker.rs"), tree(File(archive, "a_sum")))
         assertTrue(File(archive, "a_sum/src/bin/a_sum_checker.rs").readText().startsWith("// The checker of a_sum"))
         assertEquals("as it was, byte for byte", "import sys\r\nsys.exit(0)\r\n", File(archive, "a_sum/judge.py").readText())
         assertTrue(byteArrayOf(0, 13, 10, -1).contentEquals(File(archive, "a_sum/data.bin").readBytes()))
@@ -324,8 +326,8 @@ class RustStarterTest : JavaCodeInsightFixtureTestCase() {
         assertNull(archived.get("files"))
         // E5: the tester runs the command where the task is kept as a test: the files of the task that
         // are outside its sources are there, where they were
-        assertEquals(listOf("checker.rs", "data.bin", "judge.py", "judge/tools/judge.py", "notes/readme.txt", "task.json", "tests/1.ans",
-            "tests/1.in"), tree(File(root, "algo_lib/tests/a_sum")))
+        assertEquals(listOf("checker.rs", "data.bin", "judge.py", "judge/tools/judge.py", "notes/readme.txt", "run.out", "task.json",
+            "tests/1.ans", "tests/1.in"), tree(File(root, "algo_lib/tests/a_sum")))
         assertTrue(File(root, "algo_lib/examples/a_sum.rs").isFile && File(root, "algo_lib/examples/a_sum_checker.rs").isFile)
 
         // Restored, the files are back where they were
@@ -333,7 +335,7 @@ class RustStarterTest : JavaCodeInsightFixtureTestCase() {
         assertEquals("a_sum", restored.task)
         assertEquals(listOf("the task runs a program of its own as its interactor: python3 judge.py {input}"), restored.notices)
         assertEquals(listOf("Cargo.toml", "build.rs", "checker.rs", "data.bin", "judge.py", "judge/tools/judge.py", "notes/readme.txt",
-            "src/bin/a_sum_checker.rs", "src/checker.rs", "src/main.rs", "task.json", "tests/1.ans", "tests/1.in"), tree(directory))
+            "run.out", "src/bin/a_sum_checker.rs", "src/checker.rs", "src/main.rs", "task.json", "tests/1.ans", "tests/1.in"), tree(directory))
         assertEquals("import sys\r\nsys.exit(0)\r\n", File(directory, "judge.py").readText())
         assertTrue(byteArrayOf(0, 13, 10, -1).contentEquals(File(directory, "data.bin").readBytes()))
         assertTrue(File(directory, "Cargo.toml").readText().contains("name = \"a_sum\""))
@@ -351,7 +353,7 @@ class RustStarterTest : JavaCodeInsightFixtureTestCase() {
         assertFalse(File(root, "Cargo.toml").readText().contains("tasks/a_sum"))
         // and one with nothing but its solution has no directory in the archive
         assertEquals(emptyList<String>(), RustTasks.restore(workspace, File(archive, "a_sum.rs").toPath()).notices)
-        for (gone in listOf("data.bin", "judge.py", "judge", "notes", "checker.rs", "src/checker.rs", "src/bin")) {
+        for (gone in listOf("data.bin", "judge.py", "judge", "notes", "checker.rs", "run.out", "src/checker.rs", "src/bin")) {
             File(directory, gone).deleteRecursively()
         }
         RustTasks.archive(workspace, "a_sum", RustTasks.Archive.SOLUTION)
@@ -433,5 +435,88 @@ class RustStarterTest : JavaCodeInsightFixtureTestCase() {
         properties.setProperty("defaultDirectory", "tasks")
         properties.setProperty("outputFile", "out/main.rs")
         assertNotNull(RustStarter.layoutProblem(RustSettings(properties)))
+    }
+
+    /**
+     * The memory limit of chelper.properties is a number written with digits, eight at most: anything else
+     * is said, and is the default. The rule of the extension, isMemoryLimit of workspace.ts, with the cases
+     * of its test.
+     */
+    fun testTheMemoryLimitIsANumberWrittenWithDigits() {
+        fun settings(text: String?): RustSettings {
+            val properties = java.util.Properties()
+            text?.let { properties.setProperty("memoryLimit", it) }
+            return RustSettings(properties, Language.CPP)
+        }
+        fun saved(): RustSettings = RustSettings(RustSettings.properties(root.toPath())!!)
+        // what is a limit: it is read, saved and read again as it is
+        for ((text, limit) in listOf(null to 16384L, "0" to 0L, "100" to 100L, " 256 " to 256L, "007" to 7L, "99999999" to 99999999L)) {
+            val read = settings(text)
+            assertEquals(text, limit, read.memoryLimit)
+            assertEquals(text, emptyList<String>(), read.problems)
+            read.save(root.toPath())
+            assertEquals(text, limit.toString(), RustSettings.properties(root.toPath())!!.getProperty("memoryLimit"))
+            assertEquals(text, limit, saved().memoryLimit)
+            assertEquals(text, emptyList<String>(), saved().problems)
+            assertEquals(text, Language.CPP, saved().language)
+        }
+        // what is none: the default, and it is said; saved, the file has the default
+        for (text in listOf("", "abc", "-1", "+5", "1.5", "100000000", "1e3", "0x10", "1 000", "\uFF11\uFF12")) {
+            val read = settings(text)
+            assertEquals(text, 16384L, read.memoryLimit)
+            assertEquals(text, listOf("memoryLimit is not a number of megabytes, 0 for no limit: $text"), read.problems)
+            assertFalse(text, RustSettings.isMemoryLimit(text))
+            read.save(root.toPath())
+            assertEquals(text, 16384L, saved().memoryLimit)
+            assertEquals(text, emptyList<String>(), saved().problems)
+        }
+        for (text in listOf("0", "100", " 12345678 ")) {
+            assertTrue(text, RustSettings.isMemoryLimit(text))
+        }
+    }
+
+    /** The dialog of the settings takes what the file may have as a memory limit, and nothing else. */
+    fun testTheSettingsDialogTakesAMemoryLimitOnly() {
+        val dialog = RustSettingsDialog(project, RustSettings())
+        try {
+            assertNull(dialog.problem())
+            assertEquals(16384L, dialog.result().memoryLimit)
+            for (text in listOf("0", "100", " 256 ", "99999999")) {
+                dialog.fillMemory(text)
+                assertNull(text, dialog.problem())
+                assertEquals(text, text.trim().toLong(), dialog.result().memoryLimit)
+                assertEquals(text, emptyList<String>(), dialog.result().problems)
+            }
+            for (text in listOf("", "abc", "-1", "+5", "1.5", "100000000")) {
+                dialog.fillMemory(text)
+                assertEquals(text, "A number of megabytes, 0 for no limit", dialog.problem())
+            }
+        } finally {
+            dialog.close(com.intellij.openapi.ui.DialogWrapper.CANCEL_EXIT_CODE)
+        }
+    }
+
+    /**
+     * Settings that cannot be read are not written over when the settings are saved: the keys the file has
+     * would be gone. The save fails and says so, and the file is as it was.
+     */
+    fun testSettingsThatCannotBeReadAreNotWrittenOver() {
+        val file = File(root, "chelper.properties")
+        // an escape that is no character: the file cannot be read as properties
+        val text = "# mine\nlanguage=cpp\nother=a\\uZZZZ\nlast=kept\n"
+        file.writeText(text)
+        try {
+            RustSettings(language = Language.CPP).save(root.toPath())
+            fail("a file that cannot be read was written over")
+        } catch (e: java.io.IOException) {
+            assertTrue(e.message, e.message!!.startsWith("chelper.properties cannot be read (") &&
+                e.message!!.endsWith("), so the settings were not saved and the file is as it was: make it a file that can be read, or delete it"))
+        }
+        assertEquals(text, file.readText())
+        // one that can be read keeps what else it has
+        file.writeText("language=cpp\nother=mine\n")
+        RustSettings(language = Language.CPP).save(root.toPath())
+        assertEquals("mine", RustSettings.properties(root.toPath())!!.getProperty("other"))
+        assertEquals("16384", RustSettings.properties(root.toPath())!!.getProperty("memoryLimit"))
     }
 }

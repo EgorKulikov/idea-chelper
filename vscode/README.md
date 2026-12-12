@@ -19,7 +19,10 @@ change. You need the toolchain of the language: `cargo`, or `cmake` with a compi
 
 `chelper.properties` says where things are (`defaultDirectory`, `templatesDirectory`, `archiveDirectory`,
 `outputFile`), and holds the arguments of the build (`cargoArguments`, `cmakeArguments`) or the command that
-runs Python (`pythonCommand`, for instance `pypy3`).
+runs Python (`pythonCommand`, for instance `pypy3`). `memoryLimit` is how much memory a solution may use when it is run
+here, in megabytes: the tester stops one that uses more, with a Runtime Error. It is 16384 where the file
+does not say, and `0` is no limit. If the file is there and cannot be read, setting the project up fails
+with a message and leaves it as it is.
 
 ## Tasks
 
@@ -58,10 +61,11 @@ runs Python (`pythonCommand`, for instance `pypy3`).
   task of the file you are in on all its tests. The results are in the Testing view: a test that failed
   shows what was expected next to what was printed. Tasks and their tests are also listed there, and one
   test can be run by itself, from the view or from its `.in` file. A task runs once at a time: asking
-  again for what a task is being run for already (its tests, the same chosen tests, a stress run), with
-  the button or from the view, waits for that run and shows its result instead of starting another;
-  asking for something else of it, a stress run while its tests run, or all its tests while one of them
-  runs, waits for that run to end and then starts. Stopping a run asks the tester to end, so that it can end what it
+  for a task to be run while it is running, with the button or from the view and whatever it is being run
+  for, stops that run with everything it started and starts the new one when it is gone. A run is not
+  stopped for taking long (only for the memory it takes, `memoryLimit` below), so this is how a solution
+  that loops is run again after it is fixed. Of a run that prints very much, the first and the last 10000
+  lines (4 MB each) are kept and shown, with a line saying how many were left out. Stopping a run asks the tester to end, so that it can end what it
   started, and kills what is left two seconds later; closing or reloading the window stops the runs that
   are under way, and none of the ones that waited is started then. A run is over when its tester has ended: a program that outlives it does not hold the
   result back. Running a task from the view with some of its tests left out does not run the tests that
@@ -105,10 +109,13 @@ runs Python (`pythonCommand`, for instance `pypy3`).
   other file it has is under the directory `<task>/`, where it was in the directory of the task:
   `<task>/checker.py`, `<task>/src/helper.rs`, `<task>/src/bin/<task>_checker.rs`,
   `<task>/judge/tools/judge.py`. All of them are copied as they are, byte for byte. Not archived: the
-  `tests` directory (the tests are in the `.json`), directories called `target`, `build`, `__pycache__`
-  and `.git`, files that end in `.out`, and for Rust the `Cargo.toml` and `build.rs` of the task while
+  inputs and answers of the tests (they are in the `.json`) and the outputs runs leave next to them,
+  `tests/*.out`; the directories `target`, `build` and `.git` of the task itself; every `__pycache__`;
+  and for Rust the `Cargo.toml` and `build.rs` of the task while
   they are what the templates give (and `src/tester.rs`, in a project whose tester is a library); once
-  you have changed one of those it is archived, and restored. A task with nothing but its solution has
+  you have changed one of those it is archived, and restored. Anything else in `tests`, and a directory or a `.out` file of yours
+  deeper in the task, is archived and restored too. A task with a test file that is not UTF-8 text is not
+  archived: the message names the file. A task with nothing but its solution has
   no directory there. Archiving a task again over its own archive replaces it: what the earlier one had
   and the task has no more is gone. An archive made by an earlier version, which kept the files of a
   task next to its solution as `<task>_<file>`, is restored as before, and its files are removed when

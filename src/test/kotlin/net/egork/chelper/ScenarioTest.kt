@@ -327,6 +327,13 @@ class ScenarioTest : JavaCodeInsightFixtureTestCase() {
                 assertEquals(what, interaction, settings.interaction)
                 assertEquals(what, if (interaction == RustTaskSettings.Interaction.EXTERNAL) command else "", settings.externalInteractor)
             }
+            // the memory a solution may use is a setting of the project, as Project Settings writes it: that of
+            // the case, and what a project has without one for every other
+            File(root, "chelper.properties").let { file ->
+                val limit = case.get("memoryLimit")?.asLong ?: net.egork.chelper.rust.RustSettings.DEFAULT_MEMORY_LIMIT
+                val others = file.readLines().filterNot { it.startsWith("memoryLimit=") }
+                file.writeText((others + "memoryLimit=$limit").joinToString("\n", postfix = "\n"))
+            }
             // as Edit Task does it: the time limit, and the parts the task is given besides
             case.get("timeLimit")?.let {
                 val settings = RustTaskSettings.read(workspace, task!!)
@@ -374,7 +381,15 @@ class ScenarioTest : JavaCodeInsightFixtureTestCase() {
             }
 
             val started = System.nanoTime()
-            val ran = run(workspace, task!!, tools, typed = case.get("typed")?.asString ?: "")
+            // "kept": the run is one of a task that is kept as a test, which is what has its runs stopped
+            val kept = if (case.get("kept")?.asBoolean == true) mapOf("CHELPER_KEPT" to "1") else emptyMap()
+            // "stress": the run is a stress run, of tests the stress part of the task makes
+            val stress = case.get("stress")?.asBoolean == true
+            val ran = run(workspace, task!!, tools + kept, stress, typed = case.get("typed")?.asString ?: "")
+            if (stress) {
+                // the test a stress run kept is not one for the cases after this one
+                tests.listFiles { file -> file.name.startsWith("_") }?.forEach { it.deleteRecursively() }
+            }
             val took = TimeUnit.NANOSECONDS.toSeconds(System.nanoTime() - started)
             if (blocked) {
                 File(tests, "1.out").deleteRecursively()
@@ -397,8 +412,10 @@ class ScenarioTest : JavaCodeInsightFixtureTestCase() {
             case.get("seconds")?.let {
                 assertTrue("$what took $took s, and has ${it.asLong}:\n${ran.output}", took <= it.asLong)
             }
-            val finished = ran.output.contains("##teamcity[testFinished name='Test 1'")
-            val failed = ran.output.contains("##teamcity[testFailed name='Test 1'")
+            // a stress run is one test to the IDE, whatever it generated
+            val shown = if (stress) "Stress" else "Test 1"
+            val finished = ran.output.contains("##teamcity[testFinished name='$shown'")
+            val failed = ran.output.contains("##teamcity[testFailed name='$shown'")
             if (case.get("passes").asBoolean) {
                 assertTrue("$what passes:\n${ran.output}", ran.code == 0 && finished && !ran.output.contains("##teamcity[testFailed"))
             } else {
@@ -474,7 +491,7 @@ class ScenarioTest : JavaCodeInsightFixtureTestCase() {
         /** The keys a case of the interactions can have, see e2e/README.md: a walk fails on any other. */
         val CASE_KEYS = setOf("name", "create", "interaction", "command", "timeLimit", "parts", "is", "input", "answer", "part",
             "partEdits", "files", "stale", "outDirectory", "typed", "passes", "has", "hasOn", "jvmHas", "lacks", "out", "gone",
-            "seconds", "needs", "slow", "jvm")
+            "seconds", "needs", "slow", "jvm", "kept", "memoryLimit", "stress")
     }
 
     /** The submission built and run by itself, away from the project, on the first test. */

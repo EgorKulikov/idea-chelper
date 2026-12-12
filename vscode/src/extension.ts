@@ -404,7 +404,8 @@ async function toggleRelease(): Promise<void> {
 
 /**
  * Runs the current task on its tests, or stress tests it. Resolves to whether everything passed. If the
- * task is running already, this is that run: nothing is started, and it resolves to what that run comes to.
+ * task is running already, that run is stopped, and this one starts when it is gone: a run is not stopped
+ * for taking long, and the one under way may be of the solution as it was before it was changed.
  *
  * A task that is interactive with no interactor reads what is typed, and nothing can be typed to a run
  * in the Testing view. Run Task starts such a task in a terminal instead, as CHelper: Run Task in

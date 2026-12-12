@@ -24,7 +24,8 @@ The workflow:
    [-PchelperChannel=beta]` in one that has the token;
 3. packages the extension with that version in a job that cannot publish, then `vsce publish --oidc` and
    `ovsx publish` (with `--pre-release` for a beta) from jobs that only take the package;
-4. creates a GitHub release with the plugin zip and the vsix.
+4. creates a GitHub release with the plugin zip and the vsix (the zip there is the unsigned build; the one
+   JetBrains Marketplace gets is built again by the upload and signed, if a key is given).
 
 A marketplace whose secret or switch is missing is skipped, so the steps below can be done one at a time.
 
@@ -87,11 +88,16 @@ and that flag has to go.
 
 ## Who may publish
 
-The three publishing jobs (`jetbrains`, `marketplace`, `openvsx`) run in the GitHub environment `release`. As it comes, an environment asks for
+The publishing jobs (`jetbrains`, `marketplace`, `openvsx`, and `release`, which puts the files on GitHub) run in the GitHub environment `release`. As it comes, an environment asks for
 nothing, and any pushed version tag publishes. To have a person approve each release:
 
 - [ ] Settings → Environments → `release` → Required reviewers: yourself; and, if wanted, "Deployment
       branches and tags" limited to tags `v*`.
+- [ ] Settings → Rules → Rulesets → a tag ruleset for `v*` that only you may create, update or delete: a
+      version tag is what starts a release, on whatever commit it is put.
+- [ ] Decide: pin the actions of `publish.yml` by commit (`actions/checkout@<sha>`) and install `vsce` and
+      `ovsx` from a lock file. As it is, they are named by version, and what those versions depend on is
+      resolved when the release runs, in jobs that hold the tokens.
 - [ ] The secrets (`PUBLISH_TOKEN`, the signing ones, `OVSX_TOKEN`) can then be secrets of that
       environment instead of the repository, so that no other workflow can read them.
 
@@ -110,7 +116,7 @@ and CLion need a licence where they run. So, on a machine that has one:
 
 The GitHub release is made from the built files whatever the stores did, and the workflow can be run again
 for the same tag (Actions → the run → Re-run failed jobs): the release is kept and its files replaced, the
-Visual Studio Marketplace and Open VSX take the same version again or say that they have it. JetBrains
+Visual Studio Marketplace and Open VSX are asked with `--skip-duplicate` and pass over a version they have. JetBrains
 Marketplace does not take one version twice: if that upload went through and something after it failed,
 re-run only the jobs that failed.
 

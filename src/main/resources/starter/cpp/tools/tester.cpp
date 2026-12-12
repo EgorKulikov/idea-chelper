@@ -9,6 +9,9 @@
 // <program>_extra_tests (prints tests that are run every time) and <program>_brute (a slow solution
 // that is right). The tests are tests/<name>.in with the answer in tests/<name>.ans if it is known;
 // what the solution printed is left in tests/<name>.out. The tester ends with 0 if every test passed.
+// A run is not stopped for taking longer than the time limit: it is a Time Limit when it has ended.
+// Only a task kept as a test (CHELPER_KEPT) and a stress run have their runs stopped, at twice the
+// limit.
 //
 // How the solution is talked to, the first of these that the task has:
 //
@@ -78,10 +81,17 @@
 #define NOMINMAX
 #include <windows.h>
 #include <tlhelp32.h>
+#ifndef PSAPI_VERSION
+#define PSAPI_VERSION 2
+#endif
+#include <psapi.h>
 #else
 #include <fcntl.h>
 #include <poll.h>
 #include <signal.h>
+#ifdef __linux__
+#include <sys/prctl.h>
+#endif
 #include <sys/wait.h>
 #include <unistd.h>
 #endif
@@ -309,6 +319,20 @@ public:
         close_handle(job);
     }
 
+    /// How much memory the program holds now, in bytes: the larger of what of it is in memory and
+    /// what it has committed. -1 for one that has ended, and where it cannot be told.
+    long long memory() const {
+        if (!started || finished) {
+            return -1;
+        }
+        PROCESS_MEMORY_COUNTERS counters;
+        counters.cb = sizeof(counters);
+        if (!GetProcessMemoryInfo(process, &counters, sizeof(counters))) {
+            return -1;
+        }
+        return (long long) std::max(counters.WorkingSetSize, counters.PagefileUsage);
+    }
+
     /// Waits for the program to finish, at most that many milliseconds; forever if negative.
     bool wait_for(long long milliseconds) {
         if (finished) {
@@ -479,13 +503,16 @@ static bool write_handle(Handle handle, const char* data, size_t size, const std
     return true;
 }
 
-/// The group of programs that is stopped if the tester itself is, see Process: 0 once the program
-/// it is the group of has ended, when its number may be the number of something else. Looked at
-/// and changed under group_mutex only: a program is started in its group and written down here in
-/// one step, and so is it waited for, its group stopped and forgotten. The tester is never stopped
-/// in between, with a group that nothing knows of or one whose number is no longer its own.
-static pid_t running_group = 0;
-static std::mutex group_mutex;
+/// What the tester has started and is still running, which is stopped if the tester itself is, see
+/// Process: the solution, the parts of the task and the group of a program of the setters, each as
+/// kill(2) names it (the number of a program, the negative of the number of a group). A run is not
+/// stopped for the time it takes, so what is left behind may run for ever. One is taken out once
+/// its program has ended, when its number may be the number of something else. Looked at and
+/// changed under running_mutex only: a program is started and written down here in one step, and
+/// so is it waited for, its group stopped and it forgotten. The tester is never stopped in between,
+/// with a program that nothing knows of or one whose number is no longer its own.
+static std::vector<pid_t> running_programs;
+static std::mutex running_mutex;
 
 /// The signals that stop the tester, and the signals that were blocked when the tester was started:
 /// what a program it starts is given back.
@@ -501,9 +528,9 @@ static void await_stop() {
     while (sigwait(&stop_signals, &number) != 0) {
     }
     {
-        std::lock_guard<std::mutex> lock(group_mutex);
-        if (running_group > 0) {
-            ::kill(-running_group, SIGKILL);
+        std::lock_guard<std::mutex> lock(running_mutex);
+        for (pid_t target : running_programs) {
+            ::kill(target, SIGKILL);
         }
     }
     // and the tester ends the way the signal ends a program
@@ -597,14 +624,24 @@ public:
         }
         std::fflush(stdout);
         std::fflush(stderr);
-        // a group is written down before the tester can be stopped, see running_group
-        std::unique_lock<std::mutex> registering(group_mutex, std::defer_lock);
-        if (group) {
-            registering.lock();
-        }
+        // the program is written down before the tester can be stopped, see running_programs
+        std::unique_lock<std::mutex> registering(running_mutex);
+#ifdef __linux__
+        pid_t tester = getpid();
+#endif
         process = fork();
         int fork_error = errno;
         if (process == 0) {
+#ifdef __linux__
+            // It ends when the tester does, however the tester ends: one that is killed outright
+            // gets to stop nothing itself, so the system is asked to. (It is the thread that
+            // started the program whose end counts: the tester starts its programs from one thread,
+            // which lives as long as it does.) Where that cannot be asked for, it runs as before
+            if (prctl(PR_SET_PDEATHSIG, SIGKILL) == 0 && getppid() != tester) {
+                // the tester ended before it was asked for: nothing would tell of it later
+                _exit(127);
+            }
+#endif
             // the tester keeps the signals that stop it from its threads: its programs get them as ever
             sigprocmask(SIG_SETMASK, &inherited_signals, nullptr);
             if (child_in != -1) {
@@ -638,13 +675,13 @@ public:
             }
             _exit(127);
         }
-        if (process > 0 && group) {
-            setpgid(process, process);
-            running_group = process;
+        if (process > 0) {
+            if (group) {
+                setpgid(process, process);
+            }
+            running_programs.push_back(group ? -process : process);
         }
-        if (group) {
-            registering.unlock();
-        }
+        registering.unlock();
         for (int descriptor : {child_in, child_out, child_err, failure[1]}) {
             if (descriptor != -1) {
                 close(descriptor);
@@ -668,13 +705,11 @@ public:
         if (failed) {
             if (process > 0) {
                 int status = 0;
-                std::unique_lock<std::mutex> forgetting(group_mutex, std::defer_lock);
-                if (group) {
-                    forgetting.lock();
-                }
+                // it is on its way out by itself, and is not waited for long
+                std::lock_guard<std::mutex> forgetting(running_mutex);
                 while (waitpid(process, &status, 0) < 0 && errno == EINTR) {
                 }
-                forget_group();
+                forget();
             }
             close_handle(to_input);
             close_handle(from_output);
@@ -699,6 +734,46 @@ public:
         close_handle(from_error);
     }
 
+    /// How much memory the program holds now, in bytes: what of it is in memory and, on Linux, what
+    /// of it was swapped out. -1 for one that has ended, and where it cannot be told.
+    long long memory() {
+        if (!started || finished || process <= 0) {
+            return -1;
+        }
+#ifdef __linux__
+        // and what of it was swapped out: a machine with little memory does not let a solution
+        // grow past the limit unseen. A program that is ending has neither line any more
+        std::ifstream status("/proc/" + std::to_string(process) + "/status");
+        std::string line;
+        long long resident = -1, swapped = 0;
+        while (std::getline(status, line)) {
+            if (line.compare(0, 6, "VmRSS:") == 0) {
+                resident = std::atoll(line.c_str() + 6);
+            } else if (line.compare(0, 7, "VmSwap:") == 0) {
+                swapped = std::atoll(line.c_str() + 7);
+            }
+        }
+        return resident < 0 ? -1 : (resident + swapped) * 1024;
+#else
+        // no /proc: ps is asked, which takes its time, so not more often than four times a second
+        auto now = std::chrono::steady_clock::now();
+        if (memory_asked.time_since_epoch().count() != 0 && now - memory_asked < std::chrono::milliseconds(250)) {
+            return memory_told;
+        }
+        memory_asked = now;
+        memory_told = -1;
+        std::string command = "ps -o rss= -p " + std::to_string(process) + " 2>/dev/null";
+        if (FILE* asked = popen(command.c_str(), "r")) {
+            char text[64] = {0};
+            if (fgets(text, sizeof(text), asked) != nullptr && std::atoll(text) > 0) {
+                memory_told = std::atoll(text) * 1024;
+            }
+            pclose(asked);
+        }
+        return memory_told;
+#endif
+    }
+
     /// Waits for the program to finish, at most that many milliseconds; forever if negative.
     bool wait_for(long long milliseconds) {
         if (finished) {
@@ -708,19 +783,17 @@ public:
         long long pause = 50;
         while (true) {
             int status = 0;
-            // The status of a group is taken, the group stopped and forgotten in one step, see
-            // running_group. So it is not waited for with the lock held: it is waited for without
-            // its status being taken, and that is taken then
-            std::unique_lock<std::mutex> taking(group_mutex, std::defer_lock);
-            if (group) {
-                if (milliseconds < 0) {
-                    siginfo_t information{};
-                    while (waitid(P_PID, (id_t) process, &information, WEXITED | WNOWAIT) < 0 && errno == EINTR) {
-                    }
+            // The status of a program is taken, its group stopped and the program forgotten in one
+            // step, see running_programs. So it is not waited for with the lock held: it is waited
+            // for without its status being taken, and that is taken then
+            std::unique_lock<std::mutex> taking(running_mutex, std::defer_lock);
+            if (milliseconds < 0) {
+                siginfo_t information{};
+                while (waitid(P_PID, (id_t) process, &information, WEXITED | WNOWAIT) < 0 && errno == EINTR) {
                 }
-                taking.lock();
             }
-            pid_t result = waitpid(process, &status, milliseconds < 0 && !group ? 0 : WNOHANG);
+            taking.lock();
+            pid_t result = waitpid(process, &status, WNOHANG);
             if (result == process) {
                 finished = true;
                 if (group) {
@@ -728,8 +801,8 @@ public:
                     // Now, and never later: once the program is gone its number, which is the
                     // number of the group, may be given to something else
                     ::kill(-process, SIGKILL);
-                    forget_group();
                 }
+                forget();
                 if (WIFSIGNALED(status)) {
                     int number = WTERMSIG(status);
                     const char* name = number == SIGSEGV ? " (segmentation fault)"
@@ -748,13 +821,11 @@ public:
             }
             if (result < 0 && errno != EINTR) {
                 finished = true;
-                forget_group();
+                forget();
                 description = "it was lost";
                 return true;
             }
-            if (taking.owns_lock()) {
-                taking.unlock();
-            }
+            taking.unlock();
             if (milliseconds < 0) {
                 continue;
             }
@@ -783,12 +854,17 @@ public:
 private:
     pid_t process = -1;
     bool group = false;
+    std::chrono::steady_clock::time_point memory_asked;
+    long long memory_told = -1;
 
-    /// The program has ended: there is no group to stop any more, here or when the tester is stopped.
-    /// Called with group_mutex held, if it is a group.
-    void forget_group() {
-        if (group && running_group == process) {
-            running_group = 0;
+    /// The program has ended: there is nothing to stop any more, here or when the tester is stopped.
+    /// Called with running_mutex held.
+    void forget() {
+        for (pid_t target : {process, (pid_t) -process}) {
+            auto written = std::find(running_programs.begin(), running_programs.end(), target);
+            if (written != running_programs.end()) {
+                running_programs.erase(written);
+            }
         }
         group = false;
     }
@@ -809,6 +885,10 @@ static std::mutex print_mutex;
 
 /// Set while generated tests are run: what the solution says on the way is not shown.
 static bool quiet = false;
+
+/// Set while generated tests are run, see run_stress: nobody watches a single one of them, so a run
+/// is stopped for taking too long there too.
+static bool stopping = false;
 
 static bool has_environment(const char* name) {
     return std::getenv(name) != nullptr;
@@ -1230,14 +1310,27 @@ static bool split_command(const std::string& line, std::vector<std::string>& arg
     return true;
 }
 
-/// The extensions of the files of a test, from the chelper.properties of the project.
+/// The extensions of the files of a test and the memory limit, from the chelper.properties of the
+/// project.
 struct Layout {
     std::string input = ".in";
     std::string answer = ".ans";
+    /// How much memory a solution may use here, in megabytes, "memoryLimit": one that uses more is
+    /// stopped. No limit of a task: it keeps a solution that goes wrong from taking all the memory
+    /// there is. 0 is no limit.
+    long long memory_limit = 16384;
 
+    /// The chelper.properties of the project the task is in: the first one found on the way up from
+    /// the directory the task is in to the root, however far that is. Not one in the directory of
+    /// the task itself: a file of a task, restored from an archive say, does not set up the tester.
     explicit Layout(const fs::path& task) {
-        fs::path directory = fs::absolute(task);
-        for (int level = 0; level < 4; level++) {
+        fs::path directory = fs::absolute(task).lexically_normal();
+        if (!directory.has_filename()) {
+            // the path ended with a separator: this is the directory of the task, named plainly
+            directory = directory.parent_path();
+        }
+        while (directory.has_parent_path() && directory.parent_path() != directory) {
+            directory = directory.parent_path();
             std::optional<std::string> properties = read_file(directory / "chelper.properties");
             if (properties) {
                 std::stringstream lines(*properties);
@@ -1261,14 +1354,16 @@ struct Layout {
                         input = value;
                     } else if (key == "answerExtension") {
                         answer = value;
+                    } else if (key == "memoryLimit") {
+                        char* end = nullptr;
+                        long long megabytes = std::strtoll(value.c_str(), &end, 10);
+                        if (end != value.c_str() && *end == 0 && megabytes >= 0 && megabytes <= 99999999) {
+                            memory_limit = megabytes;
+                        }
                     }
                 }
                 return;
             }
-            if (!directory.has_parent_path() || directory.parent_path() == directory) {
-                return;
-            }
-            directory = directory.parent_path();
         }
     }
 };
@@ -1427,8 +1522,25 @@ struct Task {
         fs::remove_all(scratch, ignored);
     }
 
-    /// A solution that runs longer than this is stopped.
+    /// Whether the program uses more memory than a solution may here, see Layout.
+    template <class Program> bool over_memory(Program& program) const {
+        return layout.memory_limit > 0 && program.memory() > layout.memory_limit * 1024 * 1024;
+    }
+
+    /// The reason of a run that was stopped for the memory it used.
+    std::string used_too_much() const {
+        return "the solution used more than " + std::to_string(layout.memory_limit) + " MB of memory and was stopped";
+    }
+
+    /// A solution that runs longer than this is stopped, where runs are stopped at all: those of a
+    /// task that is kept as a test (CHELPER_KEPT), with nobody there to stop one that never ends, and
+    /// those of a stress run, where a generated test on which the solution never ends is the failing
+    /// test that is looked for. Another run of a task one is working on is let run to its end, and is
+    /// a Time Limit then if it took too long.
     long long kill_limit() const {
+        if (!stopping && std::getenv("CHELPER_KEPT") == nullptr) {
+            return (long long) 1e15;
+        }
         return std::max(2 * time_limit, time_limit + 2000);
     }
 
@@ -1597,8 +1709,8 @@ static Verdict run_classic(const Task& task, const fs::path& input, const fs::pa
                      quiet ? Stream::file(task.scratch / "solution.err") : Stream::inherit());
     // it is looked at every now and then while it runs: one that prints for ever is stopped before
     // the disk is full
-    bool finished = false, flooded = false;
-    while (!finished && !flooded) {
+    bool finished = false, flooded = false, bloated = false;
+    while (!finished && !flooded && !bloated) {
         long long left = task.kill_limit() - std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::steady_clock::now() - started).count();
         if (left <= 0) {
@@ -1608,6 +1720,8 @@ static Verdict run_classic(const Task& task, const fs::path& input, const fs::pa
         std::error_code unknown;
         std::uintmax_t size = fs::file_size(output, unknown);
         flooded = !unknown && size > OUTPUT_LIMIT;
+        // looked at as often: a solution that goes wrong does not get to take all the memory there is
+        bloated = !finished && task.over_memory(solution);
     }
     if (!finished) {
         solution.kill();
@@ -1615,6 +1729,11 @@ static Verdict run_classic(const Task& task, const fs::path& input, const fs::pa
     }
     verdict.milliseconds = std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::steady_clock::now() - started).count();
+    if (bloated) {
+        verdict.kind = Verdict::RUNTIME_ERROR;
+        verdict.message = task.used_too_much();
+        return verdict;
+    }
     if (flooded) {
         verdict.kind = Verdict::RUNTIME_ERROR;
         verdict.message = OUTPUT_OVER;
@@ -1853,7 +1972,14 @@ static Verdict run_console(const Task& task) {
         }
     });
     Console& console = Console::instance();
+    // it takes more memory than a solution may here: looked for every 20 ms, between the looks at
+    // what was typed, and while it is waited for after that
+    bool bloated = false;
     while (!solution.wait_for(0) && !typed.refused) {
+        bloated = task.over_memory(solution);
+        if (bloated) {
+            break;
+        }
         std::optional<std::string> line = console.line(20);
         if (!line) {
             if (console.at_end()) {
@@ -1877,7 +2003,12 @@ static Verdict run_console(const Task& task) {
         typed.all = true;
         typed.changed.notify_all();
     }
-    bool ended = solution.wait_for(2000);
+    bool ended = false;
+    auto closed = std::chrono::steady_clock::now();
+    while (!bloated && !ended && std::chrono::steady_clock::now() - closed < std::chrono::milliseconds(2000)) {
+        ended = solution.wait_for(20);
+        bloated = !ended && task.over_memory(solution);
+    }
     if (!ended) {
         solution.kill();
         solution.wait_for(-1);
@@ -1889,7 +2020,10 @@ static Verdict run_console(const Task& task) {
     verdict.milliseconds = std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::steady_clock::now() - started).count();
     // nothing is checked, but a solution that crashed did not pass
-    if (!ended) {
+    if (bloated) {
+        verdict.kind = Verdict::RUNTIME_ERROR;
+        verdict.message = task.used_too_much();
+    } else if (!ended) {
         verdict.kind = Verdict::RUNTIME_ERROR;
         verdict.message = "the solution did not end after its input had, and was stopped";
     } else if (!solution.description.empty()) {
@@ -2302,9 +2436,10 @@ static Verdict run_interactor(const Task& task, const fs::path& input, const fs:
     int number = 1;
     long long run_time = 0, earlier = 0;
     bool solution_ended = false, interactor_ended = false, interactor_at_end = false;
-    enum { NOTHING, NOT_ENDED, SLOW, FAILED, LATE, INTERACTOR_NOT_ENDED, FLOODED } problem = NOTHING;
+    enum { NOTHING, NOT_ENDED, SLOW, FAILED, LATE, INTERACTOR_NOT_ENDED, FLOODED, BLOATED } problem = NOTHING;
     {
         std::unique_lock<std::mutex> lock(dialogue.mutex);
+        auto memory_seen = Clock::now();
         while (true) {
             dialogue.changed.wait_for(lock, std::chrono::milliseconds(1));
             // as it was known before this look at the two: a run seen to end now ended after it
@@ -2324,6 +2459,23 @@ static Verdict run_interactor(const Task& task, const fs::path& input, const fs:
             if (solution_ended && !run->reader.done && since(run_ended) > DRAIN) {
                 // a program the solution started still holds its output: what there is, is all
                 run->reader.finish(0, {solution->from_output});
+            }
+            if (interactor_ended && !listening.done && since(interactor_gone) > DRAIN) {
+                // An interactor that has ended says nothing more, but the end of what it printed
+                // never comes if something it started still holds its output: that is not waited
+                // for long. What was heard is passed on, and the solution gets the end of its
+                // input, see from_interactor; without that one that reads to the end never ends
+                // after an interactor that accepted, and no run is stopped for its time.
+                listening.finish(0, {interactor.from_output});
+            }
+            if (!solution_ended && !rejected && since(memory_seen) >= 20) {
+                // it takes more memory than a solution may here: stopped before it is all there is
+                memory_seen = Clock::now();
+                if (task.over_memory(*solution)) {
+                    run_time = since(run_started);
+                    problem = BLOATED;
+                    break;
+                }
             }
             if (run->flooded && !rejected) {
                 // it prints and prints, and nothing more of it is read
@@ -2462,7 +2614,10 @@ static Verdict run_interactor(const Task& task, const fs::path& input, const fs:
     } else if (problem == INTERACTOR_NOT_ENDED && run_time > task.time_limit) {
         problem = SLOW;
     }
-    if (problem == FLOODED) {
+    if (problem == BLOATED) {
+        verdict.kind = Verdict::RUNTIME_ERROR;
+        verdict.message = of_run(task.used_too_much());
+    } else if (problem == FLOODED) {
         verdict.kind = Verdict::RUNTIME_ERROR;
         verdict.message = of_run(OUTPUT_OVER);
     } else if (problem == NOT_ENDED) {
@@ -2730,6 +2885,9 @@ static bool run_stress(const Task& task) {
     fs::path input = task.scratch / "stress.in", answer = task.scratch / "stress.ans",
              output = task.scratch / "stress.out";
     quiet = true;
+    // Nobody watches a single generated test: a solution that does not end on one is stopped, a
+    // Time Limit, and that test is kept as any other that failed.
+    stopping = true;
     auto started = std::chrono::steady_clock::now();
     auto reported = started;
     for (long long number = 1;; number++) {

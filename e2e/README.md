@@ -64,12 +64,14 @@ The `cases` are walked in order. For each:
    included, took no longer than that.
 
 What a case sets stays for the cases after it that are about the same task: its test, its time limit, its
-files. `slow` marks a case that waits a limit out, for a walk that wants to leave such out (the walks of
+files. `kept` makes the run one of a task that is kept as a test (`CHELPER_KEPT`), which is the only
+kind of run that is stopped for its time: the walk of the extension leaves such a case out. `memoryLimit` is the memory a solution may use in the project while the case is walked, megabytes (the
+cases without it have what a new project has), and `stress` makes the run a stress run. `slow` marks a case that waits a limit out, for a walk that wants to leave such out (the walks of
 the plugin leave none out); `jvm` marks a case that the tester of Java and Kotlin tasks takes too, see below.
 
 The keys of a case are the ones named here: `name`, `create`, `interaction`, `command`, `timeLimit`, `parts`,
 `is`, `input`, `answer`, `part`, `partEdits`, `files`, `stale`, `outDirectory`, `typed`, `passes`, `has`,
-`hasOn`, `jvmHas`, `lacks`, `out`, `gone`, `seconds`, `needs`, `slow`, `jvm`. A walk fails on a case with any
+`hasOn`, `jvmHas`, `lacks`, `out`, `gone`, `seconds`, `needs`, `slow`, `jvm`, `kept`, `memoryLimit`, `stress`. A walk fails on a case with any
 other key: a key it does not know is a step it would not take or a text it would not look for.
 
 A case that `needs` a program that is not there (`<program> --version` does not run) is passed over, and
@@ -90,7 +92,9 @@ and with 127, which is not "could not be started"; one whose reason is cut to 20
 `##chelper next ` with a space at its end, which is data; an interactor that does not end after the solution
 has (half a second and two seconds more); one that rejects a solution that then never ends, whose Wrong
 Answer is the verdict; one that leaves a program behind that holds what it printed to, which is gone when
-the test has its verdict; a testing tool that rejects and prints nothing, and one that does not end and is
+the test has its verdict (not a case of the JVM tester: it has no process groups and stops what it has seen
+the program start, which a program that is left behind at once may not be; `TesterTest` has a case of its
+own with one that is seen); a testing tool that rejects and prints nothing, and one that does not end and is
 stopped (the time limit is 100 ms, so after about eleven seconds); a testing tool that cannot be started; a
 solution that crashes while an external interactor talks to it, which then rejects for having been told
 nothing: the Runtime Error of the solution is the verdict, in the words the language and the system have
@@ -100,10 +104,12 @@ that ends with the exit code 3, and one that does not end and is stopped. Then a
 solution crashes; one with a checker part that accepts an output that is not the answer token by token,
 and rejects, with a reason of its own, one that is; a run twice task whose part has the constant for the
 number of test cases switched on and whose test starts with a line `first`; and an interactor part that
-exchanges 5000 lines with the solution, one at a time, within a time limit of two seconds.
+exchanges 5000 lines with the solution, one at a time, within a time limit of ten seconds: it is about the tester not stalling
+between the two, not about how fast a machine is.
 
 The interactor that asks for the next run too late has a second to spare on either side: the time limit
-is four seconds, so the end of its input comes four seconds after the run ended, and it asks after six.
+is four seconds, so the end of its input comes four seconds after the run ended and it is given up on two
+seconds after that; it asks after five.
 
 ### The tasks kept as tests
 

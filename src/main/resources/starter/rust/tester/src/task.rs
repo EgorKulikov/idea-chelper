@@ -96,6 +96,14 @@ pub struct Task {
     pub scratch: PathBuf,
     /// Set while generated tests are run: what the solution says on the way is not shown.
     pub quiet: bool,
+    /// How much memory the solution may use, in megabytes; 0 is no limit. See `Settings`.
+    pub memory_limit: u64,
+    /// The task is run as a test of the library and not by somebody who is working on it: only
+    /// then is a run stopped for taking too long.
+    pub kept: bool,
+    /// Set while generated tests are run, see `run_stress`: nobody watches a single one of them, so
+    /// a run is stopped for taking too long there too.
+    pub stopping: bool,
     /// Whether the tests of the task can be opened in the IDE by their names: those of a task of
     /// the tasks directory can.
     pub located: bool,
@@ -129,9 +137,13 @@ impl Task {
                 std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos())
             )),
             quiet: false,
+            // CHELPER_KEPT says so for a run that is not of the `tests` action, which says it itself
+            kept: std::env::var_os("CHELPER_KEPT").is_some(),
+            stopping: false,
             located: false,
             input_extension: settings.input_extension.clone(),
             answer_extension: settings.answer_extension.clone(),
+            memory_limit: settings.memory_limit,
         };
         // A description that is not there says nothing, and that is no news. One that is there and
         // cannot be read says nothing either, which is said: the task is not run as it was set up.
@@ -185,8 +197,15 @@ impl Task {
         format!("{}_{}.rs", self.name, part)
     }
 
-    /// A solution that runs longer than this is stopped.
+    /// A solution that runs longer than this is stopped, where runs are stopped at all: those of a
+    /// task that is kept as a test, with nobody there to stop one that never ends, and those of a
+    /// stress run, where a generated test on which the solution never ends is the failing test
+    /// that is looked for. Another run of a task one is working on is let run to its end, and is a
+    /// Time Limit then if it took too long.
     pub fn kill_limit(&self) -> u64 {
+        if !self.kept && !self.stopping {
+            return u64::MAX / 4;
+        }
         (2 * self.time_limit).max(self.time_limit + 2000)
     }
 
@@ -256,6 +275,16 @@ impl Drop for Task {
 /// yet that may be this much, and for a run twice task, where what a run printed is kept, all of it.
 pub const PRINTED_LIMIT: u64 = 64 << 20;
 pub const PRINTED_TOO_MUCH: &str = "the solution printed more than 64 MiB";
+
+/// The reason of a run that was stopped for the memory it used.
+pub fn used_too_much(task: &Task) -> String {
+    format!("the solution used more than {} MB of memory and was stopped", task.memory_limit)
+}
+
+/// Whether the program uses more memory than a solution of the task may.
+pub fn over_memory(task: &Task, program: &Process) -> bool {
+    task.memory_limit > 0 && program.memory().is_some_and(|bytes| bytes > task.memory_limit * 1024 * 1024)
+}
 
 /// What stands for the command that runs the solution in the command of a testing tool.
 const SOLUTION: &str = "{solution}";
@@ -463,10 +492,13 @@ pub fn run_classic(task: &Task, input: &Path, answer: &Path, output: &Path) -> V
     // without end is stopped when that is more than a run may print, not when the disk is full
     let mut finished = false;
     let mut flooded = false;
-    while !finished && !flooded && (started.elapsed().as_millis() as u64) < task.kill_limit() {
+    let mut bloated = false;
+    while !finished && !flooded && !bloated && (started.elapsed().as_millis() as u64) < task.kill_limit() {
         let left = task.kill_limit().saturating_sub(started.elapsed().as_millis() as u64);
         finished = solution.wait_for(Some(left.min(20)));
         flooded = !finished && std::fs::metadata(output).is_ok_and(|file| file.len() > PRINTED_LIMIT);
+        // looked at as often: a solution that goes wrong does not get to take all the memory there is
+        bloated = !finished && over_memory(task, &solution);
     }
     if !finished {
         solution.stop();
@@ -481,7 +513,9 @@ pub fn run_classic(task: &Task, input: &Path, answer: &Path, output: &Path) -> V
         // what is left of it is no more than a run may print
         let _ = std::fs::OpenOptions::new().write(true).open(output).and_then(|file| file.set_len(PRINTED_LIMIT));
     }
-    let mut verdict = if flooded {
+    let mut verdict = if bloated {
+        Verdict::new(Kind::RuntimeError, used_too_much(task))
+    } else if flooded {
         Verdict::new(Kind::RuntimeError, PRINTED_TOO_MUCH)
     } else if !finished {
         Verdict::new(Kind::TimeLimit, format!("stopped after {}s", seconds(milliseconds)))

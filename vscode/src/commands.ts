@@ -137,15 +137,6 @@ export interface RunOptions {
 }
 
 /**
- * What a run of a task is asked for, as a text: two requests with the same one ask for the same run, and
- * the second of them can take what the first comes to. A stress run, the task as it is, or those of its
- * stored tests, in whatever order they were named.
- */
-export function requestKey(options: RunOptions): string {
-    return options.stress ? 'stress' : options.tests === undefined ? 'task' : 'tests:' + [...new Set(options.tests)].sort().join(',');
-}
-
-/**
  * What the tester of a task is told through its environment: to report, and then either that this is a
  * stress run, or which tests to run, or which tests are switched off.
  */

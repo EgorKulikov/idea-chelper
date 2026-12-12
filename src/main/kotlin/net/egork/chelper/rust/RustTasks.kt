@@ -446,6 +446,26 @@ object RustTasks {
         return if (before.isNotEmpty() && after.contains(before)) after else group
     }
 
+    /** How long the name of a contest may be in the name of its folder, in UTF-16 units. */
+    private const val LONGEST_CONTEST = 120
+
+    /** What is no part of the name of a file: what Windows or any system has no names with, and the control characters. */
+    private val NOT_IN_NAMES = Regex("[:/\\\\*?\"<>|\\u0000-\\u001f\\u007f]")
+
+    /**
+     * The name of a contest as it is in the name of its folder in the archive. It is what the page of a
+     * judge says, so anything may be in it: a character that cannot be in the name of a file, on Windows or
+     * anywhere, and a control character become `_`, no more than [LONGEST_CONTEST] of it is taken, never
+     * half of a character that is two units, and it does not end with a dot or a space, which Windows drops.
+     */
+    fun contestFolderName(group: String): String {
+        var contest = contestName(group).replace(NOT_IN_NAMES, "_")
+        if (contest.length > LONGEST_CONTEST) {
+            contest = contest.substring(0, if (Character.isHighSurrogate(contest[LONGEST_CONTEST - 1])) LONGEST_CONTEST - 1 else LONGEST_CONTEST)
+        }
+        return contest.trimEnd(' ', '.')
+    }
+
     enum class Archive { DELETE, SOLUTION, SOLUTION_AND_TESTS }
 
     private fun libraryTestTemplate(workspace: RustWorkspace): String? =
@@ -615,16 +635,35 @@ object RustTasks {
         path.toString()
     }
 
-    /** The directories that are no part of a task wherever they are in it: what a build or a run leaves. */
-    private val NOT_KEPT = setOf("target", "build", "__pycache__", ".git")
+    /**
+     * The directories a build makes, and the one of a checkout: they are that in the directory of a task
+     * itself only. Deeper in it, a directory called so is the user's, and is kept as any other.
+     */
+    private val BUILT = setOf("target", "build", ".git")
+
+    /**
+     * Whether a path of a task, from its directory with forward slashes, is what a build or a run leaves,
+     * and no part of the task: the directories of [BUILT] in the directory of the task, a `__pycache__`
+     * wherever it is, which nobody makes but Python, and the outputs a run writes next to the tests,
+     * `tests/<test>.out`. A file ending `.out` anywhere else is a file of the user.
+     */
+    private fun isLeftByRuns(path: String, isDirectory: Boolean): Boolean {
+        val name = path.substringAfterLast('/')
+        return if (isDirectory) name == "__pycache__" || (path == name && name in BUILT)
+            else path == "tests/$name" && name.endsWith(".out")
+    }
+
+    /** The files of the stored tests of a task, by their paths from its directory: its inputs and its answers. */
+    private fun testFiles(workspace: RustWorkspace, name: String): Set<String> =
+        RustTaskSettings.testNames(workspace, name)
+            .flatMap { listOf("tests/$it${workspace.inputExtension}", "tests/$it${workspace.answerExtension}") }.toSet()
 
     /**
      * The files under a directory by their paths from it, with forward slashes, in alphabetical order.
-     * Directories named as [NOT_KEPT] are not looked into, files ending `.out` are left out, and so is what
-     * [skipped] says of the path of a file or a directory; with [all] only the last holds. A link is
-     * followed to a file, and not to a directory.
+     * What [skipped] says of the path of a file leaves it out, and of a directory all that is in it. A link
+     * is followed to a file, and not to a directory.
      */
-    private fun tree(directory: Path, all: Boolean = false, skipped: (String) -> Boolean = { false }): List<String> {
+    private fun tree(directory: Path, skipped: (path: String, isDirectory: Boolean) -> Boolean = { _, _ -> false }): List<String> {
         val result = ArrayList<String>()
         if (!Files.isDirectory(directory)) {
             return result
@@ -632,14 +671,13 @@ object RustTasks {
         fun relative(path: Path) = directory.relativize(path).toString().replace('\\', '/')
         Files.walkFileTree(directory, object : java.nio.file.SimpleFileVisitor<Path>() {
             override fun preVisitDirectory(dir: Path, attrs: java.nio.file.attribute.BasicFileAttributes): java.nio.file.FileVisitResult =
-                if (dir != directory && ((!all && dir.fileName.toString() in NOT_KEPT) || skipped(relative(dir))))
+                if (dir != directory && skipped(relative(dir), true))
                     java.nio.file.FileVisitResult.SKIP_SUBTREE
                 else java.nio.file.FileVisitResult.CONTINUE
 
             override fun visitFile(file: Path, attrs: java.nio.file.attribute.BasicFileAttributes): java.nio.file.FileVisitResult {
                 val path = relative(file)
-                if ((attrs.isRegularFile || (attrs.isSymbolicLink && Files.isRegularFile(file))) &&
-                    (all || !path.endsWith(".out")) && !skipped(path)) {
+                if ((attrs.isRegularFile || (attrs.isSymbolicLink && Files.isRegularFile(file))) && !skipped(path, false)) {
                     result.add(path)
                 }
                 return java.nio.file.FileVisitResult.CONTINUE
@@ -674,14 +712,19 @@ object RustTasks {
     /**
      * What is archived of a task besides its main file and its description: the files of its directory,
      * however deep, by their paths from it. Not its task.json and not its main source, which are archived
-     * under the name of the task; not its tests, which are in the archived description; not what a build or
-     * a run left ([tree]). Of a Rust task not the Cargo.toml and the build.rs that are what the templates
-     * give for it now, and not the src/tester.rs of a project whose tester is a library that is.
+     * under the name of the task; not the inputs and the answers of its stored tests, which are in the
+     * archived description, while whatever else its directory `tests` has, a file the tests read or a
+     * directory, is a file as any other; not what a build or a run left ([isLeftByRuns]). Of a Rust task not
+     * the Cargo.toml and the build.rs that are what the templates give for it now, and not the
+     * src/tester.rs of a project whose tester is a library that is.
      */
     private fun archivedFiles(workspace: RustWorkspace, name: String, task: JsonObject?): List<String> {
         val directory = workspace.taskDirectory(name)
         val main = directory.relativize(workspace.mainFile(name)).toString().replace('\\', '/')
-        val result = tree(directory) { it == "task.json" || it == main || it == "tests" }.toMutableList()
+        val tests = testFiles(workspace, name)
+        val result = tree(directory) { path, isDirectory ->
+            isLeftByRuns(path, isDirectory) || (!isDirectory && (path == "task.json" || path == main || path in tests))
+        }.toMutableList()
         if (workspace.language == Language.RUST) {
             val templates = workspace.templates
             if (isAsTemplate(directory.resolve("Cargo.toml"), RustWorkspace.readOrNull(templates.resolve("Cargo.toml"))?.replace("\$TASK", name))) {
@@ -838,7 +881,7 @@ object RustTasks {
             } catch (e: Exception) {
                 LocalDate.now()
             }
-            val contest = contestName(task?.string("group") ?: "").replace(Regex("[:/\\\\*?\"<>|]"), "_")
+            val contest = contestFolderName(task?.string("group") ?: "")
             val folder = String.format("%d.%02d.%02d - %s", date.year, date.monthValue, date.dayOfMonth, contest)
             val path = workspace.archive.resolve(date.year.toString())
                 .resolve(String.format("%02d", date.monthValue)).resolve(folder.trimEnd(' ', '.'))
@@ -925,20 +968,12 @@ object RustTasks {
                 }
                 Files.writeString(tests.resolve(name).resolve("task.json"), GSON.toJson(description) + "\n")
                 // the tester runs a program of the setters there: the files of the task that are outside
-                // its sources, where they were. The manifest and the build script of its crate are none.
-                copyTree(directory, tests.resolve(name), tree(directory) {
-                    it == "task.json" || it == "tests" || it == "src" || it == "Cargo.toml" || it == "build.rs"
-                })
+                // its sources, where they were, its tests and what else their directory has among them.
+                // The manifest and the build script of its crate are none.
                 Files.createDirectories(tests.resolve(name).resolve("tests"))
-                if (Files.isDirectory(directory.resolve("tests"))) {
-                    Files.newDirectoryStream(directory.resolve("tests")).use { stored ->
-                        for (file in stored) {
-                            if (Files.isRegularFile(file) && !file.fileName.toString().endsWith(".out")) {
-                                Files.copy(file, tests.resolve(name).resolve("tests").resolve(file.fileName.toString()))
-                            }
-                        }
-                    }
-                }
+                copyTree(directory, tests.resolve(name), tree(directory) { file, isDirectory ->
+                    isLeftByRuns(file, isDirectory) || file == "task.json" || file == "src" || file == "Cargo.toml" || file == "build.rs"
+                })
             }
             if (test != null) {
                 val tests = workspace.libraryTests!!
@@ -952,7 +987,7 @@ object RustTasks {
                 // tests, less what a build or a run left
                 made.add(kept)
                 Files.createDirectories(kept.resolve("tests"))
-                copyTree(directory, kept, tree(directory))
+                copyTree(directory, kept, tree(directory) { file, isDirectory -> isLeftByRuns(file, isDirectory) })
             }
             }
         }
@@ -1041,19 +1076,42 @@ object RustTasks {
         IOException("there is a directory ${shown(workspace, workspace.taskDirectory(name))} left of a task that was " +
             "archived: delete it")
 
-    /** The description of a task as it is archived: its task.json with the tests the task has now. */
+    /**
+     * The description of a task as it is archived: its task.json with the tests the task has now.
+     *
+     * @throws IOException naming the file of a test that cannot be archived as it is, see [testText]
+     */
     private fun archivedDescription(workspace: RustWorkspace, name: String, task: JsonObject?): JsonObject {
         val description = task?.deepCopy() ?: JsonObject()
+        val directory = workspace.taskDirectory(name).resolve("tests")
         val tests = JsonArray()
-        for (test in RustTaskSettings.readTests(workspace, name)) {
+        for (test in RustTaskSettings.testNames(workspace, name)) {
             val entry = JsonObject()
-            entry.addProperty("name", test.name)
-            entry.addProperty("input", test.input)
-            entry.addProperty("output", test.answer)
+            entry.addProperty("name", test)
+            entry.addProperty("input", testText(workspace, directory.resolve(test + workspace.inputExtension)) ?: "")
+            entry.addProperty("output", testText(workspace, directory.resolve(test + workspace.answerExtension)))
             tests.add(entry)
         }
         description.add("tests", tests)
         return description
+    }
+
+    /**
+     * A file of a test as the text the archived description has of it, or null if there is no such file.
+     * The description is text, and the file is deleted once the task is archived: one that is no UTF-8 text
+     * would be archived as something else than it is, so it is an error that names it, and nothing is
+     * archived.
+     */
+    private fun testText(workspace: RustWorkspace, file: Path): String? {
+        if (!Files.isRegularFile(file)) {
+            return null
+        }
+        return try {
+            Files.readString(file)
+        } catch (e: java.nio.charset.CharacterCodingException) {
+            throw IOException("${shown(workspace, file)} is not UTF-8 text, and the archive keeps the tests as text: " +
+                "make it text, or delete the test", e)
+        }
     }
 
     /**
@@ -1076,7 +1134,8 @@ object RustTasks {
     /**
      * Brings an archived task back: the crate is made again from the archived solution, `<task>.rs`,
      * with the description and the tests of `<task>.json` and with the files of the directory `<task>/`
-     * next to them, each where it was in the task. An archive without that directory is one of an earlier
+     * next to them, each where it was in the task, those of its directory `tests` that are no tests among
+     * them. An archive without that directory is one of an earlier
      * version, or of a task that has nothing but its solution: the modules and parts archived next to the
      * solution as `<task>_<module>.rs` and the "files" its description lists come back as they did. An
      * archive without a description, as older versions and the command line tool made them, gives a task
@@ -1106,7 +1165,7 @@ object RustTasks {
         val files = folder.resolve(name)
         val layout = Files.isDirectory(files)
         // what is archived of it besides the solution, each path looked at before anything is made
-        val archived = if (layout) tree(files, all = true) else emptyList()
+        val archived = if (layout) tree(files) else emptyList()
         for (path in archived) {
             if (path.split('/').any { it.isEmpty() || it == "." || it == ".." || it.startsWith("/") || it.matches(Regex("[A-Za-z]:.*")) }) {
                 throw IOException("the archive has $path as a file of the task, which is no place in a task")

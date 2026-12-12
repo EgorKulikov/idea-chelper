@@ -12,7 +12,14 @@ pub struct Settings {
     pub kept_tests: Option<PathBuf>,
     pub input_extension: String,
     pub answer_extension: String,
+    /// How much memory a solution may use here, in megabytes: one that uses more is stopped. It is
+    /// no limit of a task: it keeps a solution that goes wrong from taking all the memory there is.
+    /// 0 is no limit.
+    pub memory_limit: u64,
 }
+
+/// 16 GB, where chelper.properties has no `memoryLimit`.
+pub const DEFAULT_MEMORY_LIMIT: u64 = 16384;
 
 impl Settings {
     pub fn read() -> Settings {
@@ -29,6 +36,12 @@ impl Settings {
             kept_tests,
             input_extension: value("inputExtension", ".in"),
             answer_extension: value("answerExtension", ".ans"),
+            memory_limit: value("memoryLimit", "")
+                .trim()
+                .parse()
+                .ok()
+                .filter(|megabytes| *megabytes <= 99_999_999)
+                .unwrap_or(DEFAULT_MEMORY_LIMIT),
             root,
         }
     }

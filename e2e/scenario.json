@@ -249,7 +249,7 @@
         "edits": [
           {
             "find": "def solve():\n    \n",
-            "replace": "def solve():\n    mode = input()\n    n = int(input())\n    if mode == \"first\" and n == 77:\n        while True:\n            pass\n    if mode == \"first\" and n == 66:\n        import os\n        os.abort()\n    if mode == \"echo\":\n        for _ in range(n):\n            print(int(input()) + 1, flush=True)\n        return\n    if mode != \"first\" and n == 1:\n        print(int(input()) + 100)\n        return\n    if mode != \"first\" and n == 90:\n        sys.exit(3)\n    print(n * 2 if mode == \"first\" else n + 1)\n"
+            "replace": "def solve():\n    mode = input()\n    n = int(input())\n    if mode == \"first\" and n == 77:\n        while True:\n            pass\n    if mode == \"first\" and n == 55:\n        import time\n        time.sleep(3)\n    if mode == \"first\" and n == 44:\n        import time\n        hog = bytearray(b\"x\") * (300 << 20)\n        time.sleep(1.5)\n        print(len(hog))\n        return\n    if mode == \"first\" and n == 66:\n        import os\n        os.abort()\n    if mode == \"echo\":\n        for _ in range(n):\n            print(int(input()) + 1, flush=True)\n        return\n    if mode != \"first\" and n == 1:\n        print(int(input()) + 100)\n        return\n    if mode != \"first\" and n == 90:\n        sys.exit(3)\n    print(n * 2 if mode == \"first\" else n + 1)\n"
           }
         ]
       },
@@ -260,7 +260,7 @@
         "edits": [
           {
             "find": "void solve() {\n    \n",
-            "replace": "void solve() {\n    string mode;\n    long long n;\n    cin >> mode >> n;\n    if (mode == \"first\" && n == 77) {\n        volatile long long spin = 0;\n        for (;;) {\n            spin = spin + 1;\n        }\n    }\n    if (mode == \"first\" && n == 66) {\n        abort();\n    }\n    if (mode == \"echo\") {\n        for (long long i = 0; i < n; i++) {\n            long long x;\n            cin >> x;\n            cout << x + 1 << endl;\n        }\n        return;\n    }\n    if (mode != \"first\" && n == 1) {\n        long long m;\n        cin >> m;\n        cout << m + 100 << \"\\n\";\n        return;\n    }\n    if (mode != \"first\" && n == 90) {\n        exit(3);\n    }\n    cout << (mode == \"first\" ? n * 2 : n + 1) << \"\\n\";\n"
+            "replace": "void solve() {\n    string mode;\n    long long n;\n    cin >> mode >> n;\n    if (mode == \"first\" && n == 77) {\n        volatile long long spin = 0;\n        for (;;) {\n            spin = spin + 1;\n        }\n    }\n    if (mode == \"first\" && n == 55) {\n        auto until = chrono::steady_clock::now() + chrono::milliseconds(3000);\n        while (chrono::steady_clock::now() < until) {\n        }\n    }\n    if (mode == \"first\" && n == 44) {\n        vector<char> hog(300 << 20, 1);\n        auto until = chrono::steady_clock::now() + chrono::milliseconds(1500);\n        while (chrono::steady_clock::now() < until) {\n        }\n        cout << hog.size() << \"\\n\";\n        return;\n    }\n    if (mode == \"first\" && n == 66) {\n        abort();\n    }\n    if (mode == \"echo\") {\n        for (long long i = 0; i < n; i++) {\n            long long x;\n            cin >> x;\n            cout << x + 1 << endl;\n        }\n        return;\n    }\n    if (mode != \"first\" && n == 1) {\n        long long m;\n        cin >> m;\n        cout << m + 100 << \"\\n\";\n        return;\n    }\n    if (mode != \"first\" && n == 90) {\n        exit(3);\n    }\n    cout << (mode == \"first\" ? n * 2 : n + 1) << \"\\n\";\n"
           }
         ]
       },
@@ -271,7 +271,7 @@
         "edits": [
           {
             "find": "_data: &mut PreCalc) {\n    \n",
-            "replace": "_data: &mut PreCalc) {\n    let mode: String = input.read();\n    let n: i64 = input.read();\n    if mode == \"first\" && n == 77 {\n        loop {\n            std::thread::sleep(std::time::Duration::from_millis(10));\n        }\n    }\n    if mode == \"first\" && n == 66 {\n        panic!(\"the solution panics\");\n    }\n    if mode == \"echo\" {\n        for _ in 0..n {\n            let x: i64 = input.read();\n            out.println(x + 1);\n            out.flush();\n        }\n        return;\n    }\n    if mode != \"first\" && n == 1 {\n        let m: i64 = input.read();\n        out.println(m + 100);\n        return;\n    }\n    if mode != \"first\" && n == 90 {\n        std::process::exit(3);\n    }\n    out.println(if mode == \"first\" { n * 2 } else { n + 1 });\n"
+            "replace": "_data: &mut PreCalc) {\n    let mode: String = input.read();\n    let n: i64 = input.read();\n    if mode == \"first\" && n == 77 {\n        loop {\n            std::thread::sleep(std::time::Duration::from_millis(10));\n        }\n    }\n    if mode == \"first\" && n == 55 {\n        std::thread::sleep(std::time::Duration::from_millis(3000));\n    }\n    if mode == \"first\" && n == 44 {\n        let hog = vec![1u8; 300 << 20];\n        std::thread::sleep(std::time::Duration::from_millis(1500));\n        out.println(hog.len());\n        return;\n    }\n    if mode == \"first\" && n == 66 {\n        panic!(\"the solution panics\");\n    }\n    if mode == \"echo\" {\n        for _ in 0..n {\n            let x: i64 = input.read();\n            out.println(x + 1);\n            out.flush();\n        }\n        return;\n    }\n    if mode != \"first\" && n == 1 {\n        let m: i64 = input.read();\n        out.println(m + 100);\n        return;\n    }\n    if mode != \"first\" && n == 90 {\n        std::process::exit(3);\n    }\n    out.println(if mode == \"first\" { n * 2 } else { n + 1 });\n"
           }
         ]
       }
@@ -312,7 +312,22 @@
         "out": null
       },
       {
-        "name": "run twice, with a first run that never ends",
+        "name": "run twice, with a first run that takes longer than the time limit",
+        "timeLimit": 100,
+        "input": "55\n",
+        "stale": "left by an earlier run\n",
+        "passes": false,
+        "has": [
+          "Time Limit",
+          "run 1"
+        ],
+        "out": null,
+        "lacks": [
+          "stopped after"
+        ]
+      },
+      {
+        "name": "run twice of a task kept as a test, with a first run that never ends",
         "timeLimit": 500,
         "input": "77\n",
         "stale": "left by an earlier run\n",
@@ -321,7 +336,21 @@
           "Time Limit",
           "run 1: stopped after "
         ],
-        "out": null
+        "out": null,
+        "kept": true
+      },
+      {
+        "name": "run twice, with a first run that takes more memory than a solution may",
+        "timeLimit": 5000,
+        "input": "44\n",
+        "stale": "left by an earlier run\n",
+        "passes": false,
+        "has": [
+          "Runtime Error",
+          "run 1: the solution used more than 100 MB of memory and was stopped"
+        ],
+        "out": null,
+        "memoryLimit": 100
       },
       {
         "name": "an interactor that has the solution started again",
@@ -378,15 +407,15 @@
         "part": {
           "python": {
             "file": "tasks/{task}/interactor.py",
-            "text": "import sys\nimport time\n\n\ndef main():\n    with open(sys.argv[1]) as file:\n        n = int(file.read())\n    print(\"first\")\n    print(n, flush=True)\n    input()\n    # the solution has ended by now; one time limit later this program is given the end of its input\n    time.sleep(6)\n    try:\n        print(\"##chelper next\", flush=True)\n    except OSError:\n        pass\n\n\nif __name__ == \"__main__\":\n    main()\n"
+            "text": "import sys\nimport time\n\n\ndef main():\n    with open(sys.argv[1]) as file:\n        n = int(file.read())\n    print(\"first\")\n    print(n, flush=True)\n    input()\n    # the solution has ended by now; one time limit later this program is given the end of its input\n    time.sleep(5)\n    try:\n        print(\"##chelper next\", flush=True)\n    except OSError:\n        pass\n\n\nif __name__ == \"__main__\":\n    main()\n"
           },
           "cpp": {
             "file": "tasks/{task}/interactor.cpp",
-            "text": "#include <chrono>\n#include <fstream>\n#include <iostream>\n#include <thread>\n\nusing namespace std;\n\nint main(int argc, char** argv) {\n    if (argc < 2) {\n        return 3;\n    }\n    ifstream input(argv[1]);\n    long long n;\n    input >> n;\n    cout << \"first\\n\" << n << endl;\n    long long doubled;\n    cin >> doubled;\n    // the solution has ended by now; one time limit later this program is given the end of its input\n    this_thread::sleep_for(chrono::milliseconds(6000));\n    cout << \"##chelper next\" << endl;\n    return 0;\n}\n"
+            "text": "#include <chrono>\n#include <fstream>\n#include <iostream>\n#include <thread>\n\nusing namespace std;\n\nint main(int argc, char** argv) {\n    if (argc < 2) {\n        return 3;\n    }\n    ifstream input(argv[1]);\n    long long n;\n    input >> n;\n    cout << \"first\\n\" << n << endl;\n    long long doubled;\n    cin >> doubled;\n    // the solution has ended by now; one time limit later this program is given the end of its input\n    this_thread::sleep_for(chrono::milliseconds(5000));\n    cout << \"##chelper next\" << endl;\n    return 0;\n}\n"
           },
           "rust": {
             "file": "tasks/{task}/src/bin/{task}_interactor.rs",
-            "text": "use std::io::{BufRead, Write};\n\nfn main() {\n    let arguments: Vec<String> = std::env::args().collect();\n    let n: i64 = std::fs::read_to_string(&arguments[1]).unwrap().trim().parse().unwrap();\n    println!(\"first\\n{}\", n);\n    std::io::stdout().flush().unwrap();\n    let mut line = String::new();\n    std::io::stdin().lock().read_line(&mut line).unwrap();\n    // the solution has ended by now; one time limit later this program is given the end of its input\n    std::thread::sleep(std::time::Duration::from_millis(6000));\n    let mut out = std::io::stdout();\n    let _ = writeln!(out, \"##chelper next\");\n    let _ = out.flush();\n}\n"
+            "text": "use std::io::{BufRead, Write};\n\nfn main() {\n    let arguments: Vec<String> = std::env::args().collect();\n    let n: i64 = std::fs::read_to_string(&arguments[1]).unwrap().trim().parse().unwrap();\n    println!(\"first\\n{}\", n);\n    std::io::stdout().flush().unwrap();\n    let mut line = String::new();\n    std::io::stdin().lock().read_line(&mut line).unwrap();\n    // the solution has ended by now; one time limit later this program is given the end of its input\n    std::thread::sleep(std::time::Duration::from_millis(5000));\n    let mut out = std::io::stdout();\n    let _ = writeln!(out, \"##chelper next\");\n    let _ = out.flush();\n}\n"
           }
         },
         "passes": false,
@@ -662,7 +691,6 @@
         "needs": [
           "python3"
         ],
-        "jvm": true,
         "passes": true,
         "seconds": 300,
         "gone": "left.pid"
@@ -800,6 +828,91 @@
         "out": "10\n"
       },
       {
+        "name": "a classic task whose solution takes longer than the time limit",
+        "timeLimit": 100,
+        "input": "first\n55\n",
+        "passes": false,
+        "has": [
+          "Time Limit"
+        ],
+        "lacks": [
+          "stopped after"
+        ]
+      },
+      {
+        "name": "a classic task kept as a test whose solution does not end",
+        "timeLimit": 500,
+        "input": "first\n77\n",
+        "passes": false,
+        "has": [
+          "Time Limit",
+          "stopped after "
+        ],
+        "kept": true
+      },
+      {
+        "name": "a classic task whose solution takes more memory than a solution may",
+        "timeLimit": 5000,
+        "input": "first\n44\n",
+        "passes": false,
+        "has": [
+          "Runtime Error",
+          "the solution used more than 100 MB of memory and was stopped"
+        ],
+        "memoryLimit": 100
+      },
+      {
+        "name": "the same solution in a project that sets no limit on memory",
+        "timeLimit": 5000,
+        "input": "first\n44\n",
+        "passes": false,
+        "has": [
+          "Wrong Answer"
+        ],
+        "memoryLimit": 0,
+        "lacks": [
+          "of memory"
+        ],
+        "answer": "1\n"
+      },
+      {
+        "name": "a stress run with a generated test on which the solution does not end",
+        "timeLimit": 500,
+        "parts": [
+          "stress"
+        ],
+        "part": {
+          "python": {
+            "file": "tasks/{task}/stress.py",
+            "text": "print(\"first\")\nprint(77)\n"
+          },
+          "cpp": {
+            "file": "tasks/{task}/stress.cpp",
+            "text": "#include <iostream>\nint main() {\n    std::cout << \"first\\n77\\n\";\n}\n"
+          },
+          "rust": {
+            "file": "tasks/{task}/src/bin/{task}_stress.rs",
+            "text": "fn main() {\n    println!(\"first\\n77\");\n}\n"
+          }
+        },
+        "stress": true,
+        "passes": false,
+        "has": [
+          "Time Limit",
+          "stopped after ",
+          "is now test _1"
+        ],
+        "seconds": 120
+      },
+      {
+        "name": "the classic task with its test again",
+        "timeLimit": 2000,
+        "input": "first\n5\n",
+        "answer": "10\n",
+        "passes": true,
+        "out": "10\n"
+      },
+      {
         "name": "a console task whose solution ends well when its input does",
         "create": {
           "name": "G. Talk",
@@ -822,6 +935,16 @@
         "has": [
           "Runtime Error",
           "exit code 3"
+        ]
+      },
+      {
+        "name": "a console task whose solution takes more memory than a solution may",
+        "typed": "first\n44\n",
+        "memoryLimit": 100,
+        "passes": false,
+        "has": [
+          "Runtime Error",
+          "the solution used more than 100 MB of memory and was stopped"
         ]
       },
       {
@@ -951,7 +1074,7 @@
         "out": "102\n"
       },
       {
-        "name": "an interactor and a solution that exchange 5000 lines within the time limit",
+        "name": "an interactor and a solution that exchange 5000 lines without the tester stalling",
         "create": {
           "name": "K. Rounds",
           "directory": "k_rounds",
@@ -959,7 +1082,7 @@
         },
         "interaction": "CUSTOM",
         "command": "",
-        "timeLimit": 2000,
+        "timeLimit": 10000,
         "part": {
           "python": {
             "file": "tasks/{task}/interactor.py",

@@ -7,13 +7,13 @@ import * as net from 'net';
 import * as os from 'os';
 import * as path from 'path';
 import { Properties } from '../src/properties';
-import { LANGUAGES, Settings, Workspace, language } from '../src/workspace';
+import { LANGUAGES, Settings, Workspace, isMemoryLimit, language } from '../src/workspace';
 import * as starter from '../src/starter';
 import * as tasks from '../src/tasks';
-import { debugConfiguration, defaultPython, kill, pythonCommand, requestKey, runCommand, splitArguments, submissionCommand,
+import { debugConfiguration, defaultPython, kill, pythonCommand, runCommand, splitArguments, submissionCommand,
     submissionCopy, submissionPlace, writtenSince,
     submitterCommand, testerEnvironment, testsCommand, testsLeft } from '../src/commands';
-import { parseMessage, plain, storedTest } from '../src/teamcity';
+import { Printed, lineReader, parseMessage, plain, storedTest } from '../src/teamcity';
 import { Listener, answer, isLoopback, parseTask } from '../src/listener';
 
 /** The starters as they are in the repository: what the IntelliJ plugin hands out too. */
@@ -437,9 +437,6 @@ test('small things', () => {
     assert.equal(tasks.normalize({ ...TASK, url: 'https://example.com/a b"c' }).url, 'https://example.com/a%20b%22c');
     assert.equal(tasks.normalize({ ...TASK, url: 'x y' }).url, '');
     assert.equal(tasks.normalize(TASK).url, TASK.url, 'an address that is written as one stays as it is');
-    // what a run is asked for: the same is asked for again, or something else
-    assert.deepEqual([requestKey({}), requestKey({ stress: true }), requestKey({ tests: ['2', '1'] }), requestKey({ tests: ['1', '2', '1'] }),
-        requestKey({ tests: [] }), requestKey({ stress: true, tests: ['1'] })], ['task', 'stress', 'tests:1,2', 'tests:1,2', 'tests:', 'stress']);
     assert.equal(tasks.contestName('Codeforces - Codeforces Round 1'), 'Codeforces Round 1');
     assert.equal(tasks.contestName('AtCoder - Beginner 1'), 'AtCoder - Beginner 1');
     assert.equal(tasks.site('https://contest.yandex.com/contest/1/problems/A'), 'yandex');
@@ -772,10 +769,8 @@ test('archive: a task is its solution, its description and a directory of its ot
     // the program of the setters, in directories of its own
     put('judge/tool.py', 'print("tool")\r\n');
     put('judge/tools/deep.txt', 'deep\n');
-    // what a build and a run leave, wherever it is, is no file of the task
+    // what a build and a run leave is no file of the task
     put('tests/1.out', 'left by a run\n');
-    put('run.out', 'left\n');
-    put('judge/log.out', 'left\n');
     put('target/debug/a_sum', 'built\n');
     put('build/x.o', 'built\n');
     put('judge/__pycache__/tool.pyc', 'built\n');
@@ -878,7 +873,6 @@ test('archive: a task is its solution, its description and a directory of its ot
     fs.writeFileSync(path.join(task, 'helper.py'), 'def help():\r\n    pass\r\n');
     fs.writeFileSync(path.join(task, 'data.json'), '{}\n');
     fs.writeFileSync(path.join(task, 'tests', '1.out'), 'left by a run\n');
-    fs.writeFileSync(path.join(task, 'run.out'), 'left\n');
     assert.deepEqual(tasks.archive(python, 'a_sum', 'solutionAndTests'), []);
     const place = tasks.archiveFolder(python, { group: TASK.group });
     assert.deepEqual(files(place), ['a_sum/checker.py', 'a_sum/data.json', 'a_sum/helper.py', 'a_sum/judge/tool.py', 'a_sum.json', 'a_sum.py']);
@@ -890,6 +884,191 @@ test('archive: a task is its solution, its description and a directory of its ot
     assert.deepEqual(tasks.restore(python, path.join(place, 'a_sum.py')).notices,
         ['the task runs a program of its own as its interactor: python3 judge/tool.py {solution}']);
     assert.deepEqual(files(task), ['checker.py', 'data.json', 'helper.py', 'judge/tool.py', 'main.py', 'task.json', 'tests/1.ans', 'tests/1.in']);
+});
+
+test('archive: only what a build or a run leaves is left out, and the rest of tests/ is kept', () => {
+    for (const id of ['rust', 'python']) {
+        const workspace = project(id);
+        workspace.settings.enableUnitTests = true;
+        workspace.settings.testDirectory = 'kept';
+        assert.equal(tasks.create(workspace, TASK).task, 'a_sum');
+        const directory = workspace.taskDirectory('a_sum');
+        const put = (file: string, content: string | Buffer = 'mine\n') => {
+            fs.mkdirSync(path.dirname(path.join(directory, file)), { recursive: true });
+            fs.writeFileSync(path.join(directory, file), content);
+        };
+        const before = files(directory);
+        // files of the user that are called as what a run or a build leaves, where neither leaves anything
+        const mine = ['data/1.out', 'expected.out', 'judge/expected.out', 'judge/target/keep.txt', 'x/.git/keep.txt', 'x/build/keep.txt',
+            // and what the directory of the tests has that is no test: a file the tests read, a directory, an answer to nothing
+            'tests/5.ans', 'tests/fixtures/graph.json', 'tests/fixtures/old.out', 'tests/notes.txt'];
+        mine.forEach(file => put(file, `${file}\n`));
+        // what a build and a run do leave
+        const left = ['.git/config', 'build/x.o', 'target/debug/a_sum', 'tests/1.out', 'tests/other.out', 'x/__pycache__/tool.pyc'];
+        left.forEach(file => put(file));
+        // a Python task is kept as a test as it is, with all of the above that is of it
+        const mode = id === 'python' ? 'solutionAndTests' : 'solution';
+        assert.deepEqual(tasks.archive(workspace, 'a_sum', mode), [], id);
+        assert.ok(!fs.existsSync(directory), id);
+        const folder = tasks.archiveFolder(workspace, { group: TASK.group });
+        assert.deepEqual(files(path.join(folder, 'a_sum')), [...mine].sort(), id);
+        if (id === 'python') {
+            assert.deepEqual(files(path.join(workspace.root, 'kept', 'a_sum')).sort(), [...before, ...mine].sort(), id);
+        }
+        tasks.restore(workspace, path.join(folder, 'a_sum' + workspace.sourceExtension));
+        assert.deepEqual(files(directory).sort(), [...before, ...mine].sort(), id);
+        for (const file of mine) {
+            assert.equal(fs.readFileSync(path.join(directory, file), 'utf8'), `${file}\n`, `${id}: ${file}`);
+        }
+    }
+});
+
+test('archive: a test that is no UTF-8 text is not archived as something else', () => {
+    const workspace = project('python');
+    assert.equal(tasks.create(workspace, TASK).task, 'a_sum');
+    const directory = workspace.taskDirectory('a_sum');
+    // a byte order mark is text, and is archived as it is
+    fs.writeFileSync(path.join(directory, 'tests', '1.in'), '﻿1\n');
+    const before = files(directory);
+    for (const file of ['2.in', '1.ans']) {
+        const kept = fs.existsSync(path.join(directory, 'tests', file)) ? fs.readFileSync(path.join(directory, 'tests', file)) : null;
+        fs.writeFileSync(path.join(directory, 'tests', file), Buffer.from([0x31, 0xff, 0xfe, 0x0a]));
+        assert.throws(() => tasks.archive(workspace, 'a_sum', 'solution'),
+            new RegExp(`^Error: tasks/a_sum/tests/${file.replace('.', '\\.')} is not UTF-8 text`), file);
+        assert.deepEqual(fs.readFileSync(path.join(directory, 'tests', file)), Buffer.from([0x31, 0xff, 0xfe, 0x0a]), 'nothing is deleted');
+        assert.ok(!fs.existsSync(workspace.archive), 'and nothing is archived');
+        if (kept === null) {
+            fs.rmSync(path.join(directory, 'tests', file));
+        } else {
+            fs.writeFileSync(path.join(directory, 'tests', file), kept);
+        }
+        assert.deepEqual(files(directory), before);
+    }
+    assert.deepEqual(tasks.archive(workspace, 'a_sum', 'solution'), []);
+    const described = JSON.parse(fs.readFileSync(path.join(tasks.archiveFolder(workspace, { group: TASK.group }), 'a_sum.json'), 'utf8'));
+    assert.equal(described.tests[0].input, '﻿1\n');
+});
+
+test('archive: the name of a contest as the name of a folder', () => {
+    assert.equal(tasks.contestFolderName('Codeforces - Codeforces Round 1'), 'Codeforces Round 1');
+    assert.equal(tasks.contestFolderName('A/B\\C: "what?" <x|y>*'), 'A_B_C_ _what__ _x_y__');
+    assert.equal(tasks.contestFolderName('Round\t1\r\n\u0000\u001f\u007fend'), 'Round_1_____end');
+    assert.equal(tasks.contestFolderName('Round 1. . '), 'Round 1');
+    assert.equal(tasks.contestFolderName('...'), '');
+    assert.equal(tasks.contestFolderName('x'.repeat(120)), 'x'.repeat(120));
+    assert.equal(tasks.contestFolderName('x'.repeat(500)), 'x'.repeat(120));
+    // not half of a character, and no dot or space where it was cut
+    assert.equal(tasks.contestFolderName('x'.repeat(119) + '\u{1F600}'), 'x'.repeat(119));
+    assert.equal(tasks.contestFolderName('x'.repeat(118) + '\u{1F600}!'), 'x'.repeat(118) + '\u{1F600}');
+    assert.equal(tasks.contestFolderName('x'.repeat(117) + '. .y'), 'x'.repeat(117));
+    const workspace = project('python');
+    assert.equal(tasks.archiveFolder(workspace, { group: 'A: B\n' + 'x'.repeat(200), date: '2026-01-02' }),
+        path.join(workspace.archive, '2026', '01', '2026.01.02 - A_ B_' + 'x'.repeat(115)));
+    assert.equal(tasks.archiveFolder(workspace, { group: '. .', date: '2026-01-02' }), path.join(workspace.archive, '2026', '01', '2026.01.02 -'));
+});
+
+test('settings: the memory limit is a number written with digits, eight at most', () => {
+    const root = temporary();
+    fs.writeFileSync(path.join(root, 'CMakeLists.txt'), 'project(x)\n');
+    const file = path.join(root, 'chelper.properties');
+    const read = (line: string | null) => {
+        fs.writeFileSync(file, 'language=cpp\n' + (line === null ? '' : line + '\n'));
+        return Workspace.detect(root)!.settings;
+    };
+    // what is a limit: it is read, saved and read again as it is
+    for (const [text, limit] of [[null, 16384], ['0', 0], ['100', 100], [' 256 ', 256], ['007', 7], ['99999999', 99999999]] as [string | null, number][]) {
+        const settings = read(text === null ? null : 'memoryLimit=' + text);
+        assert.equal(settings.memoryLimit, limit, String(text));
+        assert.deepEqual(settings.problems, [], String(text));
+        settings.save(root);
+        assert.ok(fs.readFileSync(file, 'utf8').includes(`memoryLimit=${limit}\n`), String(text));
+        const again = Workspace.detect(root)!.settings;
+        assert.deepEqual([again.memoryLimit, again.problems], [limit, []], String(text));
+    }
+    // what is none: the default, and it is said; saved, the file has the default
+    for (const text of ['', 'abc', '-1', '+5', '1.5', '100000000', '1e3', '0x10', '1 000', '１２']) {
+        const settings = read('memoryLimit=' + text);
+        assert.equal(settings.memoryLimit, 16384, text);
+        assert.deepEqual(settings.problems, [`memoryLimit is not a number of megabytes, 0 for no limit: ${text}`], text);
+        assert.equal(isMemoryLimit(text), false, text);
+        settings.save(root);
+        const again = Workspace.detect(root)!.settings;
+        assert.deepEqual([again.memoryLimit, again.problems], [16384, []], text);
+    }
+    assert.deepEqual(['0', '100', ' 12345678 '].map(isMemoryLimit), [true, true, true]);
+});
+
+test('settings: a file that cannot be read is not written over', () => {
+    const root = temporary();
+    const file = path.join(root, 'chelper.properties');
+    // a directory where the file is: there is no reading it, on any system and for any user
+    fs.mkdirSync(file);
+    fs.writeFileSync(path.join(file, 'kept.txt'), 'mine\n');
+    assert.throws(() => new Settings(language('cpp')!).save(root), /^Error: chelper\.properties cannot be read \(it is not a file\), so the settings were not saved/);
+    assert.equal(fs.readFileSync(path.join(file, 'kept.txt'), 'utf8'), 'mine\n');
+    // what the file has that is not understood stays as it is written, a `\u` that is no character too
+    fs.rmSync(file, { recursive: true });
+    fs.writeFileSync(file, '# mine\nlanguage=cpp\nother=a\\u12\nlast = kept\n');
+    new Settings(language('cpp')!).save(root);
+    const saved = fs.readFileSync(file, 'utf8');
+    assert.ok(saved.startsWith('# mine\nlanguage=cpp\nother=a\\u12\nlast = kept\n'), saved);
+});
+
+test('what a run printed: the first and the last of it are kept, and a line has an end', () => {
+    const printed = new Printed(3, 10);
+    assert.deepEqual(['a', 'b', 'c'].map(line => printed.add(line)), [true, true, true]);
+    assert.equal(printed.text(), 'a\nb\nc\n');
+    assert.equal(printed.note(), null);
+    assert.deepEqual(['d', 'e', 'f'].map(line => printed.add(line)), [false, false, false]);
+    assert.equal(printed.text(), 'a\nb\nc\nd\ne\nf\n', 'as many again of the last ones');
+    for (let i = 0; i < 100; i++) {
+        printed.add(String(i));
+    }
+    assert.deepEqual(printed.rest(), ['97', '98', '99']);
+    assert.equal(printed.leftOut, 100);
+    assert.equal(printed.text(), 'a\nb\nc\n... 100 lines of the output left out: only the first and the last of what a run prints are kept ...\n97\n98\n99\n');
+    // no more characters than are kept either, of the first lines and of the last ones
+    printed.add('123456');
+    printed.add('12345');
+    assert.deepEqual(printed.rest(), ['12345']);
+    const long = new Printed(100, 10);
+    assert.deepEqual(['12345', '123456', '1'].map(line => long.add(line)), [true, false, false], 'once a line is not one of the first, none is');
+    assert.equal(long.text(), '12345\n123456\n1\n');
+    long.add('1234567890x');
+    assert.deepEqual([long.rest(), long.leftOut], [[], 3]);
+    // however much comes, what is kept stays as little
+    const flood = new Printed();
+    for (let i = 0; i < 100000; i++) {
+        flood.add('line ' + i);
+    }
+    assert.equal(flood.text().split('\n').length, 20002);
+    assert.ok(flood.text().startsWith('line 0\n') && flood.text().endsWith('line 99999\n'));
+    assert.ok(flood.text().includes('\nline 9999\n... 80000 lines of the output left out'));
+
+    // the lines of a stream, whatever pieces it comes in
+    const lines: string[] = [];
+    const reader = lineReader(line => lines.push(line), 8);
+    reader.feed('one\r\ntw');
+    reader.feed('o\n\nthree');
+    assert.deepEqual(lines, ['one', 'two', '']);
+    reader.flush();
+    reader.flush();
+    assert.deepEqual(lines.splice(0), ['one', 'two', '', 'three']);
+    // a line that is longer than a line may be: its start, and how much more there was, however long it went on
+    reader.feed('12345678');
+    reader.feed('9');
+    for (let i = 0; i < 1000; i++) {
+        reader.feed('x'.repeat(1000));
+    }
+    reader.feed("\r\n##teamcity[testStarted name='Test 1']\r\nexactly8\r\nexactly8!\n123456789");
+    reader.flush();
+    assert.deepEqual(lines, ['12345678 ... (1000001 more characters of this line left out)', "##teamci ... (29 more characters of this line left out)",
+        'exactly8', 'exactly8 ... (1 more character of this line left out)', '12345678 ... (1 more character of this line left out)']);
+    // a line that reports a test is read whole where it is no longer than a line may be
+    const messages: (string | undefined)[] = [];
+    const whole = lineReader(line => messages.push(parseMessage(line)?.kind));
+    whole.feed("##teamcity[testStarted name='Test 1']\nnoise" + 'x'.repeat(2 * 1024 * 1024) + "\n##teamcity[testFinished name='Test 1']\n");
+    assert.deepEqual(messages, ['testStarted', undefined, 'testFinished']);
 });
 
 /** A folder of an archive as it was written before tasks had directories there: every file next to the solutions. */

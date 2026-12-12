@@ -37,6 +37,9 @@ pub struct Process {
     /// For a program that is not of the project: it and the programs it starts, stopped together.
     /// Gone once the program has ended: the group was stopped then, and is not named after that.
     group: Option<Group>,
+    /// Where the program is written down for the one who stops the tester, see `signals`: until
+    /// the program has ended.
+    place: Option<usize>,
     merged: Option<PipeReader>,
 }
 
@@ -65,17 +68,23 @@ impl Process {
             not_started: Some(why),
             foreign: directory.is_some(),
             group: None,
+            place: None,
             merged: None,
         };
+        // From here until the program is written down a signal that stops the tester waits: the
+        // tester is never stopped with a program it has started and does not know of. Runs are not
+        // stopped for their time, so a solution left behind would run for ever.
+        signals::starting();
         let (mut child, merged) = match Self::spawn(directory, program, arguments, input, output, errors) {
             Ok(spawned) => spawned,
             Err(error) => {
-                if directory.is_some() {
-                    Group::not_started();
-                }
+                signals::started(0);
                 return not_started(error.to_string());
             }
         };
+        // as kill(2) names them: a program by its number, a group by the negative of its number
+        let id = child.id() as i32;
+        let place = signals::started(if directory.is_some() { -id } else { id });
         let mut group = None;
         if directory.is_some() {
             group = match Group::of(&child) {
@@ -84,12 +93,15 @@ impl Process {
                     // a program that cannot be stopped with what it starts is not run at all
                     let _ = child.kill();
                     let _ = child.wait();
+                    if let Some(place) = place {
+                        signals::ended(place);
+                    }
                     return not_started(why);
                 }
             };
         }
         let foreign = directory.is_some();
-        Process { child: Some(child), finished: false, exit_code: -1, description: String::new(), not_started: None, foreign, group, merged }
+        Process { child: Some(child), finished: false, exit_code: -1, description: String::new(), not_started: None, foreign, group, place, merged }
     }
 
     fn spawn(
@@ -108,6 +120,8 @@ impl Process {
             command.current_dir(directory).env("PYTHONUNBUFFERED", "1");
             Group::prepare(&mut command);
         }
+        #[cfg(target_os = "linux")]
+        die_with_tester(&mut command);
         command.stdin(match input {
             Stream::File(path) => Stdio::from(File::open(path)?),
             Stream::Pipe => Stdio::piped(),
@@ -166,6 +180,15 @@ impl Process {
 
     /// Waits for the program to finish, at most that many milliseconds; forever with no limit.
     /// Returns whether it has finished.
+    /// How much memory the program holds now, in bytes: what of it is in memory and, on Linux,
+    /// what of it was swapped out (its working set or what it committed on Windows). None for a program that has ended, and where it cannot be told.
+    pub fn memory(&self) -> Option<u64> {
+        if self.finished {
+            return None;
+        }
+        resident(self.child.as_ref()?)
+    }
+
     pub fn wait_for(&mut self, milliseconds: Option<u64>) -> bool {
         if self.finished {
             return true;
@@ -195,9 +218,12 @@ impl Process {
             Err(_) => self.description = "it was lost".to_string(),
         }
         self.finished = true;
+        // its number is free to be given to another program from here on: no signal goes to it
+        if let Some(place) = self.place.take() {
+            signals::ended(place);
+        }
         // What it has started and left behind goes with it, now: the number of the group is the
-        // number of the program, which is free to be given to another from here on, so the group
-        // is forgotten at once, by the signal handler too.
+        // number of the program, so the group is forgotten at once too.
         if let Some(group) = self.group.take() {
             group.kill(false);
         }
@@ -257,16 +283,48 @@ fn describe(status: ExitStatus, foreign: bool) -> (i32, String) {
     }
 }
 
+/// A program started on Linux ends when the tester does, however the tester ends: one that is
+/// killed outright gets to stop nothing itself. The system does it, told so in the program
+/// before it becomes the program. (It is the thread that started the program whose end counts:
+/// the tester starts its programs from its main thread.)
+#[cfg(target_os = "linux")]
+fn die_with_tester(command: &mut Command) {
+    use std::os::unix::process::CommandExt;
+    // of the C library that the standard library is built on: the tester needs no crate for them
+    extern "C" {
+        fn prctl(option: i32, ...) -> i32;
+        fn getppid() -> i32;
+    }
+    const PR_SET_PDEATHSIG: i32 = 1;
+    const ESRCH: i32 = 3;
+    let tester = std::process::id() as i32;
+    // SAFETY: what runs between fork and exec is two async-signal-safe calls, and nothing is
+    // allocated there
+    unsafe {
+        command.pre_exec(move || {
+            // where it cannot be asked for, the program runs as it did before
+            if prctl(PR_SET_PDEATHSIG, signals::SIGKILL as std::ffi::c_ulong) == 0 && getppid() != tester {
+                // the tester ended before it was asked for: nothing would tell of it later
+                return Err(std::io::Error::from_raw_os_error(ESRCH));
+            }
+            Ok(())
+        });
+    }
+}
+
 /// A program and the programs it has started, which are stopped together: a process group.
-/// If the tester itself is stopped from the terminal, the group is not left behind either.
 #[cfg(unix)]
 struct Group {
     id: i32,
 }
 
+/// What the tester has started and is still running is stopped if the tester itself is stopped
+/// (from the terminal, or by the IDE): its solution, the parts of the task, and the group of a
+/// program that is not of the project. A run is not stopped for the time it takes, so what is
+/// left behind may run for ever.
 #[cfg(unix)]
 mod signals {
-    use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+    use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
     use std::sync::Once;
 
     // of the C library that the standard library is built on: the tester needs no crate for them
@@ -280,61 +338,75 @@ mod signals {
     const STOPPING: [i32; 3] = [1, 2, 15]; // SIGHUP, SIGINT, SIGTERM
     const SIG_DFL: usize = 0;
 
-    /// The group that is running, if one is: there is one at a time. It is set back to 0 when
-    /// the program of the group has ended, see `Group::drop`: the number is not the group's then.
-    pub static RUNNING: AtomicI32 = AtomicI32::new(0);
-    /// A program is being started in a group of its own, and the group is not in `RUNNING` yet: a
-    /// signal that comes now is kept in `PENDING` and acted on when the group is known, see
-    /// `started`. So the tester is never stopped with a group it has started and does not know.
-    static STARTING: AtomicBool = AtomicBool::new(false);
+    /// What is running, as kill(2) names it: the number of a program, the negative of the number
+    /// of a group; 0 is a free place. A place is set back to 0 when its program has ended, see
+    /// `ended`: the number is not its own then. The tester runs a few programs at a time (the
+    /// solution, an interactor, a checker); one that finds no place is not written down.
+    static RUNNING: [AtomicI32; 16] = [const { AtomicI32::new(0) }; 16];
+    /// How many programs are being started and are not in `RUNNING` yet: a signal that comes now
+    /// is kept in `PENDING` and acted on when they are written down, see `started`. So the tester
+    /// is never stopped with a program it has started and does not know.
+    static STARTING: AtomicUsize = AtomicUsize::new(0);
     static PENDING: AtomicI32 = AtomicI32::new(0);
 
-    extern "C" fn stop_group(number: i32) {
+    extern "C" fn stop_all(number: i32) {
         // In this order, and `started` in the other one (first `STARTING`, then `PENDING`): one of
         // the two sees what the other wrote, whichever thread the signal comes to.
         PENDING.store(number, Ordering::SeqCst);
-        if STARTING.load(Ordering::SeqCst) {
+        if STARTING.load(Ordering::SeqCst) > 0 {
             return;
         }
         stop(number);
     }
 
-    /// Stops the group that is running and ends the tester the way the signal would have.
+    /// Stops all that is running and ends the tester the way the signal would have.
     fn stop(number: i32) {
-        let group = RUNNING.load(Ordering::SeqCst);
         // SAFETY: the three are async-signal-safe functions of the C library
         unsafe {
-            if group > 0 {
-                kill(-group, SIGKILL);
+            for place in &RUNNING {
+                let target = place.load(Ordering::SeqCst);
+                // never 1, -1 or 0, which name more than a program of the tester
+                if !(-1..=1).contains(&target) {
+                    kill(target, SIGKILL);
+                }
             }
             signal(number, SIG_DFL);
             raise(number);
         }
     }
 
-    /// A program is about to be started in a group of its own: from here to `started` a signal
-    /// that stops the tester waits.
+    /// A program is about to be started: from here to `started` a signal that stops the tester
+    /// waits.
     pub fn starting() {
         watch();
-        STARTING.store(true, Ordering::SeqCst);
+        STARTING.fetch_add(1, Ordering::SeqCst);
     }
 
-    /// The program was started, its group being that one, or could not be (0). A signal that came
-    /// meanwhile stops the group and the tester now.
-    pub fn started(group: i32) {
-        RUNNING.store(group, Ordering::SeqCst);
-        STARTING.store(false, Ordering::SeqCst);
+    /// The program was started, and that is what kill(2) is to be told to stop it, or it could not
+    /// be started (0). A signal that came meanwhile stops all and the tester now. Returns the
+    /// place the program has in `RUNNING`, for `ended`.
+    pub fn started(target: i32) -> Option<usize> {
+        let free = |place: &AtomicI32| place.compare_exchange(0, target, Ordering::SeqCst, Ordering::SeqCst).is_ok();
+        let place = if target == 0 { None } else { RUNNING.iter().position(free) };
+        let starting = STARTING.fetch_sub(1, Ordering::SeqCst) - 1;
         let number = PENDING.load(Ordering::SeqCst);
-        if number != 0 {
+        if number != 0 && starting == 0 {
             stop(number);
         }
+        place
     }
 
-    /// A group is not in the foreground of the terminal: Ctrl+C reaches the tester only.
+    /// The program of that place has ended.
+    pub fn ended(place: usize) {
+        RUNNING[place].store(0, Ordering::SeqCst);
+    }
+
+    /// Ctrl+C reaches a group of its own not at all, and a signal sent to the tester alone, as an
+    /// IDE that stops it sends one, reaches nothing the tester started.
     fn watch() {
         static WATCHED: Once = Once::new();
         WATCHED.call_once(|| {
-            let handler = stop_group as extern "C" fn(i32);
+            let handler = stop_all as extern "C" fn(i32);
             for number in STOPPING {
                 // SAFETY: the handler only calls async-signal-safe functions
                 unsafe {
@@ -345,25 +417,28 @@ mod signals {
     }
 }
 
+/// Where nothing is known of signals nothing is written down.
+#[cfg(not(unix))]
+mod signals {
+    pub fn starting() {}
+
+    pub fn started(_target: i32) -> Option<usize> {
+        None
+    }
+
+    pub fn ended(_place: usize) {}
+}
+
 #[cfg(unix)]
 impl Group {
-    /// Called before the program is started; `of` or `not_started` follows. Between the two a
-    /// signal that stops the tester is held back: the group exists as soon as the program is
-    /// started and is known to the one who stops it only after that.
+    /// Called before the program is started; `of` follows once it is.
     fn prepare(command: &mut Command) {
         use std::os::unix::process::CommandExt;
         command.process_group(0);
-        signals::starting();
     }
 
     fn of(child: &Child) -> Result<Option<Group>, String> {
-        let id = child.id() as i32;
-        signals::started(id);
-        Ok(Some(Group { id }))
-    }
-
-    fn not_started() {
-        signals::started(0);
+        Ok(Some(Group { id: child.id() as i32 }))
     }
 
     /// Stops every program of the group; `running` is whether the program itself still runs.
@@ -374,14 +449,6 @@ impl Group {
                 signals::kill(-self.id, signals::SIGKILL);
             }
         }
-    }
-}
-
-#[cfg(unix)]
-impl Drop for Group {
-    fn drop(&mut self) {
-        use std::sync::atomic::Ordering;
-        let _ = signals::RUNNING.compare_exchange(self.id, 0, Ordering::SeqCst, Ordering::SeqCst);
     }
 }
 
@@ -508,8 +575,6 @@ impl Group {
         command.creation_flags(job::CREATE_SUSPENDED);
     }
 
-    fn not_started() {}
-
     /// A program that cannot be put into a job, or cannot be let run after that, is not one that
     /// was started: the error says why.
     fn of(child: &Child) -> Result<Option<Group>, String> {
@@ -570,11 +635,72 @@ struct Group;
 impl Group {
     fn prepare(_command: &mut Command) {}
 
-    fn not_started() {}
-
     fn of(_child: &Child) -> Result<Option<Group>, String> {
         Ok(None)
     }
 
     fn kill(&self, _running: bool) {}
+}
+
+/// The memory a running program holds, in bytes. Linux says it in /proc: what of the program is
+/// in memory and what of it was swapped out, so that a machine with little memory does not let a
+/// solution grow past the limit unseen.
+#[cfg(target_os = "linux")]
+fn resident(child: &Child) -> Option<u64> {
+    let status = std::fs::read_to_string(format!("/proc/{}/status", child.id())).ok()?;
+    let kilobytes = |name: &str| -> Option<u64> {
+        let line = status.lines().find(|line| line.starts_with(name))?;
+        line.split_whitespace().nth(1)?.parse().ok()
+    };
+    // a program that is ending has neither line any more
+    Some((kilobytes("VmRSS:")? + kilobytes("VmSwap:").unwrap_or(0)) * 1024)
+}
+
+/// The memory a running program holds, in bytes. Where there is no /proc, `ps` is asked, which
+/// takes its time: not more often than four times a second, and what it said is kept between.
+#[cfg(all(unix, not(target_os = "linux")))]
+fn resident(child: &Child) -> Option<u64> {
+    use std::sync::Mutex;
+    static LAST: Mutex<Option<(u32, Instant, Option<u64>)>> = Mutex::new(None);
+    let mut last = LAST.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some((id, when, memory)) = *last {
+        if id == child.id() && when.elapsed() < Duration::from_millis(250) {
+            return memory;
+        }
+    }
+    let asked = Command::new("ps").args(["-o", "rss=", "-p", &child.id().to_string()]).stdin(Stdio::null()).output().ok();
+    let memory = asked
+        .and_then(|output| String::from_utf8_lossy(&output.stdout).trim().parse::<u64>().ok())
+        .map(|kilobytes| kilobytes * 1024);
+    *last = Some((child.id(), Instant::now(), memory));
+    memory
+}
+
+/// The memory a running program holds, in bytes: its working set.
+#[cfg(windows)]
+fn resident(child: &Child) -> Option<u64> {
+    use std::os::windows::io::AsRawHandle;
+    #[repr(C)]
+    #[derive(Default)]
+    struct Counters {
+        size: u32,
+        page_faults: u32,
+        peak_working_set: usize,
+        working_set: usize,
+        quota_peak_paged: usize,
+        quota_paged: usize,
+        quota_peak_non_paged: usize,
+        quota_non_paged: usize,
+        pagefile: usize,
+        peak_pagefile: usize,
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn K32GetProcessMemoryInfo(process: isize, counters: *mut Counters, size: u32) -> i32;
+    }
+    let mut counters = Counters { size: std::mem::size_of::<Counters>() as u32, ..Counters::default() };
+    // the larger of what is in memory and what was committed: a solution that takes memory it
+    // has not touched yet is seen too
+    let told = unsafe { K32GetProcessMemoryInfo(child.as_raw_handle() as isize, &mut counters, counters.size) };
+    (told != 0).then(|| counters.working_set.max(counters.pagefile) as u64)
 }

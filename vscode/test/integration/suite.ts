@@ -8,7 +8,7 @@ import { defaultPython } from '../../src/commands';
 import { plain } from '../../src/teamcity';
 import { Properties } from '../../src/properties';
 import * as tasks from '../../src/tasks';
-import { Workspace } from '../../src/workspace';
+import { DEFAULT_MEMORY_LIMIT, Workspace } from '../../src/workspace';
 
 /**
  * The walk of ../../../e2e/scenario.json in the window Visual Studio Code has started with the extension
@@ -64,6 +64,10 @@ interface InteractionCase extends Record<string, unknown> {
     command?: string;
     needs?: string[];
     timeLimit?: number;
+    /** The run is a stress run: Stress Test and not Run Task. */
+    stress?: boolean;
+    /** The memory a solution may use in the project while the case is walked, in megabytes; that of a new project without. */
+    memoryLimit?: number;
     parts?: string[];
     is?: string;
     input?: string;
@@ -97,7 +101,7 @@ interface InteractionCase extends Record<string, unknown> {
  * Java and Kotlin is told of the case, and nothing for this walk.
  */
 const KNOWN = new Set(['name', 'required', 'create', 'interaction', 'command', 'needs', 'timeLimit', 'parts', 'is', 'input', 'answer',
-    'part', 'partEdits', 'files', 'stale', 'outDirectory', 'typed', 'passes', 'has', 'hasOn', 'lacks', 'out', 'gone', 'seconds', 'slow', 'jvm', 'jvmHas']);
+    'part', 'partEdits', 'files', 'stale', 'outDirectory', 'typed', 'passes', 'has', 'hasOn', 'lacks', 'out', 'gone', 'seconds', 'slow', 'jvm', 'jvmHas', 'kept', 'memoryLimit', 'stress']);
 
 /** Whether a program of that number is running. */
 function isRunning(pid: number): boolean {
@@ -931,6 +935,10 @@ export async function run(): Promise<void> {
                 if (lacking === undefined && creates && one.interaction === 'CONSOLE') {
                     // the task is made, as it may be one that is kept as a test at the end; that it is not
                     // run is said below, once it is there
+                } else if (one.kept === true) {
+                    // a run as of a task kept as a test: the extension runs a task for the one who works on it
+                    reason = new LeftOut('the case is of a task run as one kept as a test, which the extension does not do: ' +
+                        'it runs a task for the one who works on it, and stops no run for its time');
                 } else if (one.typed !== undefined || one.interaction === 'CONSOLE') {
                     // not for want of a tool: Run Task starts such a task in a terminal, and resolves to nothing
                     reason = new LeftOut('the solution is talked to in the console: Visual Studio Code runs such a task in a terminal, ' +
@@ -990,6 +998,9 @@ export async function run(): Promise<void> {
                 }
                 // what the plugin changes with Edit Task is the description and the files of the task here
                 const described = path.join(where(paths.taskDirectory), 'task.json');
+                // the memory a solution may use is a setting of the project: that of the case, and what a
+                // project has without one for every other
+                configure({ memoryLimit: String(one.memoryLimit ?? DEFAULT_MEMORY_LIMIT) });
                 if (one.timeLimit !== undefined) {
                     fs.writeFileSync(described, JSON.stringify({ ...JSON.parse(fs.readFileSync(described, 'utf8')), timeLimit: one.timeLimit }, null, 2));
                 }
@@ -1042,8 +1053,14 @@ export async function run(): Promise<void> {
                 const started = Date.now();
                 let result: unknown;
                 try {
-                    result = await execute('chelper.run');
+                    result = await execute(one.stress === true ? 'chelper.stress' : 'chelper.run');
                 } finally {
+                    if (one.stress === true) {
+                        // the test a stress run kept is not one for the cases after this one
+                        for (const kept of fs.readdirSync(tests).filter(file => file.startsWith('_'))) {
+                            fs.rmSync(path.join(tests, kept), { recursive: true, force: true });
+                        }
+                    }
                     if (one.outDirectory === true) {
                         fs.rmSync(output, { recursive: true, force: true });
                     }
@@ -1078,7 +1095,8 @@ export async function run(): Promise<void> {
                     assert.ok(result === true && ran.exitCode === 0 && api.passedTests().includes(test) && api.failedTests().length === 0,
                         `${what} passes:${said}`);
                 } else {
-                    assert.ok(result === false && api.failedTests().includes(test) && (ran.exitCode !== 0) === data.failedRunEndsWithError,
+                    // (a stress run is no test of the view: that it failed is what the command resolved to)
+                    assert.ok(result === false && (one.stress === true || api.failedTests().includes(test)) && (ran.exitCode !== 0) === data.failedRunEndsWithError,
                         `${what} fails, and the run ends as a failed run does:${said}`);
                 }
                 // what this language says, where the languages or the systems differ

@@ -43,6 +43,7 @@ class RustSettingsDialog(project: Project, private val settings: RustSettings,
     private val unitTests = JBCheckBox("Archive tasks with their tests", settings.enableUnitTests)
     private val tests = JBTextField(settings.testDirectory, 30)
     private val cargo = JBTextField(settings.cargoArguments, 30)
+    private val memory = JBTextField(settings.memoryLimit.toString(), 30)
     private val submitter = JBTextField(settings.submitterCommand, 30)
     private val language = JBTextField(settings.submitLanguage, 30)
 
@@ -106,6 +107,8 @@ class RustSettingsDialog(project: Project, private val settings: RustSettings,
             hasTasks && RustSettings.normalized(tasks.text) != settings.tasksDirectory ->
                 ValidationInfo("There are tasks in ${settings.tasksDirectory}: archive them first", tasks)
             unitTests.isSelected && !RustSettings.isInside(tests.text) -> ValidationInfo("A directory inside the project", tests)
+            !RustSettings.isMemoryLimit(memory.text) ->
+                ValidationInfo("A number of megabytes, 0 for no limit", memory)
             submitter.text.isBlank() -> ValidationInfo("The command that runs the submitter", submitter)
             else -> null
         }
@@ -120,6 +123,7 @@ class RustSettingsDialog(project: Project, private val settings: RustSettings,
         .addComponent(unitTests)
         .addLabeledComponent("Test directory:", tests)
         .addLabeledComponent(cargoLabel, cargo)
+        .addLabeledComponent("Memory a solution may use, MB (0: no limit):", memory)
         .addLabeledComponent("Submitter command:", submitter)
         .addLabeledComponent("Submit language:", language)
         .also { if (offerStarter || starterNeeded != null) it.addComponent(starter) }
@@ -140,6 +144,11 @@ class RustSettingsDialog(project: Project, private val settings: RustSettings,
         tests.text = testDirectory
     }
 
+    /** Sets the memory a solution may use, as the user would type it. */
+    fun fillMemory(text: String) {
+        memory.text = text
+    }
+
     /** The settings as edited. */
     fun result(): RustSettings {
         val edited = java.util.Properties()
@@ -151,6 +160,7 @@ class RustSettingsDialog(project: Project, private val settings: RustSettings,
         edited.setProperty("testDirectory", tests.text)
         edited.setProperty("inputExtension", settings.inputExtension)
         edited.setProperty("answerExtension", settings.answerExtension)
+        edited.setProperty("memoryLimit", memory.text.trim())
         edited.setProperty(chosen.argumentsKey, cargo.text)
         edited.setProperty("submitterCommand", submitter.text)
         edited.setProperty(chosen.id + "SubmitLanguage", language.text)

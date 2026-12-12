@@ -11,8 +11,11 @@
 // whose solution is run twice), <task>_stress.rs (prints a test to look for a failing one),
 // <task>_extra_tests.rs (prints tests that are run every time) and <task>_brute.rs (a slow
 // solution that is right). The tests are tests/<name>.in with the answer in tests/<name>.ans if it
-// is known; what the solution printed is left in tests/<name>.out. The time limit, whether the
-// task is interactive and the program of the problem setters it is tested with, if there is one,
+// is known; what the solution printed is left in tests/<name>.out. A run is not stopped for taking
+// longer than the time limit, it is a Time Limit when it has ended; only a task kept as a test (the
+// tests action, or CHELPER_KEPT in the environment) and a stress run have their runs stopped, at
+// twice the limit. The
+// time limit, whether the task is interactive and the program of the problem setters it is tested with, if there is one,
 // is what its task.json says.
 //
 // How the parts are started:
@@ -198,6 +201,7 @@ fn tests(settings: &Settings, for_cargo: Vec<OsString>) -> bool {
         let started = Instant::now();
         // the IDE gets every test, in a suite of the task; you get the tests of a task that failed
         ide_message("testSuiteStarted", &[("name", name)]);
+        task.kept = true;
         if !print::ide() {
             task.quiet = true;
             print::keep();

@@ -1,5 +1,6 @@
 package net.egork.chelper.rust
 
+import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.Properties
@@ -55,6 +56,13 @@ class RustSettings(properties: Properties = Properties(), val language: Language
     var answerExtension = extension(properties, "answerExtension", ".ans")
 
     /**
+     * How much memory a solution may use when it is run here, in megabytes: one that uses more is stopped by
+     * the tester. It is no limit of a task: it keeps a solution that goes wrong from taking all the memory
+     * of the machine. 0 is no limit.
+     */
+    var memoryLimit = memory(properties.getProperty("memoryLimit", DEFAULT_MEMORY_LIMIT.toString()))
+
+    /**
      * Extra arguments for the build. Rust: for `cargo run`, such as `--features x` or `--profile y`. C++:
      * for configuring the project with cmake, such as `-G Ninja` or `-DCMAKE_CXX_COMPILER=clang++`.
      * Python: the command that runs Python, such as `pypy3` or `py -3`; empty for `python3`, or `python`
@@ -83,6 +91,14 @@ class RustSettings(properties: Properties = Properties(), val language: Language
         return value.ifEmpty { default }
     }
 
+    private fun memory(text: String): Long {
+        if (!isMemoryLimit(text)) {
+            problems.add("memoryLimit is not a number of megabytes, 0 for no limit: ${text.trim()}")
+            return DEFAULT_MEMORY_LIMIT
+        }
+        return text.trim().toLong()
+    }
+
     private fun extension(properties: Properties, key: String, default: String): String {
         val value = properties.getProperty(key, default).trim()
         if (!value.matches(EXTENSION) || value == ".out") {
@@ -94,13 +110,18 @@ class RustSettings(properties: Properties = Properties(), val language: Language
 
     /**
      * Writes the settings to the project's chelper.properties. What else the file holds, a key of another
-     * tool or of a later version, stays.
+     * tool or of a later version, stays. A file that is there and cannot be read, one with an escape that
+     * is no character, say, is not written over, as that would be the end of what it holds.
+     *
+     * @throws IOException saying that the file cannot be read, or written; it is as it was then
      */
+    @Throws(IOException::class)
     fun save(root: Path) {
         val properties = try {
             properties(root) ?: Properties()
         } catch (e: Exception) {
-            Properties()
+            throw IOException("$FILE cannot be read (${e.message ?: e.toString()}), so the settings were not saved " +
+                "and the file is as it was: make it a file that can be read, or delete it", e)
         }
         properties.setProperty("language", language.id)
         properties.setProperty("defaultDirectory", tasksDirectory)
@@ -111,6 +132,7 @@ class RustSettings(properties: Properties = Properties(), val language: Language
         properties.setProperty("testDirectory", testDirectory)
         properties.setProperty("inputExtension", inputExtension)
         properties.setProperty("answerExtension", answerExtension)
+        properties.setProperty("memoryLimit", memoryLimit.toString())
         properties.setProperty(language.argumentsKey, cargoArguments)
         properties.setProperty("submitterCommand", submitterCommand)
         properties.setProperty(language.id + "SubmitLanguage", submitLanguage)
@@ -120,6 +142,17 @@ class RustSettings(properties: Properties = Properties(), val language: Language
     companion object {
         const val FILE = "chelper.properties"
         private val EXTENSION = Regex("\\.[A-Za-z0-9_.-]+")
+
+        /** 16 GB: what a solution may use where chelper.properties does not say. */
+        const val DEFAULT_MEMORY_LIMIT = 16384L
+        private val MEMORY_LIMIT = Regex("[0-9]{1,8}")
+
+        /**
+         * Whether the text is a memory limit: a number of megabytes written with digits and nothing else,
+         * eight of them at most, 0 for none. No sign and no fraction: it is the rule of the Visual Studio
+         * Code extension too, isMemoryLimit of workspace.ts, and of the file both read.
+         */
+        fun isMemoryLimit(text: String): Boolean = text.trim().matches(MEMORY_LIMIT)
 
         /** The properties of the project, or null if it has no chelper.properties. */
         fun properties(root: Path): Properties? {

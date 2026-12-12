@@ -33,6 +33,9 @@ const AFTER_END: Duration = Duration::from_secs(2);
 /// goes on: so a solution that fails at the end of its input is not taken to have failed before
 /// an interactor that rejected it, the tester having seen the one end and not yet the other.
 const LINGER: Duration = Duration::from_millis(100);
+/// How often the memory of a run that talks to an interactor is looked at: as often as that of a
+/// classic run, and not at every turn of the loop, which asking the system is too much for.
+const MEMORY_LOOK: Duration = Duration::from_millis(20);
 /// At most this much of what a program said is kept to be the reason of a verdict.
 const KEPT_LIMIT: usize = 1 << 16;
 
@@ -395,7 +398,14 @@ fn run_with_console(task: &Task) -> Verdict {
     let stop = Arc::new(AtomicBool::new(false));
     let told = stop.clone();
     let shown = std::thread::spawn(move || hear_solution(from_solution, None, quiet, None, told, Default::default()));
+    // it takes more memory than a solution may here: looked for every 20 ms, between the looks at
+    // what was typed, and while it is waited for after that
+    let mut bloated = false;
     while !solution.wait_for(Some(0)) {
+        bloated = crate::task::over_memory(task, &solution);
+        if bloated {
+            break;
+        }
         let line = match Console::line(Duration::from_millis(20)) {
             Typed::Line(line) => line,
             Typed::Nothing => continue,
@@ -411,7 +421,12 @@ fn run_with_console(task: &Task) -> Verdict {
     }
     // from now the solution has two seconds, whether or not it has taken all that was typed
     drop(to_solution);
-    let ended = solution.wait_for(Some(2000));
+    let closed = Instant::now();
+    let mut ended = false;
+    while !bloated && !ended && closed.elapsed() < Duration::from_millis(2000) {
+        ended = solution.wait_for(Some(20));
+        bloated = !ended && crate::task::over_memory(task, &solution);
+    }
     if !ended {
         solution.stop();
     }
@@ -419,11 +434,13 @@ fn run_with_console(task: &Task) -> Verdict {
     if wait_briefly(shown).is_none() {
         stop.store(true, Ordering::SeqCst);
     }
-    if !solution.description.is_empty() {
+    if !ended || !solution.description.is_empty() {
         task.reset_colours();
     }
     // nothing is checked, but a solution that crashed did not pass
-    let mut verdict = if !ended {
+    let mut verdict = if bloated {
+        Verdict::new(Kind::RuntimeError, crate::task::used_too_much(task))
+    } else if !ended {
         Verdict::new(Kind::RuntimeError, "the solution did not end after its input had, and was stopped")
     } else if !solution.description.is_empty() {
         Verdict::new(Kind::RuntimeError, solution.description.clone())
@@ -602,6 +619,8 @@ fn run_with_interactor(task: &Task, input: &Path, answer: &Path, output: &Path) 
     // `AFTER_END` from that moment (`cut_off`) to end; then it is stopped, and nothing is made of it.
     let mut rejected = false;
     let mut cut_off: Option<Instant> = None;
+    // when the memory of the run was last looked at: not at every turn, which is every millisecond
+    let mut measured = Instant::now();
     loop {
         let event = if silent || next_asked {
             std::thread::sleep(Duration::from_millis(1));
@@ -613,6 +632,8 @@ fn run_with_interactor(task: &Task, input: &Path, answer: &Path, output: &Path) 
                 Err(RecvTimeoutError::Disconnected) => Some(Event::Silent),
             }
         };
+        // nothing came from the interactor in this turn, which looked for it
+        let quiet_turn = event.is_none() && !silent && !next_asked;
         match event {
             Some(Event::Said(said)) => {
                 echo.add(&said);
@@ -637,6 +658,18 @@ fn run_with_interactor(task: &Task, input: &Path, answer: &Path, output: &Path) 
                 silent_since = Some(Instant::now());
             }
             None => {}
+        }
+        let measure = !rejected && failed.is_none() && exited.is_none() && measured.elapsed() >= MEMORY_LOOK;
+        if measure {
+            measured = Instant::now();
+        }
+        if measure && crate::task::over_memory(task, &run.solution) {
+            // it takes more memory than a solution may here: stopped before it is all there is
+            run.solution.stop();
+            milliseconds += run.started.elapsed().as_millis() as u64;
+            let reason = crate::task::used_too_much(task);
+            verdict = Some(Verdict::new(Kind::RuntimeError, of_run(named(number), number, &reason)));
+            break;
         }
         if !rejected && failed.is_none() && run.flooded.load(Ordering::SeqCst) {
             // it prints faster than the interactor reads, without end: stopped before it is all the
@@ -684,6 +717,14 @@ fn run_with_interactor(task: &Task, input: &Path, answer: &Path, output: &Path) 
         // known from here on: a run that is seen to end after this has ended after the interactor
         rejected = interactor_ended && !interactor.description.is_empty();
         if silent && run.to_solution.is_some() && (interactor_ended || silent_since.is_some_and(|since| since.elapsed() > LINGER)) {
+            run.to_solution = None;
+        }
+        // An interactor that has ended and accepted says nothing more, but the end of what it
+        // printed never comes if something it started still holds its output: that is not waited
+        // for long, as after one that rejected (below), and the solution gets the end of its
+        // input once nothing more comes.
+        let held = interactor_ended && !rejected && quiet_turn && gone.is_some_and(|gone| gone.elapsed() > DRAIN);
+        if held && run.to_solution.is_some() {
             run.to_solution = None;
         }
         // all that the run printed and was read is with the interactor, or with nobody if the

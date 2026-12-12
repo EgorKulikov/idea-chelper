@@ -78,9 +78,9 @@ class ArchiveRulesTest : JavaCodeInsightFixtureTestCase() {
         File(directory, "notes/readme.txt").writeText("kept\n")
         File(directory, "judge/tools").mkdirs()
         File(directory, "judge/tools/judge.py").writeText("import sys\n")
-        // what a build or a run leaves is no part of the task, wherever it is
+        // what a build or a run leaves is no part of the task
         for (left in listOf("__pycache__/main.pyc", "build/x.o", "target/y", ".git/config", "judge/__pycache__/judge.pyc",
-            "run.out", "notes/log.out", "tests/1.out")) {
+            "tests/1.out")) {
             File(directory, left).parentFile.mkdirs()
             File(directory, left).writeText("left\n")
         }
@@ -294,6 +294,110 @@ class ArchiveRulesTest : JavaCodeInsightFixtureTestCase() {
             refused("a file with no description") { RustTasks.restore(workspace, File(archive, "a_sum_checker.py").toPath()) })
     }
 
+    /**
+     * E2: only what a build or a run leaves is left out of an archive, and only where it leaves it. A file
+     * of the user that is called the same elsewhere is kept, and so is what the directory of the tests has
+     * that is no test. Restored, each is where it was.
+     *
+     * @param kept where the task is kept as a test as well, if it is
+     */
+    private fun onlyWhatIsLeftIsLeftOut(workspace: RustWorkspace, mode: RustTasks.Archive, kept: File?) {
+        RustTasks.create(workspace, RustTasks.parse(task))
+        val directory = File(root, "tasks/a_sum")
+        val before = tree(directory)
+        // files of the user that are called as what a run or a build leaves, where neither leaves anything
+        val mine = listOf("data/1.out", "expected.out", "judge/expected.out", "judge/target/keep.txt", "x/.git/keep.txt", "x/build/keep.txt",
+            // and what the directory of the tests has that is no test: a file the tests read, a directory, an answer to nothing
+            "tests/5.ans", "tests/fixtures/graph.json", "tests/fixtures/old.out", "tests/notes.txt")
+        for (file in mine) {
+            File(directory, file).parentFile.mkdirs()
+            File(directory, file).writeText("$file\n")
+        }
+        // what a build and a run do leave
+        for (left in listOf(".git/config", "build/x.o", "target/debug/a_sum", "tests/1.out", "tests/other.out", "x/__pycache__/tool.pyc")) {
+            File(directory, left).parentFile.mkdirs()
+            File(directory, left).writeText("left\n")
+        }
+        assertEquals(emptyList<String>(), RustTasks.archive(workspace, "a_sum", mode))
+        assertFalse(directory.exists())
+        val archive = folder()
+        assertEquals(mine.sorted(), tree(File(archive, "a_sum")))
+        if (kept != null) {
+            assertEquals((before + mine).sorted(), tree(kept))
+        }
+        RustTasks.restore(workspace, File(archive, "a_sum" + workspace.sourceExtension).toPath())
+        assertEquals((before + mine).sorted(), tree(directory))
+        for (file in mine) {
+            assertEquals(file, "$file\n", File(directory, file).readText())
+        }
+    }
+
+    fun testOnlyWhatABuildOrARunLeavesIsLeftOut() {
+        // a Python task is kept as a test as it is, with all that is of it
+        onlyWhatIsLeftIsLeftOut(testing(Language.PYTHON, "library_tests"), RustTasks.Archive.SOLUTION_AND_TESTS, File(root, "library_tests/a_sum"))
+    }
+
+    fun testOnlyWhatABuildOrARunLeavesIsLeftOutOfARustTask() {
+        onlyWhatIsLeftIsLeftOut(workspace(Language.RUST), RustTasks.Archive.SOLUTION, null)
+    }
+
+    /**
+     * The archived description keeps the tests as text, and the files of the tests are deleted with the
+     * task: a test that is no UTF-8 text is not archived as something else. The archive is refused, the
+     * file is named, and nothing is deleted.
+     */
+    fun testATestThatIsNoTextIsNotArchivedAsSomethingElse() {
+        val workspace = workspace(Language.PYTHON)
+        RustTasks.create(workspace, RustTasks.parse(task))
+        val directory = File(root, "tasks/a_sum")
+        // a byte order mark is text, and is archived as it is
+        File(directory, "tests/1.in").writeText("\uFEFF1\n")
+        val before = tree(directory)
+        val bytes = byteArrayOf(0x31, -1, -2, 0x0a)
+        for (stored in listOf("2.in", "1.ans")) {
+            val file = File(directory, "tests/$stored")
+            val text = if (file.exists()) file.readBytes() else null
+            file.writeBytes(bytes)
+            assertEquals("tasks/a_sum/tests/$stored is not UTF-8 text, and the archive keeps the tests as text: make it text, or delete the test",
+                refused(stored) { RustTasks.archive(workspace, "a_sum", RustTasks.Archive.SOLUTION) })
+            assertTrue("nothing is deleted", bytes.contentEquals(file.readBytes()))
+            assertTrue("and nothing is archived", File(root, "archive").walkTopDown().none { it.isFile })
+            if (text == null) {
+                file.delete()
+            } else {
+                file.writeBytes(text)
+            }
+            assertEquals(before, tree(directory))
+        }
+        assertEquals(emptyList<String>(), RustTasks.archive(workspace, "a_sum", RustTasks.Archive.SOLUTION))
+        val described = RustTasks.parse(File(folder(), "a_sum.json").readText())
+        assertEquals("\uFEFF1\n", described.getAsJsonArray("tests").get(0).asJsonObject.get("input").asString)
+    }
+
+    /**
+     * The name of a contest is what the page of a judge says, and it becomes the name of a folder: what
+     * cannot be in one is replaced, and it is cut. The rule of the extension, contestFolderName of tasks.ts.
+     */
+    fun testTheNameOfAContestAsTheNameOfAFolder() {
+        val face = "\uD83D\uDE00"
+        assertEquals("Codeforces Round 1", RustTasks.contestFolderName("Codeforces - Codeforces Round 1"))
+        assertEquals("A_B_C_ _what__ _x_y__", RustTasks.contestFolderName("A/B\\C: \"what?\" <x|y>*"))
+        assertEquals("Round_1_____end", RustTasks.contestFolderName("Round\t1\r\n\u0000\u001f\u007fend"))
+        assertEquals("Round 1", RustTasks.contestFolderName("Round 1. . "))
+        assertEquals("", RustTasks.contestFolderName("..."))
+        assertEquals("x".repeat(120), RustTasks.contestFolderName("x".repeat(120)))
+        assertEquals("x".repeat(120), RustTasks.contestFolderName("x".repeat(500)))
+        // not half of a character, and no dot or space where it was cut
+        assertEquals("x".repeat(119), RustTasks.contestFolderName("x".repeat(119) + face))
+        assertEquals("x".repeat(118) + face, RustTasks.contestFolderName("x".repeat(118) + face + "!"))
+        assertEquals("x".repeat(117), RustTasks.contestFolderName("x".repeat(117) + ". .y"))
+
+        val workspace = workspace(Language.PYTHON)
+        RustTasks.create(workspace, RustTasks.parse(task.replace("Codeforces - Probe Round", "A: B\\n" + "x".repeat(200))))
+        assertEquals(emptyList<String>(), RustTasks.archive(workspace, "a_sum", RustTasks.Archive.SOLUTION))
+        assertEquals("A_ B_" + "x".repeat(115), folder().name.substringAfter(" - "))
+    }
+
     /** E5: a task kept as a test is copied whole, however deep its files are, less what a build or a run left. */
     fun testATaskKeptAsATestIsCopiedWhole() {
         val workspace = testing(Language.PYTHON, "library_tests")
@@ -303,15 +407,15 @@ class ArchiveRulesTest : JavaCodeInsightFixtureTestCase() {
         File(directory, "judge/tools/judge.py").writeText("import sys\n")
         File(directory, "tests/big").mkdirs()
         File(directory, "tests/big/1.in").writeText("1\n")
-        for (left in listOf("__pycache__/main.pyc", "judge/__pycache__/judge.pyc", "tests/1.out", "tests/big/1.out", "run.out", "build/x")) {
+        for (left in listOf("__pycache__/main.pyc", "judge/__pycache__/judge.pyc", "tests/1.out", "build/x")) {
             File(directory, left).parentFile.mkdirs()
             File(directory, left).writeText("left\n")
         }
         assertEquals(emptyList<String>(), RustTasks.archive(workspace, "a_sum", RustTasks.Archive.SOLUTION_AND_TESTS))
         assertEquals(listOf("judge/tools/judge.py", "main.py", "task.json", "tests/1.ans", "tests/1.in", "tests/big/1.in"),
             tree(File(root, "library_tests/a_sum")))
-        // and the archive has what is no test of it
-        assertEquals(listOf("judge/tools/judge.py"), tree(File(folder(), "a_sum")))
+        // and the archive has what is no test of it, what is in a directory of the tests too
+        assertEquals(listOf("judge/tools/judge.py", "tests/big/1.in"), tree(File(folder(), "a_sum")))
     }
 
     /** E7: the name of a package of the workspace that is no task, or of one the tasks depend on, is no name of a task. */
@@ -565,11 +669,11 @@ class ArchiveRulesTest : JavaCodeInsightFixtureTestCase() {
             }
             assertFalse(File(root, "algo_lib/tests/a_sum").exists())
             assertEquals("nothing of it among the examples", emptyList<String>(),
-                File(root, "algo_lib/examples").list()!!.filter { it.startsWith("a_sum") })
+                (File(root, "algo_lib/examples").list() ?: emptyArray()).filter { it.startsWith("a_sum") })
             assertEquals(listed, manifest.readText())
             assertTrue(workspace.hasTask("a_sum") && File(root, "tasks/a_sum/src/bin/a_sum_checker.rs").isFile)
-            // the copies in the folder of the contest may stay
-            assertTrue(File(folder(), "a_sum.rs").isFile)
+            // (a test that cannot be read is refused before anything is written, by now: nothing is in
+            // the folder of the contest either; the step that fails later is the manifest, below)
         }
         // a manifest that cannot be rewritten: everything among the tests is written by then
         manifest.setWritable(false, false)

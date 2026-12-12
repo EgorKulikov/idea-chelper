@@ -34,6 +34,17 @@ export function language(id: string): Language | undefined {
 }
 
 export const SETTINGS_FILE = 'chelper.properties';
+/** 16 GB: the memory a solution may use where chelper.properties does not say. */
+export const DEFAULT_MEMORY_LIMIT = 16384;
+
+/**
+ * Whether the text is a memory limit as chelper.properties has one: a number of megabytes written with
+ * digits and nothing else, eight of them at most, 0 for no limit. The rule of the IntelliJ plugin, see
+ * RustSettings.isMemoryLimit there: no sign, no fraction, and nothing a number of either cannot hold.
+ */
+export function isMemoryLimit(text: string): boolean {
+    return /^[0-9]{1,8}$/.test(text.trim());
+}
 
 /** A path as the settings keep it: forward slashes, none at the end. */
 export function normalized(value: string): string {
@@ -59,6 +70,8 @@ export class Settings {
     testDirectory: string;
     inputExtension: string;
     answerExtension: string;
+    /** How much memory a solution may use when it is run here, in megabytes; the tester stops one that uses more. 0: no limit. */
+    memoryLimit: number;
     /** Extra arguments of the build; for Python, the command that runs Python. */
     arguments: string;
     submitterCommand: string;
@@ -94,15 +107,38 @@ export class Settings {
             this.inputExtension = '.in';
             this.answerExtension = '.ans';
         }
+        const memory = properties.get('memoryLimit', String(DEFAULT_MEMORY_LIMIT)).trim();
+        if (isMemoryLimit(memory)) {
+            this.memoryLimit = Number(memory);
+        } else {
+            this.problems.push(`memoryLimit is not a number of megabytes, 0 for no limit: ${memory}`);
+            this.memoryLimit = DEFAULT_MEMORY_LIMIT;
+        }
         this.arguments = properties.get(language.argumentsKey).trim();
         this.submitterCommand = properties.get('submitterCommand', 'submitter').trim();
         this.submitLanguage = properties.get(language.id + 'SubmitLanguage', language.submitLanguage).trim();
     }
 
-    /** Writes the settings to the chelper.properties of the project; what else the file holds stays. */
+    /**
+     * Writes the settings to the chelper.properties of the project; what else the file holds stays. A file
+     * that is there and cannot be read is not written over, as that would be the end of what it holds: it is
+     * an error that says so, and the file is left as it is.
+     */
     save(root: string): void {
         const file = path.join(root, SETTINGS_FILE);
-        const properties = new Properties(readOrNull(file) ?? '');
+        let existing = '';
+        if (fs.existsSync(file)) {
+            try {
+                if (!fs.statSync(file).isFile()) {
+                    throw new Error('it is not a file');
+                }
+                existing = fs.readFileSync(file, 'utf8');
+            } catch (error) {
+                throw new Error(`${SETTINGS_FILE} cannot be read (${(error as Error).message}), so the settings were not saved ` +
+                    'and the file is as it was: make it a file that can be read, or delete it');
+            }
+        }
+        const properties = new Properties(existing);
         properties.set('language', this.language.id);
         properties.set('defaultDirectory', this.tasksDirectory);
         properties.set('templatesDirectory', this.templatesDirectory);
@@ -112,6 +148,7 @@ export class Settings {
         properties.set('testDirectory', this.testDirectory);
         properties.set('inputExtension', this.inputExtension);
         properties.set('answerExtension', this.answerExtension);
+        properties.set('memoryLimit', String(this.memoryLimit));
         properties.set(this.language.argumentsKey, this.arguments);
         properties.set('submitterCommand', this.submitterCommand);
         properties.set(this.language.id + 'SubmitLanguage', this.submitLanguage);

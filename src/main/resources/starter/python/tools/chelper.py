@@ -15,7 +15,10 @@ can you:
 A task is a directory of the tasks directory with a main.py, the solution, and its optional parts
 next to it, each a program of its own: checker.py, interactor.py, run_twice.py, stress.py and
 extra_tests.py (they print tests) and brute.py (a slow solution that is right). The tests are
-tests/<name>.in with the answer in tests/<name>.ans if it is known; what the solution printed is
+tests/<name>.in with the answer in tests/<name>.ans if it is known (a run is not stopped for taking
+longer than the time limit: it is a Time Limit when it has ended; only the runs nobody watches are
+stopped, at twice the limit: those of a task kept as a test, of the generated tests of a stress run,
+and of the trial of a submission); what the solution printed is
 left in tests/<name>.out, where that is the output of the test: by a solution that reads the test,
 and by the last run of one that is run twice if run_twice.py accepted. The one of an earlier run
 is removed when the test starts. The programs are run by the Python this tool is run by, with the
@@ -152,6 +155,15 @@ class Settings:
         self.kept_tests = root / kept if kept and value("enableUnitTests", "false") == "true" else None
         self.input_extension = value("inputExtension", ".in")
         self.answer_extension = value("answerExtension", ".ans")
+        # how much memory a solution may use here, in megabytes: one that uses more is stopped. No limit
+        # of a task: it keeps a solution that goes wrong from taking all the memory there is. 0 is none
+        try:
+            self.memory_limit = int(value("memoryLimit", "16384"))
+        except ValueError:
+            self.memory_limit = 16384
+        if not 0 <= self.memory_limit <= 99999999:
+            # what cannot be a limit is none that was set: the one of a project that says nothing
+            self.memory_limit = 16384
         # what a solution does not use of the modules it imports is left out of its submission
         self.remove_unused = value("removeUnused", "true") != "false"
 
@@ -322,6 +334,9 @@ class Task:
         self.quiet = False
         # whether it is run as a task that is kept as a test: the tests its task.json switches off are not run
         self.kept = False
+        # whether the runs are ones nobody watches although the task is not kept as a test: the generated
+        # tests of a stress run, and the trial of a submission. They are stopped as those of a kept task are
+        self.unwatched = False
         self.environment = dict(os.environ)
         path = [str(settings.root)] + ([os.environ["PYTHONPATH"]] if os.environ.get("PYTHONPATH") else [])
         self.environment["PYTHONPATH"] = os.pathsep.join(path)
@@ -331,7 +346,18 @@ class Task:
         shutil.rmtree(self.scratch, ignore_errors=True)
 
     def kill_limit(self):
-        """A solution that runs longer than this is stopped."""
+        """A solution that runs longer than this is stopped, where runs are stopped at all: those nobody
+        watches, with nobody there to stop one that never ends. They are the runs of a task that is kept as
+        a test (CHELPER_KEPT), of the generated tests of a stress run, and of the trial of a submission
+        (`unwatched`). A run of a test of a task one is working on is let run to its end, and is a Time
+        Limit then if it took too long."""
+        if not self.kept and not self.unwatched and "CHELPER_KEPT" not in os.environ:
+            return 10 ** 12
+        return self.trial_limit()
+
+    def trial_limit(self):
+        """How long a run that nobody watches may take: one of a task kept as a test, of a generated test of
+        a stress run, and of the trial of a submission."""
         return max(2 * self.time_limit, self.time_limit + 2000)
 
     def input_file(self, test):
@@ -375,9 +401,13 @@ class Task:
         return open(self.scratch / "solution.err", "wb") if self.quiet else None
 
 
+# how often a solution that runs is looked at, milliseconds: how much memory it holds, how much it printed
+POLL = 20
+
+
 def finish(process, limit, stopped=None):
     """Waits for a program for so many milliseconds, and stops it then; it is also stopped once `stopped`,
-    which is asked now and then, says so. Returns whether it ended itself."""
+    which is asked every POLL milliseconds, says so. Returns whether it ended itself."""
     try:
         if stopped is None:
             process.wait(None if limit is None else limit / 1000.0)
@@ -385,7 +415,7 @@ def finish(process, limit, stopped=None):
         started = time.monotonic()
         while True:
             try:
-                process.wait(min(0.05, max(0.0, limit / 1000.0 - (time.monotonic() - started))))
+                process.wait(min(POLL / 1000.0, max(0.0, limit / 1000.0 - (time.monotonic() - started))))
                 return True
             except subprocess.TimeoutExpired:
                 if since(started) >= limit or stopped():
@@ -394,6 +424,144 @@ def finish(process, limit, stopped=None):
         process.kill()
         process.wait()
         return False
+
+
+# what Windows is asked how much memory a program holds with: made when first needed, and once
+windows_memory = []
+
+
+def windows_memory_of(process):
+    """How much memory a running program holds on Windows, bytes: the larger of what is in memory and what
+    was committed, of the program and of the programs it has started itself. Those are looked for only
+    where the Python that runs the solution is the one of a virtual environment: python.exe is there a
+    small program that starts the real Python and waits for it, and the memory of the solution is in
+    that one. (The solution is still run by the python.exe of the environment, which is what finds the
+    packages of the environment. What the real Python starts in its turn is not counted, as what a
+    solution starts is not counted anywhere.) None if Windows does not say."""
+    import ctypes
+    from ctypes import wintypes
+    if not windows_memory:
+        class Counters(ctypes.Structure):
+            _fields_ = [("cb", wintypes.DWORD), ("PageFaultCount", wintypes.DWORD)] + \
+                [(name, ctypes.c_size_t) for name in (
+                    "PeakWorkingSetSize", "WorkingSetSize", "QuotaPeakPagedPoolUsage", "QuotaPagedPoolUsage",
+                    "QuotaPeakNonPagedPoolUsage", "QuotaNonPagedPoolUsage", "PagefileUsage", "PeakPagefileUsage")]
+
+        class Entry(ctypes.Structure):
+            _fields_ = [("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD), ("th32ProcessID", wintypes.DWORD),
+                        ("th32DefaultHeapID", ctypes.c_size_t), ("th32ModuleID", wintypes.DWORD),
+                        ("cntThreads", wintypes.DWORD), ("th32ParentProcessID", wintypes.DWORD),
+                        ("pcPriClassBase", wintypes.LONG), ("dwFlags", wintypes.DWORD),
+                        ("szExeFile", wintypes.WCHAR * 260)]
+
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel.K32GetProcessMemoryInfo.restype = wintypes.BOOL
+        kernel.K32GetProcessMemoryInfo.argtypes = (wintypes.HANDLE, ctypes.POINTER(Counters), wintypes.DWORD)
+        kernel.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+        kernel.CreateToolhelp32Snapshot.argtypes = (wintypes.DWORD, wintypes.DWORD)
+        kernel.Process32FirstW.restype = kernel.Process32NextW.restype = wintypes.BOOL
+        kernel.Process32FirstW.argtypes = kernel.Process32NextW.argtypes = (wintypes.HANDLE, ctypes.POINTER(Entry))
+        kernel.OpenProcess.restype = wintypes.HANDLE
+        kernel.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+        kernel.GetProcessTimes.restype = wintypes.BOOL
+        kernel.GetProcessTimes.argtypes = (wintypes.HANDLE,) + (ctypes.POINTER(ctypes.c_ulonglong),) * 4
+        kernel.CloseHandle.restype = wintypes.BOOL
+        kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
+        windows_memory.append((kernel, Counters, Entry))
+    kernel, Counters, Entry = windows_memory[0]
+
+    def held(handle):
+        counters = Counters()
+        counters.cb = ctypes.sizeof(counters)
+        if not kernel.K32GetProcessMemoryInfo(handle, ctypes.byref(counters), counters.cb):
+            return None
+        return max(counters.WorkingSetSize, counters.PagefileUsage)
+
+    def created(handle):
+        times = [ctypes.c_ulonglong() for _ in range(4)]
+        return times[0].value if kernel.GetProcessTimes(handle, *map(ctypes.byref, times)) else None
+
+    own = int(process._handle)
+    memory = held(own)
+    if memory is None or sys.prefix == getattr(sys, "base_prefix", sys.prefix):
+        return memory
+    # what it has started is looked for until it is found, four times a second and not more often: every
+    # program there is is gone through for it, which takes its time. What was found is asked every time
+    last = getattr(process, "_chelper_children", None)
+    if last is None or not last[1] and time.monotonic() - last[0] >= 0.25:
+        children = []
+        # TH32CS_SNAPPROCESS
+        snapshot = kernel.CreateToolhelp32Snapshot(0x2, 0)
+        if snapshot and snapshot != wintypes.HANDLE(-1).value:
+            try:
+                entry = Entry()
+                entry.dwSize = ctypes.sizeof(Entry)
+                found = kernel.Process32FirstW(snapshot, ctypes.byref(entry))
+                while found:
+                    if entry.th32ParentProcessID == process.pid and entry.th32ProcessID != process.pid:
+                        children.append(entry.th32ProcessID)
+                    found = kernel.Process32NextW(snapshot, ctypes.byref(entry))
+            finally:
+                kernel.CloseHandle(snapshot)
+        last = process._chelper_children = (time.monotonic(), children)
+    born = created(own)
+    for child in last[1]:
+        # PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ
+        handle = kernel.OpenProcess(0x1010, False, child)
+        if not handle:
+            continue
+        try:
+            # the number of a program that is no more is given to another: what was started before this
+            # program was is a child of the one that had its number then, and none of its own
+            started = created(handle)
+            if born is not None and started is not None and started >= born:
+                memory += held(handle) or 0
+        finally:
+            kernel.CloseHandle(handle)
+    return memory
+
+
+def memory_of(process):
+    """How much memory a running program holds, in bytes: what of it is in memory, and on Linux what of
+    it was moved to the swap as well, so that a machine that swaps does not hide it. On Windows see
+    windows_memory_of. None where that cannot be told, and for a program that has ended."""
+    try:
+        if process.poll() is not None:
+            return None
+        if sys.platform.startswith("linux"):
+            memory = None
+            with open("/proc/%d/status" % process.pid) as status:
+                for line in status:
+                    if line.startswith(("VmRSS:", "VmSwap:")):
+                        memory = (memory or 0) + int(line.split()[1]) * 1024
+            return memory
+        if os.name == "nt":
+            return windows_memory_of(process)
+        # no /proc: ps is asked, which takes its time, so not more often than four times a second
+        last = getattr(process, "_chelper_memory", None)
+        if last is not None and time.monotonic() - last[0] < 0.25:
+            return last[1]
+        asked = subprocess.run(["ps", "-o", "rss=", "-p", str(process.pid)], stdin=subprocess.DEVNULL,
+                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        text = asked.stdout.decode("ascii", "replace").strip()
+        memory = int(text) * 1024 if text.isdigit() else None
+        process._chelper_memory = (time.monotonic(), memory)
+        return memory
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
+def too_much_memory(task, process):
+    """Whether the program uses more memory than a solution may here, see Settings."""
+    limit = task.settings.memory_limit
+    if limit <= 0:
+        return False
+    memory = memory_of(process)
+    return memory is not None and memory > limit * 1024 * 1024
+
+
+def used_too_much(task):
+    return "the solution used more than %d MB of memory and was stopped" % task.settings.memory_limit
 
 
 def too_long(output):
@@ -456,11 +624,22 @@ def run_classic(task, input, answer, output, program=None):
         with open(input, "rb") as stdin, written as stdout:
             started = time.monotonic()
             solution = task.start(task.command(program or task.main), stdin=stdin, stdout=stdout, stderr=errors)
-            finished = finish(solution, task.kill_limit(), lambda: too_long(output))
+            bloated = []
+
+            def over():
+                # looked at as often as what it printed: a solution that goes wrong does not get to take
+                # all the memory there is
+                if too_much_memory(task, solution):
+                    bloated.append(True)
+                return bool(bloated) or too_long(output)
+
+            finished = finish(solution, task.kill_limit(), over)
             elapsed = int((time.monotonic() - started) * 1000)
     finally:
         if errors:
             errors.close()
+    if bloated:
+        return Verdict(Verdict.RUNTIME_ERROR, used_too_much(task), elapsed)
     if too_long(output):
         # stopped for it, or ended by itself: it is not checked, and not shown
         return Verdict(Verdict.RUNTIME_ERROR, TOO_MUCH, elapsed)
@@ -1232,8 +1411,14 @@ class Dialogue:
             self.reader.start()
             self.talker.start()
             gone = None
+            # when it was last looked at how much memory the run holds: every POLL milliseconds
+            weighed = time.monotonic()
             while not self.failure:
                 run = self.runs[-1]
+                if since(weighed) >= POLL:
+                    weighed = time.monotonic()
+                    if self.bloated(run):
+                        break
                 if self.overdue(run, limit):
                     self.out_of_time(run)
                     break
@@ -1302,6 +1487,23 @@ class Dialogue:
         elif slow:
             verdict.kind, verdict.message = Verdict.TIME_LIMIT, self.name(slow[0])
         return verdict
+
+    def bloated(self, run):
+        """Whether the run holds more memory than a solution may here: it is stopped then, before it is all
+        there is, and that is the verdict. A run is not asked once the interactor has rejected, or the run
+        has ended or failed: the wrong answer of the interactor, or what the run did wrong, is the verdict
+        then, whatever the solution does after. Looked at again with the lock, so that what was measured is
+        not held against a run that the interactor has meanwhile had replaced by the next one."""
+        if self.interactor.returncode not in (None, 0) or run.ended is not None:
+            return False
+        if not too_much_memory(self.task, run.solution):
+            return False
+        with self.lock:
+            if self.failure or run is not self.runs[-1] or run.ended is not None \
+                    or self.interactor.returncode not in (None, 0):
+                return False
+            self.fail(Verdict.RUNTIME_ERROR, self.name(run, used_too_much(self.task)))
+            return True
 
     def overdue(self, run, limit):
         """Whether the run, or the interactor after it, has had its time. A run is stopped at the limit. Once
@@ -1520,8 +1722,20 @@ def run_console(task):
 
         writer = threading.Thread(target=write, daemon=True)
         writer.start()
+        bloated = []
+
+        def over():
+            # looked at while it waits for what is typed too: a solution that goes wrong does not get to
+            # take all the memory there is
+            if too_much_memory(task, solution):
+                bloated.append(True)
+            return bool(bloated)
+
         while solution.poll() is None and writer.is_alive():
-            line = Console.line(0.02)
+            if over():
+                stop(solution)
+                break
+            line = Console.line(POLL / 1000.0)
             if line is None:
                 break
             if not line:
@@ -1532,11 +1746,13 @@ def run_console(task):
             typed_lines.put((line + "\n").encode("utf-8"))
         # the end of its input comes after what was typed, and the two seconds are counted from here
         typed_lines.put(None)
-        ended = finish(solution, 2000)
+        ended = finish(solution, 2000, over)
         verdict = Verdict(milliseconds=since(started))
         # something the solution started may hold what it printed to: that is not waited for long
         shown.join(DRAIN)
-        if not ended:
+        if bloated:
+            verdict.kind, verdict.message = Verdict.RUNTIME_ERROR, used_too_much(task)
+        elif not ended:
             verdict.kind, verdict.message = Verdict.RUNTIME_ERROR, "the solution did not end after its input had, and was stopped"
         elif solution.returncode != 0:
             verdict.kind, verdict.message = Verdict.RUNTIME_ERROR, description(solution.returncode)
@@ -1657,7 +1873,9 @@ def produce(task, command, input, output, limit):
 
 
 def run_stress(task):
-    """Generated tests, until one fails: that one is kept as a test of the task. Returns False then."""
+    """Generated tests, until one fails: that one is kept as a test of the task. Returns False then. Nobody
+    watches the run of one generated test among many, so a solution that does not end is stopped as
+    that of a task kept as a test is, see kill_limit: that test has failed, and is kept like any other."""
     test_set = "Stress"
     say(LINE, "\n", BLUE, "Test set: ", test_set, DEF)
     ide_message("testStarted", name=test_set)
@@ -1674,6 +1892,7 @@ def run_stress(task):
         return fail("An interactive task needs an interactor to be stress tested")
     input, answer, output = task.scratch / "stress.in", task.scratch / "stress.ans", task.scratch / "stress.out"
     task.quiet = True
+    task.unwatched = True
     started = reported = time.monotonic()
     number = 0
     while True:
@@ -2382,41 +2601,49 @@ def try_submission(task, text):
     environment = {key: value for key, value in os.environ.items() if key != "PYTHONPATH"}
     environment["CHELPER_LOCAL"] = "1"
     skipped = names_from("CHELPER_SKIP_TESTS")
-    for test in task.test_names():
-        if test in skipped:
-            continue
-        if task.interaction != Task.CLASSIC:
-            task.quiet = True
-            verdict = run_dialogue(task, task.input_file(test), task.answer_file(test), task.scratch / "submission.out",
-                                   ([sys.executable, str(file)], environment, str(directory)))
-            if verdict.kind != Verdict.RUNTIME_ERROR:
+    # nobody watches a trial: every run of it is stopped as that of a task kept as a test is, the ones
+    # against an interactor and the ones of the solution itself too, see kill_limit. A solution that never
+    # ends would otherwise leave the one who asked for the submission waiting for ever
+    watched, task.unwatched = task.unwatched, True
+    try:
+        for test in task.test_names():
+            if test in skipped:
                 continue
-            said = (read_file(task.scratch / "solution.err") or "").strip().splitlines()
+            if task.interaction != Task.CLASSIC:
+                task.quiet = True
+                verdict = run_dialogue(task, task.input_file(test), task.answer_file(test),
+                                       task.scratch / "submission.out",
+                                       ([sys.executable, str(file)], environment, str(directory)))
+                if verdict.kind != Verdict.RUNTIME_ERROR:
+                    continue
+                said = (read_file(task.scratch / "solution.err") or "").strip().splitlines()
+                # the solution itself may die the same way
+                original = run_test(task, task.input_file(test), task.answer_file(test), task.scratch / "original.out")
+                if original[0].kind != Verdict.RUNTIME_ERROR:
+                    return "on test %s it fails where the solution itself does not: %s" % (
+                        test, verdict.message + (", " + said[-1] if said else ""))
+                continue
+            with open(task.input_file(test), "rb") as stdin:
+                process = launch([sys.executable, str(file)], stdin=stdin, stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.PIPE, env=environment, cwd=str(directory))
+                try:
+                    _, errors = process.communicate(timeout=task.trial_limit() / 1000.0)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.communicate()
+                    continue
+            said = errors.decode("utf-8", "replace").strip().splitlines()
+            if process.returncode == 0:
+                continue
             # the solution itself may die the same way
-            if run_test(task, task.input_file(test), task.answer_file(test), task.scratch / "original.out")[0].kind \
-                    != Verdict.RUNTIME_ERROR:
+            task.quiet = True
+            verdict = run_classic(task, task.input_file(test), task.answer_file(test), task.scratch / "original.out")
+            if verdict.kind != Verdict.RUNTIME_ERROR:
                 return "on test %s it fails where the solution itself does not: %s" % (
-                    test, verdict.message + (", " + said[-1] if said else ""))
-            continue
-        with open(task.input_file(test), "rb") as stdin:
-            process = launch([sys.executable, str(file)], stdin=stdin, stdout=subprocess.DEVNULL,
-                             stderr=subprocess.PIPE, env=environment, cwd=str(directory))
-            try:
-                _, errors = process.communicate(timeout=task.kill_limit() / 1000.0)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.communicate()
-                continue
-        said = errors.decode("utf-8", "replace").strip().splitlines()
-        if process.returncode == 0:
-            continue
-        # the solution itself may die the same way
-        task.quiet = True
-        verdict = run_classic(task, task.input_file(test), task.answer_file(test), task.scratch / "original.out")
-        if verdict.kind != Verdict.RUNTIME_ERROR:
-            return "on test %s it fails where the solution itself does not: %s" % (
-                test, said[-1] if said else description(process.returncode))
-    return None
+                    test, said[-1] if said else description(process.returncode))
+        return None
+    finally:
+        task.unwatched = watched
 
 
 def find_task(settings, name):

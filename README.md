@@ -340,6 +340,7 @@ Java or Kotlin project has, and **Edit CHelper Project Settings** edits it:
 | `enableUnitTests`, `testDirectory` | `false`, none | archiving a task with its tests, as a test in that directory |
 | `cargoArguments` | none | extra arguments for cargo when it builds a task (`cargo run` with a tester that is a library), such as `--features x`; quotes keep an argument with spaces together |
 | `submitterCommand`, `rustSubmitLanguage` | `submitter`, `rust` | how solutions are submitted |
+| `memoryLimit` | `16384` | how much memory a solution may use when it is run here, in megabytes: the tester stops one that uses more, with a Runtime Error. Not a limit of a task: it keeps a solution that goes wrong from taking all the memory of the machine. `0` is no limit. Digits only, at most eight; anything else is reported and the default is used |
 | `inputExtension`, `answerExtension` | `.in`, `.ans` | the files of a test (only in the file) |
 
 Paths are relative to the project and stay inside it. A value that cannot be used is reported and replaced
@@ -426,7 +427,13 @@ from the workspace's templates, and what the plugin expects of a workspace is li
   `archive/<year>/<month>/<date> - <contest>/<task>.rs` and its description with its tests to `<task>.json`
   next to it; everything else of the task (its parts, other source files, the files of an external
   interactor, in whatever directories they are) goes to the directory `<task>/` there, under the paths it
-  had in the task. Archiving a task again replaces what was archived of it. "Archive with tests", offered when the workspace is
+  had in the task. Not kept is what is made again or kept otherwise: the inputs and answers of the tests
+  (they are in the description) and the outputs of runs next to them, `tests/*.out`, the directories
+  `target`, `build` and `.git` of the task itself, and every `__pycache__`. Whatever else `tests` holds, and
+  a directory called `build` or a `.out` file deeper in the task, is kept. A task with a test that is not
+  UTF-8 text is not archived, and the message names the file. In the name of the contest's folder,
+  characters that cannot be in a file name and control characters become `_`, and it is cut to 120
+  characters. Archiving a task again replaces what was archived of it. "Archive with tests", offered when the workspace is
   set up for it, also turns the task with its tests into a test; a task that cannot become one (see below)
   is left where it is, with a message saying why. **Delete Task** removes the current task.
 - **Restore Task** makes tasks of archived solutions again: choose the `<task>.rs` files in the archive.
@@ -540,7 +547,11 @@ Visual Studio on Windows.
   command works in a terminal. *Debug Build / Release Build*, *Edit Task*, *Edit Tests* and the test runner
   window are the ones of Rust.
 - **The tester** runs the solution in a process of its own on every test, with the time limit of
-  `task.json`: a crash or an endless loop is the verdict of that test and nothing more. What the solution
+  `task.json`: a crash is the verdict of that test and nothing more, and so is a run that took longer than
+  the limit. No run of a task you are working on is stopped for its time, in any of the languages: a slow
+  solution is let run to its end and is a Time Limit then, and one that never ends runs until you stop the
+  run. Only a task kept as a test has its runs stopped, at twice the limit. What does stop a run is the
+  memory it takes: more than `memoryLimit` of the project settings, 16 GB unless you say otherwise. What the solution
   printed is left in `tests/<name>.out`. It reports to the test runner window the way the Rust tester does.
 - **Parts** are programs next to the solution, made from `templates/parts` by *Edit Task*:
   - `checker.cpp` is started as `checker <test> <output> <answer>` and accepts by ending with 0. Without

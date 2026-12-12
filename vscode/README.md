@@ -147,4 +147,4 @@ with a message and leaves it as it is.
 - `chelper.listen`: take tasks from the browser when a CHelper project is open (on by default).
 - `chelper.port`: the port they come to (4243).
 
-CHelper is distributed under LGPL.
+CHelper is distributed under the MIT licence, see `LICENSE`.

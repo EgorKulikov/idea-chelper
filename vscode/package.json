@@ -4,7 +4,7 @@
   "description": "Competitive programming in Rust, C++ and Python: tasks from the browser, tests in the Testing view, one file to submit",
   "version": "0.1.0",
   "publisher": "egork",
-  "license": "SEE LICENSE IN README.md",
+  "license": "MIT",
   "repository": {
     "type": "git",
     "url": "https://github.com/EgorKulikov/idea-chelper.git",

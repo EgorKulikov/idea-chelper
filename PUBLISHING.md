@@ -80,7 +80,7 @@ and that flag has to go.
 
 ### Before the first release of the extension
 
-- [ ] A licence file (the README says LGPL; no version is stated anywhere).
+- [x] A licence file: MIT, `LICENSE` here and in `vscode/`.
 - [ ] An icon of 128×128 or more (`icon` in `vscode/package.json`).
 - [ ] Decide: are odd/even minors fine, with 5.2.0 as the first stable version? The alternative is separate
       version numbers for the plugin and the extension.

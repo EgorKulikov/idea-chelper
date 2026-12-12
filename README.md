@@ -11,7 +11,9 @@ included: see [C++](#c) and [Python](#python).
 For Visual Studio Code there is an extension of its own, in [`vscode`](vscode/README.md): it works on the
 same Rust, C++ and Python projects, with the same tools of the project.
 
-CHelper is distributed under LGPL.
+CHelper is distributed under the MIT licence, see [`LICENSE`](LICENSE). Two parts it carries have licences of
+their own: `VariableGridLayout.java` (Oracle, GPL 2 with the Classpath exception) and `lib/cojac.jar`
+(Apache 2.0).
 
 ## Building and installing
 

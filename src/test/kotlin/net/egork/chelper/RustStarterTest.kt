@@ -464,7 +464,8 @@ class RustStarterTest : JavaCodeInsightFixtureTestCase() {
             assertEquals(text, Language.CPP, saved().language)
         }
         // what is none: the default, and it is said; saved, the file has the default
-        for (text in listOf("", "abc", "-1", "+5", "1.5", "100000000", "1e3", "0x10", "1 000", "\uFF11\uFF12")) {
+        // a no-break space is no white space to the testers, which take the limit for the default then
+        for (text in listOf("", "abc", "-1", "+5", "1.5", "100000000", "1e3", "0x10", "1 000", "\uFF11\uFF12", "\u00A0100", "100\u00A0")) {
             val read = settings(text)
             assertEquals(text, 16384L, read.memoryLimit)
             assertEquals(text, listOf("memoryLimit is not a number of megabytes, 0 for no limit: $text"), read.problems)

@@ -97,6 +97,34 @@ test('properties are read as Java reads them and changed in place', () => {
     assert.equal(new Properties(properties.toString()).get('added'), ' é\\');
 });
 
+test('settings: a save leaves the bytes of what it does not set, and writes what Java reads', () => {
+    const root = temporary();
+    fs.writeFileSync(path.join(root, 'CMakeLists.txt'), 'project(x)\n');
+    const file = path.join(root, 'chelper.properties');
+    // written by hand as Java reads the file, in Latin-1: the 0xE9 is an e with an acute, and no UTF-8
+    const mine = Buffer.concat([Buffer.from('# caf'), Buffer.from([0xe9]), Buffer.from('\nauthor=Ren'), Buffer.from([0xe9]),
+        Buffer.from(' \\u0416\n')]);
+    fs.writeFileSync(file, Buffer.concat([Buffer.from('language=cpp\n'), mine, Buffer.from('submitterCommand=old\n')]));
+    const settings = Workspace.detect(root)!.settings;
+    assert.equal(settings.submitterCommand, 'old');
+    settings.submitterCommand = 'caf\u00e9 \u0436 --fast';
+    settings.save(root);
+    const saved = fs.readFileSync(file);
+    assert.ok(saved.includes(mine), 'the lines of another tool have the bytes they had');
+    assert.ok(saved.every(byte => byte === 0xe9 || byte < 0x7f), 'and nothing else that is not ASCII is written');
+    assert.equal(saved.filter(byte => byte === 0xe9).length, 2);
+    // what is set is written as Java's store writes it: an escape for every character that is not ASCII
+    assert.ok(saved.includes(Buffer.from('submitterCommand=caf\\u00e9 \\u0436 --fast\n')), saved.toString('latin1'));
+    // read as Java reads it, each byte a character and the escapes decoded: the same values
+    const java = new Properties(saved.toString('latin1'));
+    assert.equal(java.get('submitterCommand'), 'caf\u00e9 \u0436 --fast');
+    assert.equal(java.get('author'), 'Ren\u00e9 \u0416');
+    assert.equal(Workspace.detect(root)!.settings.submitterCommand, 'caf\u00e9 \u0436 --fast');
+    // and a second save changes nothing
+    Workspace.detect(root)!.settings.save(root);
+    assert.deepEqual(fs.readFileSync(file), saved);
+});
+
 test('properties: what is written is read back, whatever letters it is in', () => {
     const values: Record<string, string> = {
         defaultDirectory: '\u0437\u0430\u0434\u0430\u0447\u0438',
@@ -999,7 +1027,9 @@ test('settings: the memory limit is a number written with digits, eight at most'
     fs.writeFileSync(path.join(root, 'CMakeLists.txt'), 'project(x)\n');
     const file = path.join(root, 'chelper.properties');
     const read = (line: string | null) => {
-        fs.writeFileSync(file, 'language=cpp\n' + (line === null ? '' : line + '\n'));
+        // as Java writes one: what is not ASCII is an escape
+        const written = (line ?? '').replace(/[^\x00-\x7f]/g, one => '\\u' + one.charCodeAt(0).toString(16).padStart(4, '0'));
+        fs.writeFileSync(file, 'language=cpp\n' + (line === null ? '' : written + '\n'));
         return Workspace.detect(root)!.settings;
     };
     // what is a limit: it is read, saved and read again as it is
@@ -1013,7 +1043,8 @@ test('settings: the memory limit is a number written with digits, eight at most'
         assert.deepEqual([again.memoryLimit, again.problems], [limit, []], String(text));
     }
     // what is none: the default, and it is said; saved, the file has the default
-    for (const text of ['', 'abc', '-1', '+5', '1.5', '100000000', '1e3', '0x10', '1 000', '１２']) {
+    // a no-break space is no white space to the testers, which take the limit for the default then
+    for (const text of ['', 'abc', '-1', '+5', '1.5', '100000000', '1e3', '0x10', '1 000', '１２', '\u00a0100', '100\u00a0']) {
         const settings = read('memoryLimit=' + text);
         assert.equal(settings.memoryLimit, 16384, text);
         assert.deepEqual(settings.problems, [`memoryLimit is not a number of megabytes, 0 for no limit: ${text}`], text);
@@ -1120,6 +1151,53 @@ test('archive: an earlier archive of the task is there until the new one is writ
     // and it is archived once the file can be read
     assert.deepEqual(tasks.archive(workspace, 'a_sum', 'solution'), []);
     assert.deepEqual(Object.keys(content()), ['a_sum/a.txt', 'a_sum/closed.txt', 'a_sum.json', 'a_sum.py']);
+});
+
+test('archive: a replacement that was stopped between its moves is put back by the next archive', () => {
+    const workspace = project('python');
+    assert.equal(tasks.create(workspace, TASK).task, 'a_sum');
+    const directory = workspace.taskDirectory('a_sum');
+    fs.writeFileSync(path.join(directory, 'notes.txt'), 'first\n');
+    fs.writeFileSync(workspace.mainFile('a_sum'), 'print(1)\n');
+    assert.deepEqual(tasks.archive(workspace, 'a_sum', 'solution'), []);
+    const folder = tasks.archiveFolder(workspace, { group: TASK.group });
+    const content = () => Object.fromEntries(files(folder).map(file => [file, fs.readFileSync(path.join(folder, file), 'utf8')]));
+    const earlier = content();
+    const entries = ['a_sum', 'a_sum.json', 'a_sum.py'];
+    assert.deepEqual(fs.readdirSync(folder).sort(), entries);
+    tasks.restore(workspace, path.join(folder, 'a_sum.py'));
+    // as the editor that is killed between the two moves leaves the folder: `.a_sum.old` has the only
+    // copy of the earlier archive
+    const aside = path.join(folder, '.a_sum.old');
+    const stopped = () => {
+        fs.mkdirSync(aside);
+        for (const one of entries) {
+            fs.renameSync(path.join(folder, one), path.join(aside, one));
+        }
+        fs.writeFileSync(path.join(folder, '.a_sum.json.new'), '{}\n');
+        assert.deepEqual(fs.readdirSync(folder).sort(), ['.a_sum.json.new', '.a_sum.old']);
+    };
+    stopped();
+    fs.writeFileSync(workspace.mainFile('a_sum'), 'print(2)\n');
+    if (MODES) {
+        // the next archive fails while it is written: the earlier one is back, whole, and nothing else
+        fs.writeFileSync(path.join(directory, 'closed.txt'), 'not to be read\n');
+        fs.chmodSync(path.join(directory, 'closed.txt'), 0o000);
+        try {
+            assert.throws(() => tasks.archive(workspace, 'a_sum', 'solution'), /closed\.txt/);
+        } finally {
+            fs.chmodSync(path.join(directory, 'closed.txt'), 0o644);
+        }
+        assert.deepEqual(content(), earlier, 'the earlier archive is back');
+        assert.deepEqual(fs.readdirSync(folder).sort(), entries, 'and nothing else is there');
+        fs.rmSync(path.join(directory, 'closed.txt'));
+        stopped();
+    }
+    // and the archive that gets through replaces it
+    assert.deepEqual(tasks.archive(workspace, 'a_sum', 'solution'), []);
+    assert.deepEqual(Object.keys(content()), ['a_sum/notes.txt', 'a_sum.json', 'a_sum.py']);
+    assert.equal(content()['a_sum.py'], 'print(2)\n');
+    assert.deepEqual(fs.readdirSync(folder).sort(), entries);
 });
 
 test('restore: a test that is renamed is switched off under its new name', () => {
@@ -1687,8 +1765,23 @@ test('names: a member with no directory, the name of a part, and what a restored
     assert.deepEqual(refusals('/mnt/c/Windows/System32/wsl.exe submitter'), [true, false]);
     assert.deepEqual(refusals('wsl --exec submitter'), [false, false]);
     assert.deepEqual(refusals('wsl -d Ubuntu -e submitter'), [false, false]);
+    assert.deepEqual(refusals('wsl -d Ubuntu --exec submitter'), [false, false]);
+    assert.deepEqual(refusals('wsl --cd /tmp -e submitter'), [false, false]);
+    assert.deepEqual(refusals('wsl --system -u root --shell-type login --exec submitter'), [false, false]);
+    // an -e after the options of wsl is an option of the command, which a shell runs
+    assert.deepEqual(refusals('wsl -- sh -e wrapper'), [true, false]);
+    assert.deepEqual(refusals('wsl sh -e wrapper'), [true, false]);
+    assert.deepEqual(refusals('wsl -d Ubuntu submitter --exec'), [true, false]);
+    // and one that is the value of an option is no option
+    assert.deepEqual(refusals('wsl -d -e submitter'), [true, false]);
     assert.deepEqual(refusals('submitter'), [false, false]);
     assert.deepEqual(refusals('/opt/wsl-tools/submitter'), [false, false]);
+    // the other ways to a shell
+    assert.deepEqual(refusals('ssh box submitter'), [true, false]);
+    assert.deepEqual(refusals('cmd /c submitter'), [true, false]);
+    assert.deepEqual(refusals('bash -lc submitter'), [true, false]);
+    assert.deepEqual(refusals('PowerShell.exe -File submit.ps1'), [true, false]);
+    assert.deepEqual(refusals('tools/submitter.CMD'), [true, false]);
     assert.deepEqual(refusals(''), [false, false]);
     workspace.settings.submitterCommand = 'wsl submitter';
     assert.match(submitterRefusal(workspace, query)!, /wsl --exec submitter/);

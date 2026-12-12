@@ -9,6 +9,7 @@ import com.google.gson.JsonParser
 import net.egork.chelper.submit.Web
 import java.io.IOException
 import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.nio.file.Path
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
@@ -848,7 +849,8 @@ object RustTasks {
      * the solution, the description and the directory of the files: no task is called so. Only when all
      * of it is there is the earlier one moved aside, to the directory `.<task>.old`, the new one moved in,
      * and the earlier one deleted. If a move fails, what was moved is moved back, and the folder is as it
-     * was. The rule of the extension, replaceArchive of tasks.ts.
+     * was. A replacement that was stopped between the two moves is undone by the next archive of the
+     * task, before it writes anything. The rule of the extension, replaceArchive of tasks.ts.
      *
      * @param write writes the new archive: it is given where the solution, the description and the
      * directory of the files go for now
@@ -865,7 +867,18 @@ object RustTasks {
             }
         }
         Files.createDirectories(folder)
-        // what an archive that was stopped half way left: the folder had its archive in place by then
+        // A replacement that was stopped (the editor was killed) after the earlier archive was moved aside
+        // and before the new one was in place left the only copy of the earlier one in `.<task>.old`:
+        // what the folder does not have is moved back from there before anything is deleted. If that
+        // fails, so does the archive, and the copy stays where it is.
+        if (Files.isDirectory(aside, LinkOption.NOFOLLOW_LINKS)) {
+            for (one in (aside.toFile().list() ?: emptyArray()).sorted()) {
+                if (!Files.exists(folder.resolve(one), LinkOption.NOFOLLOW_LINKS)) {
+                    Files.move(aside.resolve(one), folder.resolve(one))
+                }
+            }
+        }
+        // what is left of an archive that was stopped half way: the folder has its archive in place now
         clear()
         deleteRecursively(aside)
         try {

@@ -63,7 +63,8 @@ with a message and leaves it as it is.
   test can be run by itself, from the view or from its `.in` file. A task runs once at a time: asking
   for a task to be run while it is running, with the button or from the view and whatever it is being run
   for, stops that run with everything it started and starts the new one when it is gone. A run is not
-  stopped for taking long (only for the memory it takes, `memoryLimit` below), so this is how a solution
+  stopped for taking long (only for the memory it takes, `memoryLimit` above; the generated tests of a
+  stress run and the tasks kept as tests are stopped, at twice the time limit or two seconds over it), so this is how a solution
   that loops is run again after it is fixed. Of a run that prints very much, the first and the last 10000
   lines (4 MB each) are kept and shown, with a line saying how many were left out. Stopping a run asks the tester to end, so that it can end what it
   started, and kills what is left two seconds later; closing or reloading the window stops the runs that

@@ -60,13 +60,39 @@ impl Process {
         output: Stream,
         errors: Stream,
     ) -> Process {
+        let foreign = directory.is_some();
+        Self::launch(directory, foreign, foreign, program, arguments, input, output, errors)
+    }
+
+    /// Starts cargo in that directory, to build what the tester runs: it prints to a pipe, and
+    /// says what it has to say to you where the tester does. It is written down as every program
+    /// is, so a tester that is stopped does not leave it building; with the compilers it has
+    /// started, on unix, where it is a group of its own for that. (On Windows the IDE and the
+    /// extension stop the whole tree of the tester, and cargo is started as it always was.)
+    pub fn start_cargo(directory: &Path, program: &Path, arguments: &[&OsStr]) -> Process {
+        Self::launch(Some(directory), false, cfg!(unix), program, arguments, Stream::Null, Stream::Pipe, Stream::Inherit)
+    }
+
+    /// `foreign` is whether the program is not of the project, `grouped` whether it is stopped
+    /// with what it starts, see `start_in`.
+    #[allow(clippy::too_many_arguments)]
+    fn launch(
+        directory: Option<&Path>,
+        foreign: bool,
+        grouped: bool,
+        program: &Path,
+        arguments: &[&OsStr],
+        input: Stream,
+        output: Stream,
+        errors: Stream,
+    ) -> Process {
         let not_started = |why: String| Process {
             child: None,
             finished: true,
             exit_code: -1,
             description: format!("it could not be started: {} ({})", program.display(), why),
             not_started: Some(why),
-            foreign: directory.is_some(),
+            foreign,
             group: None,
             place: None,
             merged: None,
@@ -75,7 +101,7 @@ impl Process {
         // tester is never stopped with a program it has started and does not know of. Runs are not
         // stopped for their time, so a solution left behind would run for ever.
         signals::starting();
-        let (mut child, merged) = match Self::spawn(directory, program, arguments, input, output, errors) {
+        let (mut child, merged) = match Self::spawn(directory, foreign, grouped, program, arguments, input, output, errors) {
             Ok(spawned) => spawned,
             Err(error) => {
                 signals::started(0);
@@ -84,9 +110,9 @@ impl Process {
         };
         // as kill(2) names them: a program by its number, a group by the negative of its number
         let id = child.id() as i32;
-        let place = signals::started(if directory.is_some() { -id } else { id });
+        let place = signals::started(if grouped { -id } else { id });
         let mut group = None;
-        if directory.is_some() {
+        if grouped {
             group = match Group::of(&child) {
                 Ok(group) => group,
                 Err(why) => {
@@ -100,12 +126,14 @@ impl Process {
                 }
             };
         }
-        let foreign = directory.is_some();
         Process { child: Some(child), finished: false, exit_code: -1, description: String::new(), not_started: None, foreign, group, place, merged }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn spawn(
         directory: Option<&Path>,
+        foreign: bool,
+        grouped: bool,
         program: &Path,
         arguments: &[&OsStr],
         input: Stream,
@@ -115,9 +143,14 @@ impl Process {
         let mut command = Command::new(program);
         command.args(arguments);
         if let Some(directory) = directory {
+            command.current_dir(directory);
+        }
+        if foreign {
             // a program of the problem setters; if it is a Python one, what it prints is to come
             // when it is printed and in that order, not when its buffer is full
-            command.current_dir(directory).env("PYTHONUNBUFFERED", "1");
+            command.env("PYTHONUNBUFFERED", "1");
+        }
+        if grouped {
             Group::prepare(&mut command);
         }
         #[cfg(target_os = "linux")]

@@ -542,8 +542,23 @@ class SubmissionsTest : BasePlatformTestCase() {
         assertEquals(listOf(true, false), refusals("/mnt/c/Windows/System32/wsl.exe submitter"))
         assertEquals(listOf(false, false), refusals("wsl --exec submitter"))
         assertEquals(listOf(false, false), refusals("wsl -d Ubuntu -e submitter"))
+        assertEquals(listOf(false, false), refusals("wsl -d Ubuntu --exec submitter"))
+        assertEquals(listOf(false, false), refusals("wsl --cd /tmp -e submitter"))
+        assertEquals(listOf(false, false), refusals("wsl --system -u root --shell-type login --exec submitter"))
+        // an -e after the options of wsl is an option of the command, which a shell runs
+        assertEquals(listOf(true, false), refusals("wsl -- sh -e wrapper"))
+        assertEquals(listOf(true, false), refusals("wsl sh -e wrapper"))
+        assertEquals(listOf(true, false), refusals("wsl -d Ubuntu submitter --exec"))
+        // and one that is the value of an option is no option
+        assertEquals(listOf(true, false), refusals("wsl -d -e submitter"))
         assertEquals(listOf(false, false), refusals("submitter"))
         assertEquals(listOf(false, false), refusals("/opt/wsl-tools/submitter"))
+        // the other ways to a shell
+        assertEquals(listOf(true, false), refusals("ssh box submitter"))
+        assertEquals(listOf(true, false), refusals("cmd /c submitter"))
+        assertEquals(listOf(true, false), refusals("bash -lc submitter"))
+        assertEquals(listOf(true, false), refusals("PowerShell.exe -File submit.ps1"))
+        assertEquals(listOf(true, false), refusals("tools/submitter.CMD"))
         assertEquals(listOf(false, false), refusals(""))
         assertTrue(web.submitterRefusal(listOf("wsl", "submitter"), query)!!.contains("wsl --exec submitter"))
     }

@@ -87,10 +87,10 @@ object RustSupport {
                 FileEditorManager.getInstance(project).openFile(file, true)
             } else {
                 OpenFileDescriptor(project, file, created.line - 1, created.column - 1).navigate(true)
-                if (workspace.language == Language.CPP) {
-                    // a new task is a new program of the CMake project
-                    workspace.reloadCargo()
-                }
+                // a new task is a new program of the CMake project, and a new crate of the Cargo workspace:
+                // until the IDE has read the project again it takes the file for one outside of it, with
+                // no completion and no errors shown (a Python project has nothing to read again)
+                workspace.reloadCargo()
             }
         }, project.disposed)
     }

@@ -293,10 +293,18 @@ export class Testing implements vscode.Disposable {
         this.lastFailures = failures;
         this.lastExitCode = null;
         this.lastOutput = '';
+        // Set when a run of this request is stopped for a newer request, or gives way to one. The tasks
+        // that are left are not run then: a second "Run all" asks for each of them in turn, so each would
+        // be built here only to be stopped there, one doomed build per task.
+        let displaced: string | null = null;
         try {
             for (const [task, tests] of chosen) {
                 // looked at before every task: the one before it may have been ended because the window goes
                 if (token.isCancellationRequested || this.stopped) {
+                    break;
+                }
+                if (displaced !== null) {
+                    run.appendOutput(`${displaced} was started anew: the tasks of this request that are left are not run\r\n`);
                     break;
                 }
                 if (tasks.interaction(workspace, task).interaction === 'CONSOLE') {
@@ -307,7 +315,7 @@ export class Testing implements vscode.Disposable {
                     parent.children.forEach(child => run.skipped(child));
                     continue;
                 }
-                const outcome = await this.runOnce(workspace, run, task, { tests }, token);
+                const outcome = await this.runOnce(workspace, run, task, { tests }, token, () => displaced = task);
                 failed.push(...outcome.failedTests);
                 passed.push(...outcome.passedTests);
                 failures.push(...outcome.failures);
@@ -374,9 +382,12 @@ export class Testing implements vscode.Disposable {
      * and this one runs nothing; nor does it if it is cancelled while it waits. One that is cancelled while
      * it waits and was the last to ask hands its turn back to the last of the others that wait: they would
      * give way to a run that is not to be, and nothing would run.
+     *
+     * @param displaced called when this run is stopped for a newer request for the task, or gives way to
+     * one while it waits: who asked for more tasks than this one does not run the rest, see run()
      */
     private async runOnce(workspace: Workspace, run: vscode.TestRun, task: string, options: { tests?: string[]; stress?: boolean },
-                          token: vscode.CancellationToken): Promise<Outcome> {
+                          token: vscode.CancellationToken, displaced?: () => void): Promise<Outcome> {
         const id = key(workspace, task);
         const nothing = (): Outcome => ({ passed: false, failedTests: [], passedTests: [], failures: [], exitCode: null, output: '' });
         const turn = ++this.requests;
@@ -413,6 +424,7 @@ export class Testing implements vscode.Disposable {
                 }
                 if (this.asked.get(id) !== turn) {
                     run.appendOutput(`${task} was started again since: this run gives way to that one\r\n`);
+                    displaced?.();
                     return nothing();
                 }
             }
@@ -442,6 +454,10 @@ export class Testing implements vscode.Disposable {
                 // said once, by the first that stops it
                 if (why !== undefined && !source.token.isCancellationRequested) {
                     run.appendOutput(why + '\r\n');
+                }
+                // a reason is given by a newer request for the task, and by nothing else: see stop()
+                if (why !== undefined) {
+                    displaced?.();
                 }
                 source.cancel();
             },

@@ -1258,7 +1258,9 @@ function earlierArchive(workspace: Workspace, name: string, folder: string): str
  * The new one is written next to where it goes first, as `.<name>.new` for each of its three names, the
  * solution, the description and the directory of the files: no task is called so. Only when all of it
  * is there is the earlier one moved aside, to the directory `.<task>.old`, the new one moved in, and the
- * earlier one deleted. If a move fails, what was moved is moved back, and the folder is as it was.
+ * earlier one deleted. If a move fails, what was moved is moved back, and the folder is as it was. A
+ * replacement that was stopped between the two moves is undone by the next archive of the task, before it
+ * writes anything.
  *
  * @param write writes the new archive: it is given where each of the three goes for now
  */
@@ -1281,7 +1283,18 @@ function replaceArchive(workspace: Workspace, name: string, folder: string,
         }
     };
     fs.mkdirSync(folder, { recursive: true });
-    // what an archive that was stopped half way left: the folder had its archive in place by then
+    // A replacement that was stopped (the editor was killed) after the earlier archive was moved aside and
+    // before the new one was in place left the only copy of the earlier one in `.<task>.old`: what the
+    // folder does not have is moved back from there before anything is deleted. If that fails, so does the
+    // archive, and the copy stays where it is.
+    if (fs.lstatSync(aside, { throwIfNoEntry: false })?.isDirectory()) {
+        for (const one of fs.readdirSync(aside).sort()) {
+            if (fs.lstatSync(path.join(folder, one), { throwIfNoEntry: false }) === undefined) {
+                fs.renameSync(path.join(aside, one), path.join(folder, one));
+            }
+        }
+    }
+    // what is left of an archive that was stopped half way: the folder has its archive in place now
     clear();
     fs.rmSync(aside, { recursive: true, force: true });
     try {

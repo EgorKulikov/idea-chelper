@@ -2501,7 +2501,7 @@ static Verdict run_interactor(const Task& task, const fs::path& input, const fs:
     Dialogue dialogue;
     std::unique_ptr<Process> solution;
     std::unique_ptr<Run> run;
-    Clock::time_point run_started, run_ended, input_closed, interactor_gone, cut_off;
+    Clock::time_point run_started, run_ended, input_closed, interactor_gone, cut_off, ending_since;
     // The interactor has ended and did not accept: its wrong answer is the verdict, whatever the
     // solution does from then on. A run that is seen to end after that has not failed, whatever it
     // ended with (after_rejection); one that goes on has AFTER_END from the end of its input
@@ -2589,6 +2589,23 @@ static Verdict run_interactor(const Task& task, const fs::path& input, const fs:
                 // it takes more memory than a solution may here: stopped before it is all there is
                 memory_seen = Clock::now();
                 if (task.over_memory(*solution)) {
+                    // Asking how much it holds can take a while (ps, where there is no /proc), and
+                    // the run may have ended by itself meanwhile, or the interactor rejected: the
+                    // two are looked at again, the run first, and either comes before the memory.
+                    // The end of the run is made of in the next look, as every end is, with what
+                    // was known of the interactor before this one
+                    if (solution->wait_for(0)) {
+                        continue;
+                    }
+                    if (!interactor_ended && interactor.wait_for(0)) {
+                        interactor_ended = true;
+                        interactor_gone = Clock::now();
+                        dialogue.interactor_exited = true;
+                        dialogue.changed.notify_all();
+                    }
+                    if (interactor_ended && interactor.exit_code != 0) {
+                        continue;
+                    }
                     run_time = since(run_started);
                     problem = BLOATED;
                     break;
@@ -2641,6 +2658,17 @@ static Verdict run_interactor(const Task& task, const fs::path& input, const fs:
                 Handle to = interactor.to_input;
                 ending = std::make_unique<Pump>();
                 ending->start([=](const std::atomic<bool>* stop) { write_handle(to, end.data(), end.size(), stop); });
+                ending_since = Clock::now();
+            }
+            if (ending && !ending->done && interactor_ended && since(ending_since) > DRAIN &&
+                since(interactor_gone) > DRAIN) {
+                // An interactor that has ended takes nothing, and writing to it fails at once. But
+                // something it started may still hold what it read from, and then what is written
+                // there is not refused: it fills the pipe, and stays. That is not waited for long:
+                // the line is dropped, nothing more is written there, and the run that was asked
+                // for is started all the same (just below)
+                ending->finish(0, {interactor.to_input});
+                close_handle(interactor.to_input);
             }
             if (ending && ending->done) {
                 // the next run, also for an interactor that has ended since it asked: what it

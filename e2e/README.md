@@ -79,9 +79,12 @@ so are the cases after it that are about the task it was to create. `python3`, a
 word of a command, stands for the Python of the machine: `python` on Windows.
 
 What the cases are: a solution that is run twice with the part as its template gives it, the same with a
-wrong answer stored, with a second run that ends with an error (a Runtime Error that names run 2) and with a
-first run that never ends (a Time Limit that names run 1, the time limit being half a second), both of which
-leave no output; an interactor part that has the solution started again with `##chelper next`, and the same
+wrong answer stored, with a second run that ends with an error (a Runtime Error that names run 2), with a first
+run that takes three seconds against a time limit of 100 ms (a Time Limit that names run 1 and is not
+"stopped after": a run somebody watches is let run to its end), with one that never ends in a run as of a
+task kept as a test (`kept`: there it is stopped, half a second being the limit), and with one that takes
+300 MB where the project lets a solution have 100 (`memoryLimit`: a Runtime Error that says so), none of
+which leaves an output; an interactor part that has the solution started again with `##chelper next`, and the same
 task given the part of two runs as well, which is then the one that is used (a line that starts "The task
 has" says that the other is not: the testers word the rest of it differently); an interactor that asks for the
 next run when its input was ended already; an external interactor whose command has a quote that is not
@@ -100,8 +103,11 @@ solution that crashes while an external interactor talks to it, which then rejec
 nothing: the Runtime Error of the solution is the verdict, in the words the language and the system have
 for the crash. A classic task whose `1.out` cannot be written, and then can; and a task that is talked to
 in the console, run with what is `typed` and then the end of its input: a solution that ends well, one
-that ends with the exit code 3, and one that does not end and is stopped. Then a classic task whose
-solution crashes; one with a checker part that accepts an output that is not the answer token by token,
+that ends with the exit code 3, one that takes 300 MB where 100 are let, and one that takes three seconds after its input
+ended, which is waited for. Then a classic task whose solution crashes; the same four of time and memory
+as for run twice, and the memory one again with no limit set (`memoryLimit` 0), which then only has the
+wrong answer; a stress run (`stress`) whose generated test the solution does not end on, which is stopped
+and kept as `_1`; one with a checker part that accepts an output that is not the answer token by token,
 and rejects, with a reason of its own, one that is; a run twice task whose part has the constant for the
 number of test cases switched on and whose test starts with a line `first`; and an interactor part that
 exchanges 5000 lines with the solution, one at a time, within a time limit of ten seconds: it is about the tester not stalling
@@ -122,6 +128,10 @@ project: a kept task is not run on a test it has switched off. It ends with 0, a
 `languages.<language>.has`: the line of the task that is talked to in the console and is skipped, in the
 words every tester has, and the summary, which counts and names it. For C++ the tests are run by ctest,
 which shows what a test printed only if it failed: there it is ctest's list of the tests that did not run.
+Then `stuck`: the kept task `stuck.task` gets `stuck.input` as its first test, on which its solution does not
+end, and `stuck.timeLimit`; the same command, with nothing in the environment that says the tasks are kept,
+now ends with something other than 0 within `stuck.seconds`, and says every text of `stuck.has`: it is the
+run of the kept tasks that stops a run nobody watches.
 
 ### Java and Kotlin
 

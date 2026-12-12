@@ -247,8 +247,9 @@ sources and tests is copied there).
 
 What differs from the other languages, the solution being a part of the tester and not a program: no run is
 stopped for taking too long (a solution that loops makes the test wait until you stop it, with an interactor as
-without one; only a run that does not end after its input has, and a testing tool that does not end, are
-given up on, after half a minute), and where an interactor is given "one time limit more" to ask for the next
+without one; only a run that does not end after its input has is given up on, two seconds after an
+external interactor has accepted and half a minute after a run was ended for the next one, and a testing
+tool that does not end, after its own limit), and where an interactor is given "one time limit more" to ask for the next
 run after a run has ended by itself, that is two seconds. A testing tool is given, in the place of
 `{solution}`, a small python script that passes everything on to the solution, so python has to be
 installed; the dialogue is shown for it too. A solution that throws is a runtime error, naming the run
@@ -307,7 +308,8 @@ show what submitter printed. The history is kept with the project.
 `submitter` has to be on the `PATH`; otherwise set `submitterCommand` in `chelper.properties`. It is a command
 line: quotes keep a path with spaces together, and what follows the program is given to it before the
 address (`wsl --exec submitter` runs the one inside WSL; plain `wsl submitter` hands its command line to a
-shell, and a problem whose address has an `&` in it is then not submitted). The address is kept
+shell, and a problem whose address has an `&` in it is then not submitted; the same goes for a submitter that is
+run through `ssh`, `cmd`, a shell or a `.cmd`/`.bat` script). The address is kept
 percent-encoded: every character other than letters, digits and `. _ ~ : / ? # @ % = + , & -` is `%XX`. It is run on the
 machine of the IDE, also for a project inside WSL (so on Windows it is the Windows `submitter` that is needed):
 it opens pages in the browser. The language
@@ -438,7 +440,7 @@ from the workspace's templates, and what the plugin expects of a workspace is li
   and `_` numbers them anew, and the tests that were switched off stay switched off under the new names. A task with a test that is not
   UTF-8 text is not archived, and the message names the file. In the name of the contest's folder,
   characters that cannot be in a file name and control characters become `_`, and it is cut to 120
-  characters. Archiving a task again replaces what was archived of it. "Archive with tests", offered when the workspace is
+  characters. Archiving a task again replaces what was archived of it. An archive that was interrupted while it replaced an earlier one is put back by the next archive of that task. "Archive with tests", offered when the workspace is
   set up for it, also turns the task with its tests into a test; a task that cannot become one (see below)
   is left where it is, with a message saying why. **Delete Task** removes the current task.
 - **Restore Task** makes tasks of archived solutions again: choose the `<task>.rs` files in the archive.
@@ -561,7 +563,9 @@ Visual Studio on Windows.
   the limit. No run of a task you are working on is stopped for its time, in any of the languages: a slow
   solution is let run to its end and is a Time Limit then, and one that never ends runs until you stop the
   run. Only runs nobody watches are stopped, at twice the limit or two seconds over it if that is later: those
-  of a task kept as a test, and the generated tests of a stress run. What does stop a run is the
+  of a task kept as a test, the generated tests of a stress run, and the trial the Python tool makes of a
+  submission it wrote (a trial that was stopped is said, "was not tried to the end", and the submission is
+  written all the same). What does stop a run is the
   memory it takes: more than `memoryLimit` of the project settings, 16 GB unless you say otherwise. What the solution
   printed is left in `tests/<name>.out`. It reports to the test runner window the way the Rust tester does.
 - **Parts** are programs next to the solution, made from `templates/parts` by *Edit Task*:

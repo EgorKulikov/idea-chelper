@@ -64,22 +64,59 @@ object Web {
     /**
      * Why an address cannot be handed to the submitter, or null if it can: an `&` in it would end the
      * command for a shell and start another, and `wsl` without `--exec` (or `-e`) runs what it is given
-     * through a shell. `&` cannot be encoded as the rest is, a query would not be the same query.
+     * through a shell, as do ssh, cmd, the shells themselves and a .cmd or .bat script. `&` cannot be encoded as the rest is, a query would not be the same query.
+     * `--exec` is one only among the options of wsl itself, see [wslRunsNoShell]. The rule of the
+     * extension, submitterRefusal of commands.ts.
      *
      * @param command the words of the submitter, see Submissions.command
      */
     @JvmStatic
     fun submitterRefusal(command: List<String>, url: String): String? {
         val program = command.firstOrNull()?.substringAfterLast('/')?.substringAfterLast('\\')?.lowercase() ?: return null
-        if (program != "wsl" && program != "wsl.exe" || '&' !in url) {
+        if ('&' !in url) {
             return null
         }
-        if (command.drop(1).any { it == "--exec" || it == "-e" }) {
-            return null
+        val name = program.removeSuffix(".exe")
+        if (name == "wsl") {
+            if (wslRunsNoShell(command.drop(1))) {
+                return null
+            }
+            return "the address has an & in it, which wsl would hand to a shell as the end of a command: " +
+                "make the submitter of the project settings `wsl --exec submitter`"
         }
-        return "the address has an & in it, which wsl would hand to a shell as the end of a command: " +
-            "make the submitter of the project settings `wsl --exec submitter`"
+        // the other programs that are a shell or give their words to one: a script of cmd among them
+        if (name in SHELLS || program.endsWith(".cmd") || program.endsWith(".bat")) {
+            return "the address has an & in it, which $program would hand to a shell as the end of a command: " +
+                "make the submitter of the project settings the program itself"
+        }
+        return null
     }
+
+    /**
+     * Whether the words after `wsl` tell it to run the command with no shell: `--exec` or `-e` among its
+     * own options. Those end at `--` or at the first word that is no option of it, where the command for
+     * Linux starts: the `-e` of `wsl -- sh -e wrapper` or of `wsl sh -e wrapper` is an option of sh, and
+     * a shell runs that. An option that takes a value is passed with its value, so that a distribution
+     * or a user called `-e` is not taken for the option.
+     */
+    private fun wslRunsNoShell(words: List<String>): Boolean {
+        var index = 0
+        while (index < words.size) {
+            val word = words[index]
+            when {
+                word == "--exec" || word == "-e" -> return true
+                word in WSL_OPTIONS_WITH_A_VALUE -> index += 2
+                word in WSL_OPTIONS -> index++
+                else -> return false
+            }
+        }
+        return false
+    }
+
+    private val WSL_OPTIONS_WITH_A_VALUE = setOf("-d", "--distribution", "-u", "--user", "--cd", "--shell-type")
+    private val WSL_OPTIONS = setOf("--system")
+
+    private val SHELLS = setOf("ssh", "cmd", "powershell", "pwsh", "sh", "bash", "zsh", "fish", "dash")
 
     /** Sites the submitter tool knows; for the rest a submission is copied to the clipboard. */
     private val SUBMITTER_SITES = setOf("codeforces", "codechef", "ucup", "eolymp", "toph", "yandex", "uoj", "kattis",

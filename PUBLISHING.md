@@ -103,8 +103,9 @@ nothing, and any pushed version tag publishes. To have a person approve each rel
 
 ## Before a tag is pushed
 
-The workflow runs the tests of `tests.yml` and `verifyPlugin`, and nothing that needs a real IDE: RustRover
-and CLion need a licence where they run. So, on a machine that has one:
+The workflow runs the tests of `tests.yml` (the extension in a real Visual Studio Code among them) and
+`verifyPlugin`, and nothing that needs a real JetBrains IDE: RustRover and CLion need a licence where they
+run. So, on a machine that has one:
 
 - [ ] `e2e/docker/run.sh all` passes (the real IDEs with the plugin installed, the extension in a real
       editor);

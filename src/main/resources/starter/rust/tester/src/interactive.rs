@@ -132,6 +132,40 @@ fn tell_interactor(mut to: Option<ChildStdin>, told: Receiver<ToInteractor>, don
     }
 }
 
+/// The thread that writes to the interactor, see `tell_interactor`, as the one who looks after the
+/// programs has it.
+struct Teller {
+    to: Sender<ToInteractor>,
+    /// How many of the messages that are not what a run printed it was sent, and how many of them
+    /// it has dealt with: with the two equal, all is with the interactor that was to be.
+    sent: usize,
+    done: Arc<AtomicUsize>,
+    /// How much of what the runs printed is on its way to the interactor.
+    waiting: Arc<AtomicUsize>,
+}
+
+impl Teller {
+    /// With no pipe to write to, what it is told goes nowhere, and at once.
+    fn start(to: Option<ChildStdin>) -> Teller {
+        let (sender, told) = std::sync::mpsc::channel();
+        let (done, waiting) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let (dealt, queued) = (done.clone(), waiting.clone());
+        std::thread::spawn(move || tell_interactor(to, told, dealt, queued));
+        Teller { to: sender, sent: 0, done, waiting }
+    }
+
+    /// Returns the number of the message: it is dealt with once `dealt` is that or more.
+    fn tell(&mut self, message: ToInteractor) -> usize {
+        self.sent += 1;
+        let _ = self.to.send(message);
+        self.sent
+    }
+
+    fn dealt(&self) -> usize {
+        self.done.load(Ordering::SeqCst)
+    }
+}
+
 /// Reads what a run of the solution prints, showing it, keeping it if that is asked for, and
 /// handing it to the thread that writes to the interactor, if there is one. It ends at the end
 /// of what the run prints, or when it is told to stop and something still comes.
@@ -581,24 +615,11 @@ fn run_with_interactor(task: &Task, input: &Path, answer: &Path, output: &Path) 
     let reason = Arc::new(Mutex::new(Vec::new()));
     let (errors, said) = (interactor.take_errors(), reason.clone());
     let overheard = std::thread::spawn(move || overhear(errors, &said, !quiet));
-    // the one thread that writes to the interactor, and how many of the messages that are not
-    // what a run printed it was sent and has dealt with: with the two equal, all is with the
-    // interactor that was to be
-    let (to_interactor, told) = std::sync::mpsc::channel();
-    let done = Arc::new(AtomicUsize::new(0));
-    // how much of what the runs printed is on its way to the interactor
-    let waiting = Arc::new(AtomicUsize::new(0));
-    let (to, dealt, queued) = (interactor.take_input(), done.clone(), waiting.clone());
-    std::thread::spawn(move || tell_interactor(to, told, dealt, queued));
-    let mut sent = 0;
-    let mut tell = |message: ToInteractor| {
-        sent += 1;
-        let _ = to_interactor.send(message);
-        sent
-    };
+    // the one thread that writes to the interactor
+    let mut teller = Teller::start(interactor.take_input());
 
     let mut number = 1;
-    let mut run = Run::start(task, number, to_interactor.clone(), waiting.clone(), twice);
+    let mut run = Run::start(task, number, teller.to.clone(), teller.waiting.clone(), twice);
     // the runs are told apart if there are to be several, or once there are
     let named = |number: usize| twice || number > 1;
     let mut echo = Echo { mark: "< ", quiet, line: Vec::new(), printed: 0 };
@@ -609,6 +630,8 @@ fn run_with_interactor(task: &Task, input: &Path, answer: &Path, output: &Path) 
     // what the run printed is read, to its end or for as long as it is waited for, and the
     // interactor is to be told nothing more of it: the number of that message
     let mut read: Option<usize> = None;
+    // when that was: an interactor that has ended is not written to for long after it, see below
+    let mut read_at: Option<Instant> = None;
     // what the last run printed, as far as it was read
     let mut printed = Vec::new();
     // the run crashed or took too long: no other is started after it
@@ -704,6 +727,18 @@ fn run_with_interactor(task: &Task, input: &Path, answer: &Path, output: &Path) 
             measured = Instant::now();
         }
         if measure && crate::task::over_memory(task, &run.solution) {
+            // Asking how much it holds can take a while (`ps`, where there is no /proc), and the run
+            // may have ended by itself meanwhile, or the interactor rejected: the two are looked at
+            // again, the run first, and either comes before the memory. The end of the run is made
+            // of in the next look, as every end is, with `rejected` what it was before this one.
+            if run.solution.wait_for(Some(0)) {
+                continue;
+            }
+            if interactor.wait_for(Some(0)) && !interactor.description.is_empty() {
+                gone.get_or_insert_with(Instant::now);
+                rejected = true;
+                continue;
+            }
             // it takes more memory than a solution may here: stopped before it is all there is
             run.solution.stop();
             milliseconds += run.started.elapsed().as_millis() as u64;
@@ -735,7 +770,8 @@ fn run_with_interactor(task: &Task, input: &Path, answer: &Path, output: &Path) 
                     let _ = heard.join();
                 }
                 printed = std::mem::take(&mut *run.printed.lock().unwrap_or_else(|poisoned| poisoned.into_inner()));
-                read = Some(tell(ToInteractor::Read(number)));
+                read = Some(teller.tell(ToInteractor::Read(number)));
+                read_at = Some(Instant::now());
             }
         }
         if silent && run.to_solution.is_some() && (interactor_ended || silent_since.is_some_and(|since| since.elapsed() > LINGER)) {
@@ -753,24 +789,38 @@ fn run_with_interactor(task: &Task, input: &Path, answer: &Path, output: &Path) 
         }
         // all that the run printed and was read is with the interactor, or with nobody if the
         // interactor has ended
-        let dealt = done.load(Ordering::SeqCst);
+        let dealt = teller.dealt();
         let delivered = read.is_some_and(|read| dealt >= read);
-        if delivered && next_asked {
+        // An interactor that has ended takes nothing, and writing to it fails at once. But something
+        // it started may still hold what it read from, and then what is written there is not
+        // refused: it fills the pipe, and the thread that writes waits there for as long as that
+        // lasts. So what an interactor that asked for the next run and has ended has not taken
+        // `DRAIN` after the run was read (and after it was seen to have ended) is dropped, and the
+        // line that ends the run with it: the thread is left where it waits, with all it was sent,
+        // and another that writes nowhere takes its place for the runs to come.
+        let taken = delivered && ending.is_some_and(|ending| dealt >= ending);
+        let long_ago = |moment: Option<Instant>| moment.is_some_and(|moment| moment.elapsed() > DRAIN);
+        let dropped = next_asked && !taken && interactor_ended && long_ago(read_at) && long_ago(gone);
+        if dropped {
+            teller = Teller::start(None);
+        }
+        if next_asked && (delivered || dropped) {
             // now the line that ends the run, and then the next run, also for an interactor that
             // has ended since it asked
             match ending {
-                None => ending = Some(tell(ToInteractor::End)),
-                Some(ending) if dealt < ending => {}
-                Some(_) => {
+                None if !dropped => ending = Some(teller.tell(ToInteractor::End)),
+                Some(ending) if !dropped && dealt < ending => {}
+                _ => {
                     number += 1;
                     if !quiet {
                         say(format!("--- run {number} ---"));
                     }
-                    run = Run::start(task, number, to_interactor.clone(), waiting.clone(), twice);
+                    run = Run::start(task, number, teller.to.clone(), teller.waiting.clone(), twice);
                     next_asked = false;
                     ending = None;
                     exited = None;
                     read = None;
+                    read_at = None;
                     cut_off = None;
                     continue;
                 }
@@ -788,7 +838,7 @@ fn run_with_interactor(task: &Task, input: &Path, answer: &Path, output: &Path) 
                 // has passed, as it may yet ask for the next run and is then sent the line that
                 // ends this one.
                 None if delivered && !next_asked && (failed.is_some() || exited.elapsed() > Duration::from_millis(task.time_limit)) => {
-                    tell(ToInteractor::Close);
+                    teller.tell(ToInteractor::Close);
                     closed = Some(Instant::now());
                     false
                 }
@@ -836,7 +886,7 @@ fn run_with_interactor(task: &Task, input: &Path, answer: &Path, output: &Path) 
             run.stop.store(true, Ordering::SeqCst);
         }
     }
-    tell(ToInteractor::Close);
+    teller.tell(ToInteractor::Close);
     echo.finish();
     wait_briefly(overheard);
     if verdict.is_some() || failed.is_some() {

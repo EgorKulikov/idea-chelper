@@ -6,3 +6,4 @@ build/
 .kotlin/
 *.iml
 __pycache__/
+.env

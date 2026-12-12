@@ -938,6 +938,17 @@
         ]
       },
       {
+        "name": "a console task whose solution takes its time after its input ended",
+        "typed": "first\n55\n",
+        "passes": true,
+        "has": [
+          "> 110"
+        ],
+        "lacks": [
+          "did not end after its input"
+        ]
+      },
+      {
         "name": "a console task whose solution takes more memory than a solution may",
         "typed": "first\n44\n",
         "memoryLimit": 100,

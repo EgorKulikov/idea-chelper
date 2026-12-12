@@ -6,14 +6,6 @@ use std::process::{Command, Stdio};
 
 #[test]
 fn kept_tasks() {
-    // a kept task is a directory next to this file with a task.json
-    let tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
-    let kept = std::fs::read_dir(&tests)
-        .map(|entries| entries.flatten().any(|entry| entry.path().join("task.json").is_file()))
-        .unwrap_or(false);
-    if !kept {
-        return;
-    }
     // the tester is a package of the workspace, and is started in its root
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .ancestors()
@@ -22,6 +14,20 @@ fn kept_tasks() {
             manifest.lines().any(|line| line.trim() == "[workspace]")
         })
         .expect("the crate is in no cargo workspace");
+    // Where the kept tasks are is what chelper.properties of the project says, and the tester reads
+    // it: this only looks whether the project keeps tasks as tests at all, since the tester ends with
+    // an error for a project that does not.
+    let settings = std::fs::read_to_string(root.join("chelper.properties")).unwrap_or_default();
+    let says = |key: &str, wanted: &dyn Fn(&str) -> bool| {
+        settings.lines().any(|line| {
+            let mut sides = line.splitn(2, ['=', ':']);
+            sides.next().is_some_and(|name| name.trim() == key) && sides.next().is_some_and(|value| wanted(value.trim()))
+        })
+    };
+    let keeps = says("enableUnitTests", &|value| value == "true") && says("testDirectory", &|value| !value.is_empty());
+    if !keeps {
+        return;
+    }
     let status = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
         .args(["run", "--quiet", "--package", "tester", "--", "tests"])
         .current_dir(root)

@@ -112,6 +112,8 @@ All five templates (`run_twice.rs`, `run_twice.cpp`, `run_twice.py`, `RunTwiceCl
   that crashed, `cargo run` or `cmake -P` that was killed): it looks a few times a second whether it still
   has the parent it was started with, and stops as on SIGTERM if not, killing what it started. A tester
   whose parent was process 1 from the start does not look, and nothing of the kind is done on Windows.
+- The `cargo build` the Rust tester starts is stopped with the tester on POSIX, in a process group of its
+  own, so with the compilers and build scripts it started.
 - A program that is seen to end while the tester is being stopped is no verdict: nothing is reported for
   it, and a stress run keeps no test for it.
 - The trial the Python tester makes of a submission is run as every run of a test is (memory, 64 MiB,
@@ -248,14 +250,17 @@ All five templates (`run_twice.rs`, `run_twice.cpp`, `run_twice.py`, `RunTwiceCl
   solution waits for what is typed and for as long as it is waited for after its input ended. A solution that a testing
   tool starts itself is not measured: the tester does not see it. With an interactor, a run is not measured
   once the interactor has rejected or the run has ended: the verdict is the one there was (the two exits are
-  looked at before the memory in every look). The limit is `memoryLimit` of chelper.properties,
+  looked at before the memory in every look, the run first, and once more after a sample that is over the
+  limit: a run that has ended by itself meanwhile is its own verdict, an interactor that has rejected
+  meanwhile is its Wrong Answer). The limit is `memoryLimit` of chelper.properties,
   megabytes, 16384 where the file does not say and none at 0 (with the ASCII white space around it removed
   the value is one to eight ASCII digits; anything else, `+5`, `1_000`, nine digits, is 16384); it is of the project and not of a task, and
   is there to keep a solution that goes wrong from taking the memory of the machine. What is measured is
   what the program of the solution itself holds in memory, looked at every 20 ms or so (on Linux its resident set and what of it was swapped out;
   on Windows the larger of its working set and what it has committed; where there is no /proc, what `ps`
   says, four times a second): not what programs it starts hold (but for Python on Windows in a virtual
-  environment, whose python.exe only starts the real interpreter: that one is counted), and a solution may be over the limit for
+  environment, whose python.exe only starts the real interpreter: that one is counted, and is stopped with the python.exe
+  that started it), and a solution may be over the limit for
   a moment before it is seen. The Java and Kotlin tester has no such limit: the heap of its JVM is the one.
 - A run that prints without end is stopped and is a Runtime Error `the solution printed more than 64 MiB`
   (67108864 bytes): with an interactor, as soon as what the tester has read from the runs and the interactor

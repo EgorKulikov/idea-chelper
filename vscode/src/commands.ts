@@ -199,19 +199,56 @@ export function submitterCommand(workspace: Workspace, url: string, file: string
  * Why an address cannot be handed to the submitter of the project, or null if it can: an `&` in it would
  * end the command for a shell and start another, and `wsl` without `--exec` (or `-e`) runs what it is
  * given through a shell. `&` cannot be encoded as the rest of an address is, see webAddress of tasks.ts:
- * a query would not be the same query. The rule of the plugin, Web.submitterRefusal.
+ * a query would not be the same query. `--exec` is one only among the options of wsl itself, see
+ * wslRunsNoShell. The rule of the plugin, Web.submitterRefusal.
  */
+const SHELLS = new Set(['ssh', 'cmd', 'powershell', 'pwsh', 'sh', 'bash', 'zsh', 'fish', 'dash']);
+const WSL_OPTIONS_WITH_A_VALUE = new Set(['-d', '--distribution', '-u', '--user', '--cd', '--shell-type']);
+const WSL_OPTIONS = new Set(['--system']);
+
+/**
+ * Whether the words after `wsl` tell it to run the command with no shell: `--exec` or `-e` among its own
+ * options. Those end at `--` or at the first word that is no option of it, where the command for Linux
+ * starts: the `-e` of `wsl -- sh -e wrapper` or of `wsl sh -e wrapper` is an option of sh, and a shell
+ * runs that. An option that takes a value is passed with its value, so that a distribution or a user
+ * called `-e` is not taken for the option.
+ */
+function wslRunsNoShell(words: string[]): boolean {
+    for (let index = 0; index < words.length;) {
+        const word = words[index];
+        if (word === '--exec' || word === '-e') {
+            return true;
+        } else if (WSL_OPTIONS_WITH_A_VALUE.has(word)) {
+            index += 2;
+        } else if (WSL_OPTIONS.has(word)) {
+            index++;
+        } else {
+            return false;
+        }
+    }
+    return false;
+}
+
 export function submitterRefusal(workspace: Workspace, url: string): string | null {
     const submitter = splitArguments(workspace.settings.submitterCommand);
     const program = (submitter[0] ?? '').split(/[\\/]/).pop()!.toLowerCase();
-    if (program !== 'wsl' && program !== 'wsl.exe' || !url.includes('&')) {
+    if (!url.includes('&')) {
         return null;
     }
-    if (submitter.slice(1).some(word => word === '--exec' || word === '-e')) {
-        return null;
+    const name = program.replace(/\.exe$/, '');
+    if (name === 'wsl') {
+        if (wslRunsNoShell(submitter.slice(1))) {
+            return null;
+        }
+        return 'the address has an & in it, which wsl would hand to a shell as the end of a command: '
+            + 'make the submitter of the project settings `wsl --exec submitter`';
     }
-    return 'the address has an & in it, which wsl would hand to a shell as the end of a command: '
-        + 'make the submitter of the project settings `wsl --exec submitter`';
+    // the other programs that are a shell or give their words to one: a script of cmd among them
+    if (SHELLS.has(name) || program.endsWith('.cmd') || program.endsWith('.bat')) {
+        return `the address has an & in it, which ${program} would hand to a shell as the end of a command: `
+            + 'make the submitter of the project settings the program itself';
+    }
+    return null;
 }
 
 /** Where the build of the project keeps what it makes: a copy of a submission goes under it. */

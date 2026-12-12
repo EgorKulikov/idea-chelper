@@ -430,7 +430,7 @@ def finish(process, limit, stopped=None):
                 if since(started) >= limit or stopped():
                     raise
     except subprocess.TimeoutExpired:
-        process.kill()
+        stop(process)
         process.wait()
         return False
 
@@ -447,6 +447,49 @@ def windows_memory_of(process):
     that one. (The solution is still run by the python.exe of the environment, which is what finds the
     packages of the environment. What the real Python starts in its turn is not counted, as what a
     solution starts is not counted anywhere.) None if Windows does not say."""
+    import ctypes
+    kernel, Counters, Entry = windows_kernel()
+
+    def held(handle):
+        counters = Counters()
+        counters.cb = ctypes.sizeof(counters)
+        if not kernel.K32GetProcessMemoryInfo(handle, ctypes.byref(counters), counters.cb):
+            return None
+        return max(counters.WorkingSetSize, counters.PagefileUsage)
+
+    own = int(process._handle)
+    memory = held(own)
+    if memory is None or not in_environment():
+        return memory
+    # what it has started is looked for until it is found, four times a second and not more often: every
+    # program there is is gone through for it, which takes its time. What was found is asked every time
+    last = getattr(process, "_chelper_children", None)
+    if last is None or not last[1] and time.monotonic() - last[0] >= 0.25:
+        last = process._chelper_children = (time.monotonic(), windows_children(process))
+    born = windows_created(own)
+    for child in last[1]:
+        # PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ
+        handle = kernel.OpenProcess(0x1010, False, child)
+        if not handle:
+            continue
+        try:
+            # the number of a program that is no more is given to another: what was started before this
+            # program was is a child of the one that had its number then, and none of its own
+            started = windows_created(handle)
+            if born is not None and started is not None and started >= born:
+                memory += held(handle) or 0
+        finally:
+            kernel.CloseHandle(handle)
+    return memory
+
+
+def in_environment():
+    """Whether the Python that runs this tool, and the solution, is the one of a virtual environment."""
+    return sys.prefix != getattr(sys, "base_prefix", sys.prefix)
+
+
+def windows_kernel():
+    """What Windows is asked about the programs there are with: kernel32, and the two structures."""
     import ctypes
     from ctypes import wintypes
     if not windows_memory:
@@ -476,58 +519,68 @@ def windows_memory_of(process):
         kernel.GetProcessTimes.argtypes = (wintypes.HANDLE,) + (ctypes.POINTER(ctypes.c_ulonglong),) * 4
         kernel.CloseHandle.restype = wintypes.BOOL
         kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
+        kernel.TerminateProcess.restype = wintypes.BOOL
+        kernel.TerminateProcess.argtypes = (wintypes.HANDLE, wintypes.UINT)
         windows_memory.append((kernel, Counters, Entry))
-    kernel, Counters, Entry = windows_memory[0]
+    return windows_memory[0]
 
-    def held(handle):
-        counters = Counters()
-        counters.cb = ctypes.sizeof(counters)
-        if not kernel.K32GetProcessMemoryInfo(handle, ctypes.byref(counters), counters.cb):
-            return None
-        return max(counters.WorkingSetSize, counters.PagefileUsage)
 
-    def created(handle):
-        times = [ctypes.c_ulonglong() for _ in range(4)]
-        return times[0].value if kernel.GetProcessTimes(handle, *map(ctypes.byref, times)) else None
+def windows_created(handle):
+    """When the program of that handle was started, as Windows counts time; None if it does not say."""
+    import ctypes
+    kernel = windows_kernel()[0]
+    times = [ctypes.c_ulonglong() for _ in range(4)]
+    return times[0].value if kernel.GetProcessTimes(handle, *map(ctypes.byref, times)) else None
 
-    own = int(process._handle)
-    memory = held(own)
-    if memory is None or sys.prefix == getattr(sys, "base_prefix", sys.prefix):
-        return memory
-    # what it has started is looked for until it is found, four times a second and not more often: every
-    # program there is is gone through for it, which takes its time. What was found is asked every time
-    last = getattr(process, "_chelper_children", None)
-    if last is None or not last[1] and time.monotonic() - last[0] >= 0.25:
-        children = []
-        # TH32CS_SNAPPROCESS
-        snapshot = kernel.CreateToolhelp32Snapshot(0x2, 0)
-        if snapshot and snapshot != wintypes.HANDLE(-1).value:
-            try:
-                entry = Entry()
-                entry.dwSize = ctypes.sizeof(Entry)
-                found = kernel.Process32FirstW(snapshot, ctypes.byref(entry))
-                while found:
-                    if entry.th32ParentProcessID == process.pid and entry.th32ProcessID != process.pid:
-                        children.append(entry.th32ProcessID)
-                    found = kernel.Process32NextW(snapshot, ctypes.byref(entry))
-            finally:
-                kernel.CloseHandle(snapshot)
-        last = process._chelper_children = (time.monotonic(), children)
-    born = created(own)
-    for child in last[1]:
-        # PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ
-        handle = kernel.OpenProcess(0x1010, False, child)
+
+def windows_children(process):
+    """The numbers of the programs whose parent has the number of that program: every program there is
+    is gone through for them."""
+    import ctypes
+    from ctypes import wintypes
+    kernel, _, Entry = windows_kernel()
+    children = []
+    # TH32CS_SNAPPROCESS
+    snapshot = kernel.CreateToolhelp32Snapshot(0x2, 0)
+    if snapshot and snapshot != wintypes.HANDLE(-1).value:
+        try:
+            entry = Entry()
+            entry.dwSize = ctypes.sizeof(Entry)
+            found = kernel.Process32FirstW(snapshot, ctypes.byref(entry))
+            while found:
+                if entry.th32ParentProcessID == process.pid and entry.th32ProcessID != process.pid:
+                    children.append(entry.th32ProcessID)
+                found = kernel.Process32NextW(snapshot, ctypes.byref(entry))
+        finally:
+            kernel.CloseHandle(snapshot)
+    return children
+
+
+def windows_stop_children(process):
+    """Has what a running program has started itself stopped with it, on Windows: returns what does it,
+    to be called once the program itself is stopped. The programs are taken hold of here, while their
+    parent still runs: its number is its own until then, and theirs stay theirs while they are held."""
+    kernel = windows_kernel()[0]
+    born = windows_created(int(process._handle))
+    held = []
+    for child in windows_children(process):
+        # PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE
+        handle = kernel.OpenProcess(0x1001, False, child)
         if not handle:
             continue
-        try:
-            # the number of a program that is no more is given to another: what was started before this
-            # program was is a child of the one that had its number then, and none of its own
-            started = created(handle)
-            if born is not None and started is not None and started >= born:
-                memory += held(handle) or 0
-        finally:
+        # what was started before the program was is no child of it, see windows_memory_of
+        started = windows_created(handle)
+        if born is not None and started is not None and started >= born:
+            held.append(handle)
+        else:
             kernel.CloseHandle(handle)
-    return memory
+
+    def stop_them():
+        for handle in held:
+            kernel.TerminateProcess(handle, 1)
+            kernel.CloseHandle(handle)
+
+    return stop_them
 
 
 def memory_of(process):
@@ -739,10 +792,23 @@ def close(stream):
 
 
 def stop(process):
+    """Stops a program. On Windows, where the Python of this tool is the one of a virtual environment,
+    what the program has started itself is stopped with it: python.exe is there a small program that
+    starts the real Python, see windows_memory_of, and the memory the solution was stopped for is in
+    that one. (The python.exe of CPython takes it along when it is stopped; nothing says every one does.)"""
+    stop_children = None
+    if os.name == "nt" and in_environment():
+        try:
+            if process.poll() is None:
+                stop_children = windows_stop_children(process)
+        except (OSError, ValueError, AttributeError):
+            pass
     try:
         process.kill()
     except OSError:
         pass
+    if stop_children:
+        stop_children()
 
 
 # how long what a program printed is waited for once the program is no more, seconds: something it
@@ -1440,7 +1506,12 @@ class Dialogue:
         # seen to have ended, which it may do a moment after what it printed has (a run that fails on the
         # end of its input has then failed after the interactor rejected, not before), or LINGER later
         said_all = time.monotonic()
-        while not has_ended(self.interactor) and since(said_all) < LINGER and not self.over:
+        while since(said_all) < LINGER and not self.over:
+            # the run is looked at before the interactor here too: one that crashed before the interactor
+            # ended has not ended after it
+            self.ended_first(self.runs[-1])
+            if self.interactor.returncode is not None:
+                break
             time.sleep(0.001)
         close(self.runs[-1].solution.stdin)
 
@@ -1603,16 +1674,29 @@ class Dialogue:
         has ended or failed: the wrong answer of the interactor, or what the run did wrong, is the verdict
         then, whatever the solution does after. Looked at again with the lock, so that what was measured is
         not held against a run that the interactor has meanwhile had replaced by the next one."""
-        if self.interactor.returncode not in (None, 0) or run.ended is not None:
+        # how the two have ended is looked at first: one that has just rejected is the verdict
+        if self.ended_first(run) or self.interactor.returncode not in (None, 0):
             return False
         if not too_much_memory(self.task, run.solution):
             return False
+        # asking how much it holds can take a while (ps, where there is no /proc): the run may have ended
+        # by itself meanwhile, or the interactor rejected, and either comes before the memory
         with self.lock:
-            if self.failure or run is not self.runs[-1] or run.ended is not None \
+            if self.failure or run is not self.runs[-1] or self.ended_first(run) \
                     or self.interactor.returncode not in (None, 0):
                 return False
             self.fail(Verdict.RUNTIME_ERROR, self.name(run, used_too_much(self.task)), stopped=True)
             return True
+
+    def ended_first(self, run):
+        """Looks whether the two have ended, the run first and then the interactor, and returns whether the
+        run has. Whoever is about to look at the interactor looks here: a run that is seen to end in the
+        same look as the interactor is taken to have ended first, see watch, and a solution that crashed
+        is not taken to have done so after the rejection that followed it."""
+        with self.lock:
+            ended = self.watch(run)
+            has_ended(self.interactor)
+            return ended
 
     def overdue(self, run, limit):
         """Whether the run, or the interactor after it, has had its time. A run is stopped at the limit. Once
@@ -2942,4 +3026,12 @@ def main(arguments):
 
 
 if __name__ == "__main__":
-    sys.exit(0 if main(sys.argv[1:]) else 1)
+    passed = main(sys.argv[1:])
+    if Console.lines is not None:
+        # A thread is still reading what is typed, and holds the standard input while it waits: an
+        # interpreter that ends the usual way wants that input closed first, and some versions of Python
+        # give up with a fatal error when they cannot have it. So this ends without that.
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os._exit(0 if passed else 1)
+    sys.exit(0 if passed else 1)

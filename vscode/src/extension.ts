@@ -2,7 +2,7 @@ import * as cp from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
-import { LANGUAGES, Language, SETTINGS_FILE, Settings, Workspace, isFile, readOrNull } from './workspace';
+import { LANGUAGES, Language, PROPERTIES_ENCODING, SETTINGS_FILE, Settings, Workspace, isFile, readOrNull } from './workspace';
 import { Properties } from './properties';
 import * as tasks from './tasks';
 import * as starter from './starter';
@@ -98,7 +98,7 @@ async function setup(given?: unknown): Promise<void> {
         vscode.window.showWarningMessage('Open the folder of the project first.');
         return;
     }
-    const existing = readOrNull(path.join(root, SETTINGS_FILE));
+    const existing = readOrNull(path.join(root, SETTINGS_FILE), PROPERTIES_ENCODING);
     const properties = new Properties(existing ?? '');
     let language: Language | undefined = project()?.language;
     if (language === undefined) {

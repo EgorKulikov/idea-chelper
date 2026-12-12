@@ -93,10 +93,10 @@ class RustSettings(properties: Properties = Properties(), val language: Language
 
     private fun memory(text: String): Long {
         if (!isMemoryLimit(text)) {
-            problems.add("memoryLimit is not a number of megabytes, 0 for no limit: ${text.trim()}")
+            problems.add("memoryLimit is not a number of megabytes, 0 for no limit: ${stripped(text)}")
             return DEFAULT_MEMORY_LIMIT
         }
-        return text.trim().toLong()
+        return stripped(text).toLong()
     }
 
     private fun extension(properties: Properties, key: String, default: String): String {
@@ -152,8 +152,21 @@ class RustSettings(properties: Properties = Properties(), val language: Language
          * Whether the text is a memory limit: a number of megabytes written with digits and nothing else,
          * eight of them at most, 0 for none. No sign and no fraction: it is the rule of the Visual Studio
          * Code extension too, isMemoryLimit of workspace.ts, and of the file both read.
+         *
+         * The white space around it that does not count is what the testers of the projects strip, see
+         * [stripped], and no more: with a no-break space before it the number is none to them, and a
+         * dialog that showed it as one would show a limit that no run has.
          */
-        fun isMemoryLimit(text: String): Boolean = text.trim().matches(MEMORY_LIMIT)
+        fun isMemoryLimit(text: String): Boolean = stripped(text).matches(MEMORY_LIMIT)
+
+        /**
+         * The text without the ASCII white space around it: space, tab, line feed, carriage return,
+         * vertical tab and form feed, the six the testers strip from a memory limit. `trim()` would take
+         * the white space of Unicode too, which they leave.
+         */
+        private fun stripped(text: String): String = text.trim { it in ASCII_WHITE_SPACE }
+
+        private const val ASCII_WHITE_SPACE = " \t\n\r\u000B\u000C"
 
         /**
          * Writes the file whole or not at all: to a file next to it, which is then moved over it. Written

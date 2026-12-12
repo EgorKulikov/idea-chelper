@@ -4,10 +4,10 @@
 use crate::json::Json;
 use crate::print::say;
 use std::collections::HashMap;
-use std::ffi::OsString;
+use crate::process::Process;
+use std::ffi::{OsStr, OsString};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 
 /// Runs `cargo build` with the arguments in the root of the workspace. What cargo says to you, its
 /// progress and the errors of the compiler, goes to the console as always; what it says to tools
@@ -15,18 +15,17 @@ use std::process::{Command, Stdio};
 /// target, or nothing if the build failed.
 pub fn build(root: &Path, arguments: &[OsString], kind: &str) -> Option<HashMap<String, PathBuf>> {
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| OsString::from("cargo"));
-    let mut command = Command::new(cargo);
-    command.arg("build").args(arguments).arg("--message-format=json-render-diagnostics");
-    command.current_dir(root).stdin(Stdio::null()).stdout(Stdio::piped());
-    let mut child = match command.spawn() {
-        Ok(child) => child,
-        Err(error) => {
-            eprintln!("cargo could not be started: {error}");
-            return None;
-        }
-    };
+    let mut all: Vec<&OsStr> = vec![OsStr::new("build")];
+    all.extend(arguments.iter().map(|argument| argument.as_os_str()));
+    all.push(OsStr::new("--message-format=json-render-diagnostics"));
+    // started as every program of the tester is: a tester that is stopped stops it too
+    let mut child = Process::start_cargo(root, Path::new(&cargo), &all);
+    if let Some(error) = &child.not_started {
+        eprintln!("cargo could not be started: {error}");
+        return None;
+    }
     let mut executables = HashMap::new();
-    let messages = BufReader::new(child.stdout.take().expect("the output of cargo is a pipe"));
+    let messages = BufReader::new(child.take_output().expect("the output of cargo is a pipe"));
     for line in messages.split(b'\n').map_while(Result::ok) {
         let line = String::from_utf8_lossy(&line);
         let Some(message) = Json::parse(&line) else {
@@ -47,8 +46,6 @@ pub fn build(root: &Path, arguments: &[OsString], kind: &str) -> Option<HashMap<
             executables.insert(name.to_string(), PathBuf::from(executable));
         }
     }
-    match child.wait() {
-        Ok(status) if status.success() => Some(executables),
-        _ => None,
-    }
+    child.wait_for(None);
+    (child.exit_code == 0 && child.description.is_empty()).then_some(executables)
 }

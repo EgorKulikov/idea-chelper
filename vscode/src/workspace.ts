@@ -34,6 +34,13 @@ export function language(id: string): Language | undefined {
 }
 
 export const SETTINGS_FILE = 'chelper.properties';
+/**
+ * How chelper.properties is read and written: as Latin-1, which is how Java, and so the IntelliJ plugin,
+ * reads a .properties file, with `\uXXXX` for what Latin-1 has no byte for. Every byte is one character
+ * and back, so a line that is not set is written with the bytes it had; read as UTF-8, a byte that is no
+ * UTF-8 (an `\u00e9` written by hand in a key of another tool) would be written back as another.
+ */
+export const PROPERTIES_ENCODING: BufferEncoding = 'latin1';
 /** 16 GB: the memory a solution may use where chelper.properties does not say. */
 export const DEFAULT_MEMORY_LIMIT = 16384;
 
@@ -43,7 +50,17 @@ export const DEFAULT_MEMORY_LIMIT = 16384;
  * RustSettings.isMemoryLimit there: no sign, no fraction, and nothing a number of either cannot hold.
  */
 export function isMemoryLimit(text: string): boolean {
-    return /^[0-9]{1,8}$/.test(text.trim());
+    return /^[0-9]{1,8}$/.test(strippedOfAscii(text));
+}
+
+/**
+ * The text without the ASCII white space around it: space, tab, line feed, carriage return, vertical tab
+ * and form feed, the six the testers of the projects strip from a memory limit. `trim()` would take the
+ * white space of Unicode too, which they leave: with a no-break space before it the number is none to
+ * them, and settings that showed it as one would show a limit that no run has.
+ */
+function strippedOfAscii(text: string): string {
+    return text.replace(/^[ \t\n\r\v\f]+|[ \t\n\r\v\f]+$/g, '');
 }
 
 /** A path as the settings keep it: forward slashes, none at the end. */
@@ -107,11 +124,11 @@ export class Settings {
             this.inputExtension = '.in';
             this.answerExtension = '.ans';
         }
-        const memory = properties.get('memoryLimit', String(DEFAULT_MEMORY_LIMIT)).trim();
+        const memory = properties.get('memoryLimit', String(DEFAULT_MEMORY_LIMIT));
         if (isMemoryLimit(memory)) {
-            this.memoryLimit = Number(memory);
+            this.memoryLimit = Number(strippedOfAscii(memory));
         } else {
-            this.problems.push(`memoryLimit is not a number of megabytes, 0 for no limit: ${memory}`);
+            this.problems.push(`memoryLimit is not a number of megabytes, 0 for no limit: ${strippedOfAscii(memory)}`);
             this.memoryLimit = DEFAULT_MEMORY_LIMIT;
         }
         this.arguments = properties.get(language.argumentsKey).trim();
@@ -132,7 +149,7 @@ export class Settings {
                 if (!fs.statSync(file).isFile()) {
                     throw new Error('it is not a file');
                 }
-                existing = fs.readFileSync(file, 'utf8');
+                existing = fs.readFileSync(file, PROPERTIES_ENCODING);
             } catch (error) {
                 throw new Error(`${SETTINGS_FILE} cannot be read (${(error as Error).message}), so the settings were not saved ` +
                     'and the file is as it was: make it a file that can be read, or delete it');
@@ -152,7 +169,9 @@ export class Settings {
         properties.set(this.language.argumentsKey, this.arguments);
         properties.set('submitterCommand', this.submitterCommand);
         properties.set(this.language.id + 'SubmitLanguage', this.submitLanguage);
-        replaceFile(file, properties.toString());
+        // every line that is set is ASCII, see escape of properties.ts, and every other one has the
+        // characters it was read as, one for a byte: written as Latin-1 they are the bytes they were
+        replaceFile(file, properties.toString(), PROPERTIES_ENCODING);
     }
 }
 
@@ -162,12 +181,12 @@ export class Settings {
  * project without the settings it had, the ones of other tools among them. A rename over a file is atomic
  * where the system has such a rename; where it refuses one, the new text is copied over the file.
  */
-export function replaceFile(file: string, content: string): void {
+export function replaceFile(file: string, content: string, encoding: BufferEncoding = 'utf8'): void {
     // a link stays a link: what it leads to is what is replaced
     const target = fs.existsSync(file) ? fs.realpathSync(file) : file;
     const staged = path.join(path.dirname(target), `.${path.basename(target)}.${process.pid}-${Date.now()}.tmp`);
     try {
-        fs.writeFileSync(staged, content);
+        fs.writeFileSync(staged, content, encoding);
         try {
             fs.renameSync(staged, target);
         } catch {
@@ -178,9 +197,9 @@ export function replaceFile(file: string, content: string): void {
     }
 }
 
-export function readOrNull(file: string): string | null {
+export function readOrNull(file: string, encoding: BufferEncoding = 'utf8'): string | null {
     try {
-        return fs.statSync(file).isFile() ? fs.readFileSync(file, 'utf8') : null;
+        return fs.statSync(file).isFile() ? fs.readFileSync(file, encoding) : null;
     } catch {
         return null;
     }
@@ -310,7 +329,7 @@ export class Workspace {
      * those say.
      */
     static detect(root: string): Workspace | null {
-        const text = readOrNull(path.join(root, SETTINGS_FILE));
+        const text = readOrNull(path.join(root, SETTINGS_FILE), PROPERTIES_ENCODING);
         if (text === null) {
             const manifest = readOrNull(path.join(root, 'Cargo.toml'));
             const settings = new Settings(LANGUAGES[0]);

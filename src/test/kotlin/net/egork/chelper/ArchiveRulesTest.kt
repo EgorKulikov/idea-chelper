@@ -863,6 +863,50 @@ class ArchiveRulesTest : JavaCodeInsightFixtureTestCase() {
     }
 
     /**
+     * A replacement that was stopped after the earlier archive was moved aside and before the new one was
+     * in place: `.a_sum.old` has the only copy of the earlier archive. The next archive of the task puts
+     * it back before it writes anything, so one that fails then leaves the earlier archive, whole.
+     */
+    fun testAnArchiveThatWasStoppedBetweenItsMovesIsPutBack() {
+        val workspace = workspace(Language.PYTHON)
+        RustTasks.create(workspace, RustTasks.parse(task))
+        val directory = File(root, "tasks/a_sum")
+        File(directory, "notes.txt").writeText("first\n")
+        File(directory, "main.py").writeText("print(1)\n")
+        assertEquals(emptyList<String>(), RustTasks.archive(workspace, "a_sum", RustTasks.Archive.SOLUTION))
+        val archive = folder()
+        val earlier = content(archive)
+        assertEquals(listOf("a_sum", "a_sum.json", "a_sum.py"), files(archive))
+        RustTasks.restore(workspace, File(archive, "a_sum.py").toPath())
+        // as the editor that is killed between the two moves leaves the folder
+        val aside = File(archive, ".a_sum.old")
+        assertTrue(aside.mkdir())
+        for (one in listOf("a_sum", "a_sum.json", "a_sum.py")) {
+            assertTrue(one, File(archive, one).renameTo(File(aside, one)))
+        }
+        File(archive, ".a_sum.json.new").writeText("{}\n")
+        assertEquals(listOf(".a_sum.json.new", ".a_sum.old"), files(archive))
+        File(directory, "main.py").writeText("print(2)\n")
+        val closed = File(directory, "closed.txt")
+        closed.writeText("not to be read\n")
+        if (missing(test, if (unreadable(closed)) null else "a file cannot be closed to reading here", true)) {
+            return
+        }
+        try {
+            refused("a file that cannot be read") { RustTasks.archive(workspace, "a_sum", RustTasks.Archive.SOLUTION) }
+        } finally {
+            closed.setReadable(true, false)
+        }
+        assertEquals("the earlier archive is back", earlier, content(archive))
+        assertEquals("and nothing else is there", listOf("a_sum", "a_sum.json", "a_sum.py"), files(archive))
+        // and the archive that gets through replaces it
+        assertEquals(emptyList<String>(), RustTasks.archive(workspace, "a_sum", RustTasks.Archive.SOLUTION))
+        assertEquals(listOf("a_sum.json", "a_sum.py", "a_sum/closed.txt", "a_sum/notes.txt"), tree(archive))
+        assertEquals("print(2)\n", File(archive, "a_sum.py").readText())
+        assertEquals(listOf("a_sum", "a_sum.json", "a_sum.py"), files(archive))
+    }
+
+    /**
      * Restore Task gives a test whose name is no name of a test here a number: where it was switched off,
      * it is switched off under that number, and a name of no test does not switch off the one that is
      * called so now.

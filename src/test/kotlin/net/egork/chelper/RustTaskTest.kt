@@ -306,6 +306,12 @@ class RustTaskTest : JavaCodeInsightFixtureTestCase() {
         assertTrue(RustActions.writtenSince(4000, 5999) && RustActions.writtenSince(6000, 6001))
         assertFalse(RustActions.writtenSince(4000, 6000) || RustActions.writtenSince(3000, 5999))
         assertFalse(RustActions.isWrittenSince(File(root, "no such file").toPath(), 0))
+        // what a build is asked to write its submission to is a file of that build alone, under what the
+        // build of the project makes: the build script of a Rust task copies the submission there
+        val own = RustActions.ownSubmission(workspace)
+        assertTrue(own, own.matches(Regex("target/chelper/built-\\d+-[0-9a-f-]+/main\\.rs")))
+        assertFalse(own == RustActions.ownSubmission(workspace))
+        assertEquals("CHELPER_SUBMISSION", RustActions.SUBMISSION_VARIABLE)
     }
 
     fun testANamesakeGetsACrateOfItsOwn() {

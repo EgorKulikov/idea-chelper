@@ -64,7 +64,7 @@ The `cases` are walked in order. For each:
    included, took no longer than that.
 
 What a case sets stays for the cases after it that are about the same task: its test, its time limit, its
-files. `kept` makes the run one of a task that is kept as a test (`CHELPER_KEPT`), which is the only
+files. `kept` makes the run one of a task that is kept as a test (`CHELPER_KEPT`), which with stress runs is the
 kind of run that is stopped for its time: the walk of the extension leaves such a case out. `memoryLimit` is the memory a solution may use in the project while the case is walked, megabytes (the
 cases without it have what a new project has), and `stress` makes the run a stress run. `slow` marks a case that waits a limit out, for a walk that wants to leave such out (the walks of
 the plugin leave none out); `jvm` marks a case that the tester of Java and Kotlin tasks takes too, see below.

@@ -105,13 +105,27 @@ All five templates (`run_twice.rs`, `run_twice.cpp`, `run_twice.py`, `RunTwiceCl
   tool keeps its own limit everywhere, and so do the limits of an interactor: those are not on the solution.
 - When the tester is stopped by SIGINT, SIGTERM or SIGHUP it kills every program it has started that still
   runs (the solution, the parts of the task, the group of a program of the setters) before it ends. On
-  Linux every program the tester starts is also killed by the system when the tester dies with no chance
-  to do anything (SIGKILL). On Windows only a program of the setters ends with the tester by itself (its
+  Linux every program the Rust and the C++ tester start is also killed by the system when the tester dies
+  with no chance to do anything (SIGKILL); the Python tester has no such thing. On Windows only a program of the setters ends with the tester by itself (its
   job); the IDE and the extension stop the whole tree of the tester when a run is stopped.
+- On POSIX a tester also ends when the program that started it is gone without having stopped it (an IDE
+  that crashed, `cargo run` or `cmake -P` that was killed): it looks a few times a second whether it still
+  has the parent it was started with, and stops as on SIGTERM if not, killing what it started. A tester
+  whose parent was process 1 from the start does not look, and nothing of the kind is done on Windows.
+- A program that is seen to end while the tester is being stopped is no verdict: nothing is reported for
+  it, and a stress run keeps no test for it.
+- The trial the Python tester makes of a submission is run as every run of a test is (memory, 64 MiB,
+  stopped for its time). A trial run the tester stopped is said, `The submission of <task> was not tried to
+  the end on test <test>: <verdict>`, and is not held against the submission.
+- A run asked for by `##chelper next` that cannot be started is a Runtime Error `it could not be started:
+  <program> (<why>)`, named `run N: ` where runs are named.
+- The directory for the files of a run is a new one under the directory for temporary files, made by the
+  tester (never one that was there; on POSIX for its owner alone) and removed when the task is done.
 - When an interactor has exited and something it started still holds its output, the end of that output is
   waited for for one second; then what was read is passed on and the solution is given the end of its
   input, after an interactor that accepted as after one that rejected. That second counts in the time of
-  the run.
+  the run, and nothing that comes after it is taken. The same second is given to an interactor that asked
+  for the next run and exited while something holds its input: what it has not taken is dropped then.
 
 - The interactor part is used whatever `"interactive"` says.
 - A run is named ("run 2: ...") in a Time Limit or Runtime Error of a run twice task always, of another
@@ -200,8 +214,10 @@ All five templates (`run_twice.rs`, `run_twice.cpp`, `run_twice.py`, `RunTwiceCl
   at a full pipe because the tester is busy ending a run.
 - How a program ended is said in the same words by the three testers, see "The words": wherever such a
   text stands (the reason of a Runtime Error, after `interactor: `, `testing tool: ` or `checker: `).
-- A console run is a Runtime Error if the solution ends with a non-zero exit code, or does not end within
-  two seconds after the end of its input and is stopped.
+- A console run is a Runtime Error if the solution ends with a non-zero exit code. After the end of its
+  input the solution is waited for however long it takes, as in every run somebody watches, the memory
+  limit still being looked at: the one who typed stops the tester if it never ends. (Only the Rust tester,
+  run with `CHELPER_KEPT` on a console task, still stops it two seconds after the end of its input.)
 - The `tests` action (tasks kept as tests) never waits for typed input: a console task is skipped with a
   line saying so, and every skipped task (also one with no program to run) is counted and named in the
   summary, e.g. "All N tasks passed, M skipped: a, b" (for C++ the summary is ctest's "did not run" list).
@@ -224,15 +240,17 @@ All five templates (`run_twice.rs`, `run_twice.cpp`, `run_twice.py`, `RunTwiceCl
   leaves that character, and a backslash that ends the value is dropped.
 - What is typed in a console run is written to the solution by a writer of its own, from a queue: `@@@` and
   the end of the input are noticed at once, also while a solution that has stopped reading leaves the pipe
-  full, the two seconds count from that moment, and the input of the solution is ended once what was queued
+  full, the wait for the solution to end starts at that moment, and the input of the solution is ended once what was queued
   has been written.
 - A run of the solution that holds more memory than the project lets one is stopped and is a Runtime Error
   `the solution used more than N MB of memory and was stopped` (`run N: ` before it where runs are named):
   in a classic run, with an interactor or run twice, and in a console run, where it is looked at while the
-  solution waits for what is typed and in the two seconds after its input ended. A solution that a testing
+  solution waits for what is typed and for as long as it is waited for after its input ended. A solution that a testing
   tool starts itself is not measured: the tester does not see it. With an interactor, a run is not measured
-  once the interactor has rejected or the run has ended: the verdict is the one there was. The limit is `memoryLimit` of chelper.properties,
-  megabytes, 16384 where the file does not say and none at 0; it is of the project and not of a task, and
+  once the interactor has rejected or the run has ended: the verdict is the one there was (the two exits are
+  looked at before the memory in every look). The limit is `memoryLimit` of chelper.properties,
+  megabytes, 16384 where the file does not say and none at 0 (with the ASCII white space around it removed
+  the value is one to eight ASCII digits; anything else, `+5`, `1_000`, nine digits, is 16384); it is of the project and not of a task, and
   is there to keep a solution that goes wrong from taking the memory of the machine. What is measured is
   what the program of the solution itself holds in memory, looked at every 20 ms or so (on Linux its resident set and what of it was swapped out;
   on Windows the larger of its working set and what it has committed; where there is no /proc, what `ps`
@@ -273,7 +291,7 @@ starts with `run N: ` (or is `run N` alone) where runs are named.
 | The testing tool runs longer than it may | Time Limit (JVM: Wrong Answer) | `the testing tool was stopped after Ss` |
 | A run of a task kept as a test, of a generated test of a stress run, or of the trial of a submission is stopped at twice the time limit (two seconds more, if that is longer) | Time Limit | `stopped after Ss` |
 | A run ended by itself after more than the time limit | Time Limit | nothing, or `run N` where runs are named |
-| A console run does not end within two seconds after the end of its input | Runtime Error | `the solution did not end after its input had, and was stopped` |
+| A console run of the Rust tester with `CHELPER_KEPT` does not end within two seconds after the end of its input | Runtime Error | `the solution did not end after its input had, and was stopped` |
 | A run printed more than 64 MiB that the interactor has not taken, or at all where its output is kept | Runtime Error | `the solution printed more than 64 MiB` |
 | A run of the solution held more memory than `memoryLimit` of chelper.properties says, in megabytes (16384 without; 0 is no limit) | Runtime Error | `the solution used more than N MB of memory and was stopped` |
 | An external interactor accepts and the solution has not ended two seconds after the end of its input (JVM, which cannot stop it) | Runtime Error | `the solution did not end after its input had` |

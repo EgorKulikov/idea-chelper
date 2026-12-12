@@ -466,7 +466,7 @@ class ScenarioTest : JavaCodeInsightFixtureTestCase() {
         project.getService(RustWorkspace.Holder::class.java).forget()
         val testing = RustWorkspace.of(project)!!
         assertTrue(what, RustTasks.canArchiveWithTests(testing))
-        assertEquals("$what: keys that are not known", emptySet<String>(), section.keySet() - setOf("tasks", "languages", "disabled"))
+        assertEquals("$what: keys that are not known", emptySet<String>(), section.keySet() - setOf("tasks", "languages", "disabled", "stuck"))
         // a test that would fail and is switched off, as Edit Tests does it: a kept task is not run on it
         section.getAsJsonObject("disabled")?.let { disabled ->
             val task = disabled.get("task").asString
@@ -484,6 +484,25 @@ class ScenarioTest : JavaCodeInsightFixtureTestCase() {
         assertEquals("$what\n$output", 0, ran.code)
         for (has in strings(data.getAsJsonArray("has"))) {
             assertTrue("$what says $has:\n$output", output.contains(has))
+        }
+        // a kept task whose solution does not end on a test: nobody is there to stop it, so the run of
+        // the kept tasks does, by the same command and with nothing in the environment that says so
+        section.getAsJsonObject("stuck")?.let { stuck ->
+            val kept = File(root, "${data.get("testDirectory").asString}/${stuck.get("task").asString}")
+            File(kept, "tests/1${testing.inputExtension}").writeText(stuck.get("input").asString)
+            val described = File(kept, "task.json")
+            val description = com.google.gson.JsonParser.parseString(described.readText()).asJsonObject
+            description.addProperty("timeLimit", stuck.get("timeLimit").asLong)
+            described.writeText(description.toString())
+            val started = System.nanoTime()
+            val again = execute(Tools.local(strings(data.getAsJsonArray("command"))), root, tools)
+            val took = TimeUnit.NANOSECONDS.toSeconds(System.nanoTime() - started)
+            val said = plain(again.output)
+            assertTrue("$what, one of them stuck: the run fails\n$said", again.code != 0)
+            assertTrue("$what, one of them stuck: took $took s\n$said", took <= stuck.get("seconds").asLong)
+            for (has in strings(stuck.getAsJsonArray("has"))) {
+                assertTrue("$what, one of them stuck, says $has:\n$said", said.contains(has))
+            }
         }
     }
 

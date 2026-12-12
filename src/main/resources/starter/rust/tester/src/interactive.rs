@@ -190,7 +190,9 @@ enum Event {
 
 /// Reads what the interactor prints and tells of it. What is not the line that asks for the next
 /// run is passed on at once: only the start of a line that may still become that line is held.
-fn hear_interactor(from: Option<ChildStdout>, events: Sender<Event>) {
+/// It ends at the end of what the interactor prints, or when it is told to stop and something
+/// still comes: that is then from a program the interactor left behind, and is for nobody.
+fn hear_interactor(from: Option<ChildStdout>, events: Sender<Event>, stop: Arc<AtomicBool>) {
     let mut buffer = [0; 4096];
     let mut held: Vec<u8> = Vec::new();
     // the line that is being read is known not to be the one
@@ -198,6 +200,10 @@ fn hear_interactor(from: Option<ChildStdout>, events: Sender<Event>) {
     if let Some(mut from) = from {
         while let Ok(size) = from.read(&mut buffer) {
             if size == 0 {
+                break;
+            }
+            if stop.load(Ordering::SeqCst) {
+                held.clear();
                 break;
             }
             let mut said = Vec::with_capacity(size);
@@ -419,11 +425,14 @@ fn run_with_console(task: &Task) -> Verdict {
             break;
         }
     }
-    // from now the solution has two seconds, whether or not it has taken all that was typed
+    // The input of the solution ends, once what was typed is written. The solution is then waited
+    // for, for as long as it takes: the one who typed is there and stops the tester if it never
+    // ends, as with every run that is watched. Where runs are stopped for their time, with nobody
+    // there, it has two seconds from now, whether or not it has taken all that was typed.
     drop(to_solution);
-    let closed = Instant::now();
+    let until = task.stops_runs().then(|| Instant::now() + Duration::from_secs(2));
     let mut ended = false;
-    while !bloated && !ended && closed.elapsed() < Duration::from_millis(2000) {
+    while !bloated && !ended && until.is_none_or(|until| Instant::now() < until) {
         ended = solution.wait_for(Some(20));
         bloated = !ended && crate::task::over_memory(task, &solution);
     }
@@ -564,7 +573,10 @@ fn run_with_interactor(task: &Task, input: &Path, answer: &Path, output: &Path) 
     }
     let (sender, events) = std::sync::mpsc::channel();
     let from_interactor = interactor.take_output();
-    std::thread::spawn(move || hear_interactor(from_interactor, sender));
+    // set when what the interactor prints is not listened to any more, see `deaf` below
+    let unheard = Arc::new(AtomicBool::new(false));
+    let told = unheard.clone();
+    std::thread::spawn(move || hear_interactor(from_interactor, sender, told));
     // what the interactor says to you is shown as it comes, and is the reason if it does not accept
     let reason = Arc::new(Mutex::new(Vec::new()));
     let (errors, said) = (interactor.take_errors(), reason.clone());
@@ -609,6 +621,10 @@ fn run_with_interactor(task: &Task, input: &Path, answer: &Path, output: &Path) 
     let mut ending: Option<usize> = None;
     let mut silent = false;
     let mut silent_since: Option<Instant> = None;
+    // The interactor has ended, and the end of what it printed did not come in `DRAIN`: something
+    // it started still holds its output, and may write there for as long as it likes. Nothing new
+    // is taken from then on; what had come by then is passed on, and then it is `silent`.
+    let mut deaf = false;
     // when the input of the interactor was ended, and when the interactor itself did
     let mut closed: Option<Instant> = None;
     let mut gone: Option<Instant> = None;
@@ -625,6 +641,9 @@ fn run_with_interactor(task: &Task, input: &Path, answer: &Path, output: &Path) 
         let event = if silent || next_asked {
             std::thread::sleep(Duration::from_millis(1));
             None
+        } else if deaf {
+            // what had come is not waited for, and after the last of it there is nothing more
+            Some(events.try_recv().unwrap_or(Event::Silent))
         } else {
             match events.recv_timeout(Duration::from_millis(1)) {
                 Ok(event) => Some(event),
@@ -632,8 +651,6 @@ fn run_with_interactor(task: &Task, input: &Path, answer: &Path, output: &Path) 
                 Err(RecvTimeoutError::Disconnected) => Some(Event::Silent),
             }
         };
-        // nothing came from the interactor in this turn, which looked for it
-        let quiet_turn = event.is_none() && !silent && !next_asked;
         match event {
             Some(Event::Said(said)) => {
                 echo.add(&said);
@@ -659,6 +676,29 @@ fn run_with_interactor(task: &Task, input: &Path, answer: &Path, output: &Path) 
             }
             None => {}
         }
+        // How the two have ended is looked at first, the run and then the interactor, and what is
+        // made of the run after that goes by both: an interactor that has just rejected is the
+        // verdict, and the memory the run holds or what it printed at that moment is not. A run
+        // that is seen to end in the same look as the interactor is taken to have ended first:
+        // `rejected` is still what it was before this look there.
+        if exited.is_none() && run.solution.wait_for(Some(0)) {
+            let took = run.started.elapsed().as_millis() as u64;
+            exited = Some(Instant::now());
+            milliseconds += took;
+            if rejected {
+                // how a run ends after the interactor has rejected is nobody's failure
+            } else if !run.solution.description.is_empty() {
+                failed = Some(Kind::RuntimeError);
+            } else if took > task.time_limit {
+                failed = Some(Kind::TimeLimit);
+            }
+        }
+        let interactor_ended = interactor.wait_for(Some(0));
+        if interactor_ended && gone.is_none() {
+            gone = Some(Instant::now());
+        }
+        // known from here on: a run that is seen to end after this has ended after the interactor
+        rejected = interactor_ended && !interactor.description.is_empty();
         let measure = !rejected && failed.is_none() && exited.is_none() && measured.elapsed() >= MEMORY_LOOK;
         if measure {
             measured = Instant::now();
@@ -681,18 +721,6 @@ fn run_with_interactor(task: &Task, input: &Path, answer: &Path, output: &Path) 
             verdict = Some(Verdict::new(Kind::RuntimeError, of_run(named(number), number, PRINTED_TOO_MUCH)));
             break;
         }
-        if exited.is_none() && run.solution.wait_for(Some(0)) {
-            let took = run.started.elapsed().as_millis() as u64;
-            exited = Some(Instant::now());
-            milliseconds += took;
-            if rejected {
-                // how a run ends after the interactor has rejected is nobody's failure
-            } else if !run.solution.description.is_empty() {
-                failed = Some(Kind::RuntimeError);
-            } else if took > task.time_limit {
-                failed = Some(Kind::TimeLimit);
-            }
-        }
         if let (Some(kind), true) = (failed, next_asked) {
             // there is no next run after one that failed: how it ended is for the tester to say
             verdict = Some(Verdict::new(kind, of_run(named(number), number, &run.solution.description)));
@@ -710,22 +738,18 @@ fn run_with_interactor(task: &Task, input: &Path, answer: &Path, output: &Path) 
                 read = Some(tell(ToInteractor::Read(number)));
             }
         }
-        let interactor_ended = interactor.wait_for(Some(0));
-        if interactor_ended && gone.is_none() {
-            gone = Some(Instant::now());
-        }
-        // known from here on: a run that is seen to end after this has ended after the interactor
-        rejected = interactor_ended && !interactor.description.is_empty();
         if silent && run.to_solution.is_some() && (interactor_ended || silent_since.is_some_and(|since| since.elapsed() > LINGER)) {
             run.to_solution = None;
         }
-        // An interactor that has ended and accepted says nothing more, but the end of what it
-        // printed never comes if something it started still holds its output: that is not waited
-        // for long, as after one that rejected (below), and the solution gets the end of its
-        // input once nothing more comes.
-        let held = interactor_ended && !rejected && quiet_turn && gone.is_some_and(|gone| gone.elapsed() > DRAIN);
-        if held && run.to_solution.is_some() {
-            run.to_solution = None;
+        // An interactor that has ended says nothing more, but the end of what it printed never
+        // comes if something it started still holds its output, and that may go on writing there
+        // without end: it is not waited for long. What had come is passed on, see `deaf`, and the
+        // solution gets the end of its input (above, once it is `silent`): without that a
+        // solution that reads to the end never ends after an interactor that accepted, and no run
+        // is stopped for its time.
+        if interactor_ended && !silent && !deaf && gone.is_some_and(|gone| gone.elapsed() > DRAIN) {
+            unheard.store(true, Ordering::SeqCst);
+            deaf = true;
         }
         // all that the run printed and was read is with the interactor, or with nobody if the
         // interactor has ended

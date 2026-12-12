@@ -69,16 +69,21 @@ object RustActions {
         ApplicationManager.getApplication().executeOnPooledThread { RustSupport.createAndOpen(workspace, task, interaction, command) }
     }
 
-    /** The variable that tells the tool of a C++ or Python project where to write the submission it is asked for. */
+    /**
+     * The variable that tells what writes a submission, the tool of a C++ or Python project and the build
+     * script of a Rust task, where to write the one it is asked for.
+     */
     const val SUBMISSION_VARIABLE = "CHELPER_SUBMISSION"
 
     /**
      * A file for the submission of one build, from the root of the project: in a directory of its own next
-     * to where [submissionCopy] puts its copies. Every task of a project writes its submission to the one
-     * file of the project, a run of another task too; what is asked for here is written where nothing else is.
+     * to where [submissionCopy] puts its copies, under what the build of the project makes. Every task of a
+     * project writes its submission to the one file of the project, a run of another task too; what is
+     * asked for here is written where nothing else is.
      */
     internal fun ownSubmission(workspace: RustWorkspace): String =
-        "build/chelper/built-${System.currentTimeMillis()}-${java.util.UUID.randomUUID()}/main${workspace.sourceExtension}"
+        "${if (workspace.language == Language.RUST) "target" else "build"}/chelper/" +
+            "built-${System.currentTimeMillis()}-${java.util.UUID.randomUUID()}/main${workspace.sourceExtension}"
 
     /**
      * Whether a file was written since the moment given, by its modification time. A file system that
@@ -98,13 +103,15 @@ object RustActions {
      * Builds the task and hands its submission on, as text: a later build cannot change what gets
      * submitted. The continuation runs on a background thread.
      *
-     * The tool of a C++ or Python project is told to write the submission to a file of this build alone,
-     * [ownSubmission]; one that does not know of that, a project made by an earlier version, writes the
-     * file of the project, which is read then as it was before. The build script of a Rust task writes
-     * the file of the project, as every task does: building and reading happen under one lock, and the
-     * file has to have been written by this build. Cargo does not run the build script of a task nothing
-     * of which has changed, so a file that was not written is asked for once more, with the build script
-     * of the task marked as changed (its time, not its text).
+     * What writes the submission, the tool of a C++ or Python project and the build script of a Rust
+     * task, is told to write it to a file of this build alone, [ownSubmission], and that file is read: the
+     * file of the project, which every task writes, may hold the submission of another task that was run
+     * meanwhile. One that does not know of the file of its own, in a project made by an earlier version,
+     * has written the file of the project only, which is read then as it was before. For a Rust task
+     * that is: building and reading happen under one lock, and the file has to have been written by this
+     * build. Cargo does not run such a build script for a task nothing of which has changed, so a file
+     * that was not written is asked for once more, with the build script of the task marked as changed
+     * (its time, not its text).
      */
     private fun build(workspace: RustWorkspace, task: String, then: (source: String) -> Unit) {
         val project = workspace.project
@@ -119,7 +126,7 @@ object RustActions {
                     }
                 }
                 val rust = workspace.language == Language.RUST
-                val own = if (rust) null else ownSubmission(workspace)
+                val own = ownSubmission(workspace)
                 val source = try {
                     indicator.text = "Building $task"
                     /** Whether the task was built: what went wrong is told here. */
@@ -131,8 +138,7 @@ object RustActions {
                                 Language.PYTHON -> RustTaskConfiguration.pythonCommand(workspace, task, "submission")
                                 Language.RUST -> listOf("cargo", "build", "--package", task)
                             }
-                            val environment = if (own == null) emptyMap() else mapOf(SUBMISSION_VARIABLE to own)
-                            CapturingProcessHandler(workspace.commandLine(command, environment)).runProcessWithProgressIndicator(indicator)
+                            CapturingProcessHandler(workspace.commandLine(command, mapOf(SUBMISSION_VARIABLE to own))).runProcessWithProgressIndicator(indicator)
                         } catch (e: Exception) {
                             val tool = when (workspace.language) {
                                 Language.CPP -> "cmake"
@@ -161,7 +167,8 @@ object RustActions {
                     if (!built()) {
                         return
                     }
-                    if (own != null) {
+                    /** What the build wrote to the file of its own, which is taken away; null if it wrote none. */
+                    fun written(): String? {
                         val file = workspace.root.resolve(own)
                         val text = RustWorkspace.readOrNull(file)
                         try {
@@ -169,8 +176,15 @@ object RustActions {
                             Files.deleteIfExists(file.parent)
                         } catch (ignored: Exception) {
                         }
-                        text ?: RustWorkspace.readOrNull(workspace.submissionFile)
+                        return text
+                    }
+                    val mine = written()
+                    if (mine != null) {
+                        mine
+                    } else if (!rust) {
+                        RustWorkspace.readOrNull(workspace.submissionFile)
                     } else {
+                        // a build script of an earlier version: it knows of the file of the project only
                         if (!isWrittenSince(workspace.submissionFile, started)) {
                             // cargo found nothing to do: the build script is to run all the same
                             try {
@@ -188,7 +202,8 @@ object RustActions {
                                 return
                             }
                         }
-                        RustWorkspace.readOrNull(workspace.submissionFile)
+                        // the second build is one of a build script that was changed meanwhile, if it wrote the file
+                        written() ?: RustWorkspace.readOrNull(workspace.submissionFile)
                     }
                 } finally {
                     workspace.buildLock.unlock()
@@ -296,6 +311,13 @@ object RustActions {
     /** Builds the task and hands its submission to the submitter. For the UI thread. */
     private fun submit(workspace: RustWorkspace, task: String, name: String, url: String) {
         val project = workspace.project
+        if (Web.submitterKnows(url)) {
+            // said before anything is built: the address is not one this submitter can be given
+            Web.submitterRefusal(Submissions.command(workspace.settings.submitterCommand), url)?.let {
+                Messenger.publishMessage("$task was not submitted: ${Messenger.escape(it)}", NotificationType.ERROR)
+                return
+            }
+        }
         build(workspace, task) { source ->
             if (!Web.submitterKnows(url)) {
                 ApplicationManager.getApplication().invokeLater {

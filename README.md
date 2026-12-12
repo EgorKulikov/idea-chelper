@@ -306,7 +306,9 @@ show what submitter printed. The history is kept with the project.
 
 `submitter` has to be on the `PATH`; otherwise set `submitterCommand` in `chelper.properties`. It is a command
 line: quotes keep a path with spaces together, and what follows the program is given to it before the
-address (`wsl submitter` runs the one inside WSL). It is run on the
+address (`wsl --exec submitter` runs the one inside WSL; plain `wsl submitter` hands its command line to a
+shell, and a problem whose address has an `&` in it is then not submitted). The address is kept
+percent-encoded: every character other than letters, digits and `. _ ~ : / ? # @ % = + , & -` is `%XX`. It is run on the
 machine of the IDE, also for a project inside WSL (so on Windows it is the Windows `submitter` that is needed):
 it opens pages in the browser. The language
 names passed to it are `kotlinSubmitLanguage` (default `Kotlin`) and `javaSubmitLanguage` (default `Java`).
@@ -430,7 +432,10 @@ from the workspace's templates, and what the plugin expects of a workspace is li
   had in the task. Not kept is what is made again or kept otherwise: the inputs and answers of the tests
   (they are in the description) and the outputs of runs next to them, `tests/*.out`, the directories
   `target`, `build` and `.git` of the task itself, and every `__pycache__`. Whatever else `tests` holds, and
-  a directory called `build` or a `.out` file deeper in the task, is kept. A task with a test that is not
+  a directory called `build` or a `.out` file deeper in the task, is kept. In `tests`, only the
+  `.out` of a test that is there counts as the output of a run. A task with a file whose name has a `:` in
+  it is not archived: rename the file. Restoring a task whose tests had names other than letters, digits
+  and `_` numbers them anew, and the tests that were switched off stay switched off under the new names. A task with a test that is not
   UTF-8 text is not archived, and the message names the file. In the name of the contest's folder,
   characters that cannot be in a file name and control characters become `_`, and it is cut to 120
   characters. Archiving a task again replaces what was archived of it. "Archive with tests", offered when the workspace is
@@ -455,6 +460,11 @@ there in RustRover and in IDEA with that plugin installed.
 
 ### What a workspace provides
 
+- **A submission of its own**: Submit and Copy Source read a file of their own, which the `build.rs` of the
+  task writes when `CHELPER_SUBMISSION` of the environment names one (see `templates/build.rs` of a new
+  project). A workspace whose `build.rs` does not do that keeps working through the shared output file,
+  where running another task while a submission is built can change what is submitted: take the lines from
+  the starter.
 - **Task templates**, as the command line tool uses them: `templates/main.rs`, `Cargo.toml`, `build.rs`,
   `sites/<site>.rs`, the pieces for the test type and for input and output, with their `$TASK`, `$SOLVE`,
   `$CARET` and other placeholders. The short pieces (`single`, `multi_number`, `multi_eof`, `classic`,
@@ -550,7 +560,8 @@ Visual Studio on Windows.
   `task.json`: a crash is the verdict of that test and nothing more, and so is a run that took longer than
   the limit. No run of a task you are working on is stopped for its time, in any of the languages: a slow
   solution is let run to its end and is a Time Limit then, and one that never ends runs until you stop the
-  run. Only a task kept as a test has its runs stopped, at twice the limit. What does stop a run is the
+  run. Only runs nobody watches are stopped, at twice the limit or two seconds over it if that is later: those
+  of a task kept as a test, and the generated tests of a stress run. What does stop a run is the
   memory it takes: more than `memoryLimit` of the project settings, 16 GB unless you say otherwise. What the solution
   printed is left in `tests/<name>.out`. It reports to the test runner window the way the Rust tester does.
 - **Parts** are programs next to the solution, made from `templates/parts` by *Edit Task*:

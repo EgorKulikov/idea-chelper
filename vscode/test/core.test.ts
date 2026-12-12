@@ -7,12 +7,12 @@ import * as net from 'net';
 import * as os from 'os';
 import * as path from 'path';
 import { Properties } from '../src/properties';
-import { LANGUAGES, Settings, Workspace, isMemoryLimit, language } from '../src/workspace';
+import { LANGUAGES, Settings, Workspace, isMemoryLimit, language, replaceFile } from '../src/workspace';
 import * as starter from '../src/starter';
 import * as tasks from '../src/tasks';
 import { debugConfiguration, defaultPython, kill, pythonCommand, runCommand, splitArguments, submissionCommand,
     submissionCopy, submissionPlace, writtenSince,
-    submitterCommand, testerEnvironment, testsCommand, testsLeft } from '../src/commands';
+    submitterCommand, submitterRefusal, testerEnvironment, testsCommand, testsLeft } from '../src/commands';
 import { Printed, lineReader, parseMessage, plain, storedTest } from '../src/teamcity';
 import { Listener, answer, isLoopback, parseTask } from '../src/listener';
 
@@ -434,6 +434,18 @@ test('small things', () => {
     assert.equal(tasks.webAddress(' https://Example.com/a b?q="x"&r=1 '), 'https://example.com/a%20b?q=%22x%22&r=1');
     assert.equal(tasks.webAddress('https://example.com'), 'https://example.com/');
     assert.deepEqual(['ftp://x', 'not one', '', 'javascript:alert(1)'].map(tasks.webAddress), ['', '', '', '']);
+    // and nothing in it is anything to a shell, which a submitter may be run through: all but the plain
+    // characters of an address are written as their bytes
+    assert.equal(tasks.webAddress('https://example.com/p?a=1;touch x'), 'https://example.com/p?a=1%3Btouch%20x');
+    assert.equal(tasks.webAddress('https://example.com/p?a=$(id)&b=`id`'), 'https://example.com/p?a=%24%28id%29&b=%60id%60');
+    assert.equal(tasks.webAddress('https://example.com/p?a=1|sh&b=\'x\'"y"'), 'https://example.com/p?a=1%7Csh&b=%27x%27%22y%22');
+    assert.equal(tasks.webAddress('https://example.com/a{b}c!*<>\\^[]'), 'https://example.com/a%7Bb%7Dc%21%2A%3C%3E/%5E%5B%5D');
+    assert.equal(tasks.webAddress('https://example.com/é?q=ж#ю'), 'https://example.com/%C3%A9?q=%D0%B6#%D1%8E');
+    for (const address of ['https://codeforces.com/contest/1/problem/A', 'https://atcoder.jp/contests/abc001/tasks/abc001_a',
+        'https://contest.yandex.com/contest/1/problems/A/?a=1&b=2,3#x', 'https://example.com/~me/a-b.c_d+e@f%20g:h']) {
+        assert.equal(tasks.webAddress(address), address);
+    }
+    assert.ok(!/[^A-Za-z0-9._~:/?#@%=+,&-]/.test(tasks.webAddress('https://example.com/?q=;$()`|\'"{}<>! *\t\\')));
     assert.equal(tasks.normalize({ ...TASK, url: 'https://example.com/a b"c' }).url, 'https://example.com/a%20b%22c');
     assert.equal(tasks.normalize({ ...TASK, url: 'x y' }).url, '');
     assert.equal(tasks.normalize(TASK).url, TASK.url, 'an address that is written as one stays as it is');
@@ -482,6 +494,20 @@ test('Rust: a task is run for real, and again as a test of the library', { skip:
     assert.deepEqual(storedTest(messages[1]!.attributes.locationHint), { task, test: '1' });
     const submission = fs.readFileSync(workspace.submissionFile, 'utf8');
     assert.ok(submission.includes('fn solve(') && !submission.includes('tester') && !submission.includes('feature'), submission);
+    // asked for with a file of its own, the submission is written there too, though nothing of the task has
+    // changed since it was built: that file is the one Submit reads, whatever task writes the shared one next
+    const own = submissionPlace(workspace);
+    const asked = run(submissionCommand(workspace, task, null), { CHELPER_SUBMISSION: own });
+    assert.equal(asked.status, 0, asked.stdout + asked.stderr);
+    assert.equal(fs.readFileSync(own, 'utf8'), submission);
+    // a name that is not absolute is one from the root of the project
+    const again = run(submissionCommand(workspace, task, null), { CHELPER_SUBMISSION: 'target/chelper/mine/main.rs' });
+    assert.equal(again.status, 0, again.stdout + again.stderr);
+    assert.equal(fs.readFileSync(path.join(workspace.root, 'target', 'chelper', 'mine', 'main.rs'), 'utf8'), submission);
+    // and a file that cannot be written is a build that failed, not a submission that is somewhere else
+    const refused = run(submissionCommand(workspace, task, null), { CHELPER_SUBMISSION: path.join(workspace.submissionFile, 'main.rs') });
+    assert.notEqual(refused.status, 0);
+    assert.match(refused.stderr, /could not copy the submission .* \(CHELPER_SUBMISSION\)/);
     // a wrong answer is a failed test, and a stress run keeps the test that failed: the scenario of ../../e2e
     const scenario = JSON.parse(fs.readFileSync(path.join(__dirname, '..', '..', '..', 'e2e', 'scenario.json'), 'utf8'));
     const answer = path.join(workspace.taskDirectory(task), 'tests', '1.ans');
@@ -901,10 +927,11 @@ test('archive: only what a build or a run leaves is left out, and the rest of te
         // files of the user that are called as what a run or a build leaves, where neither leaves anything
         const mine = ['data/1.out', 'expected.out', 'judge/expected.out', 'judge/target/keep.txt', 'x/.git/keep.txt', 'x/build/keep.txt',
             // and what the directory of the tests has that is no test: a file the tests read, a directory, an answer to nothing
-            'tests/5.ans', 'tests/fixtures/graph.json', 'tests/fixtures/old.out', 'tests/notes.txt'];
+            // and a `.out` that is the output of no test: a run writes one for a test it has, and no other
+            'tests/5.ans', 'tests/fixtures/graph.json', 'tests/fixtures/old.out', 'tests/notes.txt', 'tests/other.out', 'tests/.out'];
         mine.forEach(file => put(file, `${file}\n`));
         // what a build and a run do leave
-        const left = ['.git/config', 'build/x.o', 'target/debug/a_sum', 'tests/1.out', 'tests/other.out', 'x/__pycache__/tool.pyc'];
+        const left = ['.git/config', 'build/x.o', 'target/debug/a_sum', 'tests/1.out', 'x/__pycache__/tool.pyc'];
         left.forEach(file => put(file));
         // a Python task is kept as a test as it is, with all of the above that is of it
         const mode = id === 'python' ? 'solutionAndTests' : 'solution';
@@ -1012,6 +1039,147 @@ test('settings: a file that cannot be read is not written over', () => {
     new Settings(language('cpp')!).save(root);
     const saved = fs.readFileSync(file, 'utf8');
     assert.ok(saved.startsWith('# mine\nlanguage=cpp\nother=a\\u12\nlast = kept\n'), saved);
+    // it is written next to the file and moved over it, and nothing of that is left
+    assert.deepEqual(fs.readdirSync(root), ['chelper.properties']);
+});
+
+test('settings: the file is replaced whole, and one that cannot be is as it was', () => {
+    const root = temporary();
+    const file = path.join(root, 'chelper.properties');
+    replaceFile(file, 'first\n');
+    replaceFile(file, 'second\n');
+    assert.equal(fs.readFileSync(file, 'utf8'), 'second\n');
+    assert.deepEqual(fs.readdirSync(root), ['chelper.properties']);
+    if (process.platform !== 'win32') {
+        // a link stays a link: what it leads to is what is written
+        const link = path.join(root, 'link.properties');
+        fs.symlinkSync(file, link);
+        replaceFile(link, 'third\n');
+        assert.ok(fs.lstatSync(link).isSymbolicLink());
+        assert.equal(fs.readFileSync(file, 'utf8'), 'third\n');
+        fs.rmSync(link);
+    }
+    if (MODES) {
+        // nothing can be written next to it: the file is not emptied for a text that does not get there
+        const before = fs.readFileSync(file, 'utf8');
+        fs.chmodSync(root, 0o555);
+        try {
+            assert.throws(() => replaceFile(file, 'lost\n'));
+        } finally {
+            fs.chmodSync(root, 0o755);
+        }
+        assert.equal(fs.readFileSync(file, 'utf8'), before);
+        assert.deepEqual(fs.readdirSync(root), ['chelper.properties']);
+    }
+});
+
+test('archive: an earlier archive of the task is there until the new one is written whole', () => {
+    const workspace = project('python');
+    assert.equal(tasks.create(workspace, TASK).task, 'a_sum');
+    const directory = workspace.taskDirectory('a_sum');
+    fs.writeFileSync(path.join(directory, 'notes.txt'), 'first\n');
+    fs.writeFileSync(workspace.mainFile('a_sum'), 'print(1)\n');
+    assert.deepEqual(tasks.archive(workspace, 'a_sum', 'solution'), []);
+    const folder = tasks.archiveFolder(workspace, { group: TASK.group });
+    const content = () => Object.fromEntries(files(folder).map(file => [file, fs.readFileSync(path.join(folder, file), 'utf8')]));
+    const first = content();
+    assert.deepEqual(Object.keys(first), ['a_sum/notes.txt', 'a_sum.json', 'a_sum.py']);
+    // archived again as another task than it was: every file of the earlier archive is replaced or gone
+    tasks.restore(workspace, path.join(folder, 'a_sum.py'));
+    fs.rmSync(path.join(directory, 'notes.txt'));
+    fs.writeFileSync(path.join(directory, 'data.txt'), 'second\n');
+    fs.writeFileSync(workspace.mainFile('a_sum'), 'print(2)\n');
+    assert.deepEqual(tasks.archive(workspace, 'a_sum', 'solution'), []);
+    const second = content();
+    assert.deepEqual(Object.keys(second), ['a_sum/data.txt', 'a_sum.json', 'a_sum.py']);
+    assert.equal(second['a_sum.py'], 'print(2)\n');
+    assert.deepEqual(fs.readdirSync(folder).sort(), ['a_sum', 'a_sum.json', 'a_sum.py']);
+    // one with no other files has no directory there, and the one of the earlier archive goes
+    tasks.restore(workspace, path.join(folder, 'a_sum.py'));
+    fs.rmSync(path.join(directory, 'data.txt'));
+    assert.deepEqual(tasks.archive(workspace, 'a_sum', 'solution'), []);
+    assert.deepEqual(fs.readdirSync(folder).sort(), ['a_sum.json', 'a_sum.py']);
+    if (!MODES) {
+        return;
+    }
+    // a file of the task that cannot be copied: the archive fails, and the earlier one is as it was
+    tasks.restore(workspace, path.join(folder, 'a_sum.py'));
+    fs.writeFileSync(path.join(directory, 'a.txt'), 'copied before the one that fails\n');
+    fs.writeFileSync(path.join(directory, 'closed.txt'), 'not to be read\n');
+    fs.writeFileSync(workspace.mainFile('a_sum'), 'print(3)\n');
+    const earlier = content();
+    fs.chmodSync(path.join(directory, 'closed.txt'), 0o000);
+    try {
+        assert.throws(() => tasks.archive(workspace, 'a_sum', 'solution'), /closed\.txt/);
+    } finally {
+        fs.chmodSync(path.join(directory, 'closed.txt'), 0o644);
+    }
+    assert.deepEqual(content(), earlier);
+    assert.deepEqual(fs.readdirSync(folder).sort(), ['a_sum.json', 'a_sum.py'], 'nothing of the archive that failed is left');
+    assert.equal(fs.readFileSync(workspace.mainFile('a_sum'), 'utf8'), 'print(3)\n', 'and the task is there');
+    // and it is archived once the file can be read
+    assert.deepEqual(tasks.archive(workspace, 'a_sum', 'solution'), []);
+    assert.deepEqual(Object.keys(content()), ['a_sum/a.txt', 'a_sum/closed.txt', 'a_sum.json', 'a_sum.py']);
+});
+
+test('restore: a test that is renamed is switched off under its new name', () => {
+    const workspace = project('python');
+    assert.equal(tasks.create(workspace, TASK).task, 'a_sum');
+    const directory = workspace.taskDirectory('a_sum');
+    for (const name of ['edge-case', 'big.one', 'plain']) {
+        fs.writeFileSync(path.join(directory, 'tests', name + workspace.settings.inputExtension), name + '\n');
+    }
+    const described = tasks.load(workspace, 'a_sum')!;
+    tasks.save(workspace, 'a_sum', { ...described, disabledTests: ['edge-case', 'plain', 'gone', '3'] });
+    assert.deepEqual(tasks.testNames(workspace, 'a_sum'), ['1', 'big.one', 'edge-case', 'plain']);
+    tasks.archive(workspace, 'a_sum', 'solution');
+    const folder = tasks.archiveFolder(workspace, { group: TASK.group });
+    tasks.restore(workspace, path.join(folder, 'a_sum.py'));
+    // big.one and edge-case are no names of tests here: they are 2 and 3 now
+    assert.deepEqual(tasks.testNames(workspace, 'a_sum'), ['1', '2', '3', 'plain']);
+    assert.equal(fs.readFileSync(path.join(directory, 'tests', '3' + workspace.settings.inputExtension), 'utf8'), 'edge-case\n');
+    // the one that was switched off still is, and a name of no test does not switch off the one called so now
+    assert.deepEqual(tasks.disabledTests(workspace, 'a_sum'), ['3', 'plain']);
+
+    // where no test is renamed the list is as it was, and so it is in an archive that does not name its tests
+    const flat = flatFolder({
+        'b_two.py': 'print(1)\n',
+        'b_two.json': JSON.stringify({ name: 'B', tests: [{ input: '1\n', output: '1\n' }, { input: '2\n' }], disabledTests: ['2', 'gone'] }),
+        'c_three.py': 'print(1)\n',
+        'c_three.json': JSON.stringify({ name: 'C', tests: [{ name: 'x', input: '1\n' }, { name: 'x', input: '2\n' }, { name: '1', input: '3\n' }],
+            disabledTests: ['x', '1'] }),
+    });
+    tasks.restore(workspace, path.join(flat, 'b_two.py'));
+    assert.deepEqual(tasks.disabledTests(workspace, 'b_two'), ['2', 'gone']);
+    // of two tests of one name the first keeps it; one that takes the number of a later test moves that one on
+    tasks.restore(workspace, path.join(flat, 'c_three.py'));
+    assert.deepEqual(tasks.testNames(workspace, 'c_three'), ['1', '2', 'x']);
+    assert.equal(fs.readFileSync(path.join(workspace.taskDirectory('c_three'), 'tests', '2' + workspace.settings.inputExtension), 'utf8'), '3\n');
+    assert.deepEqual(tasks.disabledTests(workspace, 'c_three'), ['x', '2']);
+});
+
+test('archive and restore: a name with a colon in it is refused, and said', { skip: process.platform === 'win32' }, () => {
+    const workspace = project('python');
+    assert.equal(tasks.create(workspace, TASK).task, 'a_sum');
+    const directory = workspace.taskDirectory('a_sum');
+    fs.mkdirSync(path.join(directory, 'data'));
+    fs.writeFileSync(path.join(directory, 'data', 'c:x.txt'), 'mine\n');
+    assert.throws(() => tasks.archive(workspace, 'a_sum', 'solution'), /the task has the file data\/c:x\.txt, and a name with a ':' in it cannot be archived: rename it/);
+    // nothing was written, and the task is as it was
+    assert.ok(!fs.existsSync(workspace.archive));
+    assert.equal(fs.readFileSync(path.join(directory, 'data', 'c:x.txt'), 'utf8'), 'mine\n');
+    fs.renameSync(path.join(directory, 'data', 'c:x.txt'), path.join(directory, 'data', 'x.txt'));
+    assert.deepEqual(tasks.archive(workspace, 'a_sum', 'solution'), []);
+    // an archive that has one, made elsewhere or by an earlier version, is not restored half
+    const folder = tasks.archiveFolder(workspace, { group: TASK.group });
+    for (const name of ['C:evil.txt', 'a:b', ':']) {
+        fs.writeFileSync(path.join(folder, 'a_sum', name), 'evil\n');
+        assert.throws(() => tasks.restore(workspace, path.join(folder, 'a_sum.py')), /which is no place in a task/, name);
+        assert.ok(!fs.existsSync(directory), name);
+        fs.rmSync(path.join(folder, 'a_sum', name));
+    }
+    tasks.restore(workspace, path.join(folder, 'a_sum.py'));
+    assert.equal(fs.readFileSync(path.join(directory, 'data', 'x.txt'), 'utf8'), 'mine\n');
 });
 
 test('what a run printed: the first and the last of it are kept, and a line has an end', () => {
@@ -1115,7 +1283,7 @@ test('restore: an archive made before tasks had directories there is restored as
     assert.deepEqual(fs.readFileSync(path.join(directory, 'data.bin')), binary);
     assert.equal(fs.readFileSync(path.join(directory, 'tool.py'), 'utf8'), 'print("tool")\r\n');
     assert.equal(fs.readFileSync(path.join(directory, 'src', 'extra.rs'), 'utf8'), 'pub fn extra() {}\r\n');
-    assert.equal(fs.readFileSync(workspace.mainFile('a_sum'), 'utf8'), 'mod helper;\nfn main() {}\n', 'the sources as their lines');
+    assert.equal(fs.readFileSync(workspace.mainFile('a_sum'), 'utf8'), 'mod helper;\r\nfn main() {}\r\n', 'the solution as it is, byte for byte');
     const restored = JSON.parse(fs.readFileSync(path.join(directory, 'task.json'), 'utf8'));
     assert.deepEqual(['files' in restored, restored.externalInteractor], [false, 'python3 tool.py {solution}']);
     assert.equal(fs.readFileSync(path.join(directory, 'tests', '1.ans'), 'utf8'), '2\n');
@@ -1505,6 +1673,26 @@ test('names: a member with no directory, the name of a part, and what a restored
     assert.deepEqual(submitterCommand(workspace, address, 'main.rs'), ['/opt/submitter', address, 'rust', 'main.rs']);
     workspace.settings.submitterCommand = '  ';
     assert.deepEqual(submitterCommand(workspace, address, 'main.rs'), ['submitter', address, 'rust', 'main.rs']);
+
+    // an & of an address would end the command for the shell `wsl` runs its command line through: with
+    // --exec it runs no shell, and without it the address is refused, with what to do said
+    const query = 'https://codeforces.com/problemset/problem?a=1&b=2';
+    const refusals = (command: string) => {
+        workspace.settings.submitterCommand = command;
+        return [submitterRefusal(workspace, query) !== null, submitterRefusal(workspace, address) !== null];
+    };
+    assert.deepEqual(refusals('wsl submitter'), [true, false]);
+    assert.deepEqual(refusals('WSL.exe -d Ubuntu submitter'), [true, false]);
+    assert.deepEqual(refusals('"C:\\Windows\\System32\\wsl.exe" submitter'), [true, false]);
+    assert.deepEqual(refusals('/mnt/c/Windows/System32/wsl.exe submitter'), [true, false]);
+    assert.deepEqual(refusals('wsl --exec submitter'), [false, false]);
+    assert.deepEqual(refusals('wsl -d Ubuntu -e submitter'), [false, false]);
+    assert.deepEqual(refusals('submitter'), [false, false]);
+    assert.deepEqual(refusals('/opt/wsl-tools/submitter'), [false, false]);
+    assert.deepEqual(refusals(''), [false, false]);
+    workspace.settings.submitterCommand = 'wsl submitter';
+    assert.match(submitterRefusal(workspace, query)!, /wsl --exec submitter/);
+    workspace.settings.submitterCommand = '';
 
     // a submission has a file of its own, under what the build of the project makes: no two have the same
     const place = submissionPlace(workspace, 1000);

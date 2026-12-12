@@ -9,9 +9,14 @@
 // <program>_extra_tests (prints tests that are run every time) and <program>_brute (a slow solution
 // that is right). The tests are tests/<name>.in with the answer in tests/<name>.ans if it is known;
 // what the solution printed is left in tests/<name>.out. The tester ends with 0 if every test passed.
-// A run is not stopped for taking longer than the time limit: it is a Time Limit when it has ended.
-// Only a task kept as a test (CHELPER_KEPT) and a stress run have their runs stopped, at twice the
-// limit.
+//
+// A run is not stopped for taking longer than the time limit: it is let run to its end, and is a
+// Time Limit then. The runs nobody watches are stopped, at twice the time limit, or two seconds
+// over it if that is later: the runs of a task kept as a test (CHELPER_KEPT) and the runs of the
+// generated tests of a stress run. A run that holds more memory than "memoryLimit" of
+// chelper.properties says (megabytes; 16384 without, none at 0) is stopped wherever it is run, and
+// is a Runtime Error. A tester that is stopped (SIGINT, SIGTERM, SIGHUP), or whose launcher is
+// gone, stops what it has started.
 //
 // How the solution is talked to, the first of these that the task has:
 //
@@ -71,6 +76,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <random>
 #include <set>
 #include <sstream>
 #include <string>
@@ -92,6 +98,7 @@
 #ifdef __linux__
 #include <sys/prctl.h>
 #endif
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #endif
@@ -518,6 +525,12 @@ static std::mutex running_mutex;
 /// what a program it starts is given back.
 static sigset_t stop_signals, inherited_signals;
 
+/// The tester is being stopped and is killing what it started, see await_stop: set before the first
+/// of them is killed. The thread that looks after the programs goes on for a moment more, and
+/// would take a program the tester has just killed for one that failed, and a stress run would
+/// keep the generated test for it: it is held where it sees a program end, see Process::wait_for.
+static std::atomic<bool> halting{false};
+
 extern char** environ;
 
 /// The signals that stop the tester are blocked in every thread of it and taken by a thread that
@@ -527,6 +540,7 @@ static void await_stop() {
     int number = 0;
     while (sigwait(&stop_signals, &number) != 0) {
     }
+    halting = true;
     {
         std::lock_guard<std::mutex> lock(running_mutex);
         for (pid_t target : running_programs) {
@@ -541,6 +555,31 @@ static void await_stop() {
     pthread_sigmask(SIG_UNBLOCK, &one, nullptr);
     raise(number);
     _exit(128 + number);
+}
+
+/// Nothing tells a program that the one that started it is gone, and no run is stopped for its
+/// time: a tester left behind by `cmake -P` or ctest that was killed, or by an IDE that crashed,
+/// would run a solution that loops for ever. So a thread looks, four times a second, whether the
+/// tester still has the parent it was started with, and has the tester stopped the way SIGTERM
+/// stops it if not, see await_stop. A tester that was started with no parent of its own (1: it is
+/// run by init, or is the first program of a container) is not looked after. The system is not
+/// asked to send a signal at the death of the parent, as it is for the programs the tester starts:
+/// that goes by the thread of the parent that started the tester, which in an IDE may end long
+/// before the IDE does. Nothing of the kind is done on Windows, where the IDE and the extension
+/// stop the whole tree of the tester.
+static void watch_launcher() {
+    pid_t launcher = getppid();
+    if (launcher <= 1) {
+        return;
+    }
+    std::thread([launcher] {
+        while (getppid() == launcher) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(250));
+        }
+        // to the tester and not to this thread, which keeps the signal from itself as every
+        // thread but the one that waits for it does
+        ::kill(getpid(), SIGTERM);
+    }).detach();
 }
 
 class Process {
@@ -794,6 +833,15 @@ public:
             }
             taking.lock();
             pid_t result = waitpid(process, &status, WNOHANG);
+            if (result == process && halting) {
+                // The tester is being stopped and has killed what it started: a program that ended
+                // by that did nothing wrong, and no verdict is made of it, no test kept for it.
+                // The thread that stops the tester ends it in a moment
+                taking.unlock();
+                while (true) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                }
+            }
             if (result == process) {
                 finished = true;
                 if (group) {
@@ -1347,6 +1395,19 @@ struct Layout {
                     };
                     std::string key = strip(line.substr(0, at));
                     std::string value = native(properties_value(line.substr(at + 1)));
+                    if (key == "memoryLimit") {
+                        // The one rule every reader of chelper.properties has: with the ASCII white
+                        // space around it gone it is one to eight ASCII digits, and anything else
+                        // (no value, a sign, a separator between the digits, more digits) is the
+                        // default
+                        const char* blank = " \t\n\r\v\f";
+                        size_t from = value.find_first_not_of(blank), to = value.find_last_not_of(blank);
+                        std::string digits = from == std::string::npos ? "" : value.substr(from, to - from + 1);
+                        bool number = !digits.empty() && digits.size() <= 8 &&
+                                      digits.find_first_not_of("0123456789") == std::string::npos;
+                        memory_limit = number ? std::stoll(digits) : 16384;
+                        continue;
+                    }
                     if (value.empty()) {
                         continue;
                     }
@@ -1354,12 +1415,6 @@ struct Layout {
                         input = value;
                     } else if (key == "answerExtension") {
                         answer = value;
-                    } else if (key == "memoryLimit") {
-                        char* end = nullptr;
-                        long long megabytes = std::strtoll(value.c_str(), &end, 10);
-                        if (end != value.c_str() && *end == 0 && megabytes >= 0 && megabytes <= 99999999) {
-                            memory_limit = megabytes;
-                        }
                     }
                 }
                 return;
@@ -1431,7 +1486,10 @@ struct Task {
     std::vector<std::string> disabled;
     /// Why task.json could not be read, if it is there and could not: nothing of it is used then.
     std::string description_problem;
+    /// A directory for the files of a run, gone when the task is; and whether the tester made it
+    /// itself, see make_scratch: only then is it its to remove.
     fs::path scratch;
+    bool scratch_made = false;
 
     Task(const fs::path& programs, const fs::path& directory, const std::string& program_name)
         : name(fs::absolute(directory).lexically_normal().filename().string()), directory(directory),
@@ -1512,14 +1570,55 @@ struct Task {
         } else if (console != nullptr && console->kind == Json::BOOLEAN && console->boolean) {
             interaction = CONSOLE;
         }
-        scratch = fs::temp_directory_path() / ("chelper_" + name + "_" + std::to_string(
-            std::chrono::steady_clock::now().time_since_epoch().count() % 1000000007));
-        fs::create_directories(scratch);
+        make_scratch();
     }
 
     ~Task() {
-        std::error_code ignored;
-        fs::remove_all(scratch, ignored);
+        if (scratch_made) {
+            std::error_code ignored;
+            fs::remove_all(scratch, ignored);
+        }
+    }
+
+    /// Makes the directory for the files of a run. It is a new one under the directory for
+    /// temporary files, which every user of the machine may share: it is made, never taken over, so
+    /// a directory or a link that somebody else put there under the name is not written into, and
+    /// another name is tried; where there are such rights it is for its owner alone. The name ends
+    /// with a number that is not known beforehand.
+    void make_scratch() {
+        std::random_device random;
+        std::string problem;
+        for (int attempt = 0; attempt < 100 && !scratch_made; attempt++) {
+            char number[32];
+            std::snprintf(number, sizeof(number), "%08x%08x", (unsigned) random(), (unsigned) random());
+#ifdef _WIN32
+            std::string process = std::to_string(GetCurrentProcessId());
+#else
+            std::string process = std::to_string(getpid());
+#endif
+            scratch = fs::temp_directory_path() / ("chelper_" + name + "_" + process + "_" + number);
+#ifdef _WIN32
+            // false with no error for a name that is taken
+            std::error_code error;
+            scratch_made = fs::create_directory(scratch, error);
+            if (error) {
+                problem = error.message();
+                break;
+            }
+            problem = "there is one of that name";
+#else
+            scratch_made = mkdir(scratch.c_str(), 0700) == 0;
+            problem = scratch_made ? "" : std::strerror(errno);
+            if (!scratch_made && errno != EEXIST) {
+                break;
+            }
+#endif
+        }
+        if (!scratch_made) {
+            // the files of a run have no place then, and the runs that need one say so
+            std::cout << BLUE << "No directory for the files of a run could be made: " << scratch.string() << " ("
+                      << problem << ")" << DEF << std::endl;
+        }
     }
 
     /// Whether the program uses more memory than a solution may here, see Layout.
@@ -1532,13 +1631,19 @@ struct Task {
         return "the solution used more than " + std::to_string(layout.memory_limit) + " MB of memory and was stopped";
     }
 
+    /// Whether the runs of the task are stopped for taking too long: nobody watches them. Those of
+    /// a task that is kept as a test, and the generated tests of a stress run.
+    bool stops_runs() const {
+        return stopping || std::getenv("CHELPER_KEPT") != nullptr;
+    }
+
     /// A solution that runs longer than this is stopped, where runs are stopped at all: those of a
     /// task that is kept as a test (CHELPER_KEPT), with nobody there to stop one that never ends, and
     /// those of a stress run, where a generated test on which the solution never ends is the failing
     /// test that is looked for. Another run of a task one is working on is let run to its end, and is
     /// a Time Limit then if it took too long.
     long long kill_limit() const {
-        if (!stopping && std::getenv("CHELPER_KEPT") == nullptr) {
+        if (!stops_runs()) {
             return (long long) 1e15;
         }
         return std::max(2 * time_limit, time_limit + 2000);
@@ -1935,7 +2040,7 @@ static Verdict run_console(const Task& task) {
     shown.start([&](const std::atomic<bool>* stop) { show(solution.from_output, "> ", stop); });
     // What is typed is written to the solution by a thread of its own: a solution that has stopped
     // reading holds up that thread and nothing else, so @@@ and the end of what is typed are seen
-    // when they come, and the solution has its two seconds from then
+    // when they come
     struct {
         std::mutex mutex;
         std::condition_variable changed;
@@ -2003,9 +2108,16 @@ static Verdict run_console(const Task& task) {
         typed.all = true;
         typed.changed.notify_all();
     }
+    // The input of the solution ends, once what was typed is written. The solution is then waited
+    // for, for as long as it takes: the one who typed is there and stops the tester if it never
+    // ends, as with every run that is watched. Where runs are stopped for their time, with nobody
+    // there, it has two seconds from now, whether or not it has taken all that was typed (a task
+    // that is talked to in the console is not run as a kept one or in a stress run as things are,
+    // see main and run_stress).
     bool ended = false;
     auto closed = std::chrono::steady_clock::now();
-    while (!bloated && !ended && std::chrono::steady_clock::now() - closed < std::chrono::milliseconds(2000)) {
+    while (!bloated && !ended &&
+           !(task.stops_runs() && std::chrono::steady_clock::now() - closed >= std::chrono::milliseconds(2000))) {
         ended = solution.wait_for(20);
         bloated = !ended && task.over_memory(solution);
     }
@@ -2442,13 +2554,17 @@ static Verdict run_interactor(const Task& task, const fs::path& input, const fs:
         auto memory_seen = Clock::now();
         while (true) {
             dialogue.changed.wait_for(lock, std::chrono::milliseconds(1));
-            // as it was known before this look at the two: a run seen to end now ended after it
-            bool rejected = interactor_ended && interactor.exit_code != 0;
+            // How the two have ended is looked at first, the run and then the interactor, and what
+            // is made of the run after that goes by both: an interactor that has just rejected is
+            // the verdict, and the memory the run holds or what it printed at that moment is not.
+            // A run that is seen to end in the same look as the interactor is taken to have ended
+            // first: that goes by what was known before this look
+            bool rejected_before = interactor_ended && interactor.exit_code != 0;
             if (!solution_ended && solution->wait_for(0)) {
                 solution_ended = true;
                 run_time = since(run_started);
                 run_ended = Clock::now();
-                after_rejection = rejected;
+                after_rejection = rejected_before;
             }
             if (!interactor_ended && interactor.wait_for(0)) {
                 interactor_ended = true;
@@ -2456,6 +2572,7 @@ static Verdict run_interactor(const Task& task, const fs::path& input, const fs:
                 dialogue.interactor_exited = true;
                 dialogue.changed.notify_all();
             }
+            bool rejected = interactor_ended && interactor.exit_code != 0;
             if (solution_ended && !run->reader.done && since(run_ended) > DRAIN) {
                 // a program the solution started still holds its output: what there is, is all
                 run->reader.finish(0, {solution->from_output});
@@ -3066,6 +3183,8 @@ static int run(int argc, char** argv) {
     sigaddset(&stop_signals, SIGHUP);
     pthread_sigmask(SIG_BLOCK, &stop_signals, &inherited_signals);
     std::thread(await_stop).detach();
+    // and the tester does not outlive the one that started it
+    watch_launcher();
 #endif
     Task task(argv[1], argv[2], argc > 3 ? argv[3] : "");
     if (task.solution.empty()) {

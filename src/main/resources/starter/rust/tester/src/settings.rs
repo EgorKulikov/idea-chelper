@@ -36,14 +36,21 @@ impl Settings {
             kept_tests,
             input_extension: value("inputExtension", ".in"),
             answer_extension: value("answerExtension", ".ans"),
-            memory_limit: value("memoryLimit", "")
-                .trim()
-                .parse()
-                .ok()
-                .filter(|megabytes| *megabytes <= 99_999_999)
-                .unwrap_or(DEFAULT_MEMORY_LIMIT),
+            memory_limit: memory_limit(&value("memoryLimit", "")),
             root,
         }
+    }
+}
+
+/// `memoryLimit` as it is written, by the one rule every reader of chelper.properties has: with the
+/// ASCII white space around it gone it is one to eight ASCII digits, and anything else (no value,
+/// a sign, a separator between the digits, more digits) is the default.
+fn memory_limit(written: &str) -> u64 {
+    let digits = written.trim_matches([' ', '\t', '\n', '\r', '\u{b}', '\u{c}']);
+    if (1..=8).contains(&digits.len()) && digits.bytes().all(|digit| digit.is_ascii_digit()) {
+        digits.parse().unwrap_or(DEFAULT_MEMORY_LIMIT)
+    } else {
+        DEFAULT_MEMORY_LIMIT
     }
 }
 

@@ -94,6 +94,8 @@ pub struct Task {
     pub brute: Option<PathBuf>,
     /// A directory for the files of a run, gone when the task is.
     pub scratch: PathBuf,
+    /// The tester made that directory itself, see `make_scratch`: only then is it its to remove.
+    scratch_made: bool,
     /// Set while generated tests are run: what the solution says on the way is not shown.
     pub quiet: bool,
     /// How much memory the solution may use, in megabytes; 0 is no limit. See `Settings`.
@@ -130,12 +132,8 @@ impl Task {
             stress: part("stress"),
             extra_tests: part("extra_tests"),
             brute: part("brute"),
-            scratch: std::env::temp_dir().join(format!(
-                "chelper_{}_{}_{}",
-                name,
-                std::process::id(),
-                std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos())
-            )),
+            scratch: PathBuf::new(),
+            scratch_made: false,
             quiet: false,
             // CHELPER_KEPT says so for a run that is not of the `tests` action, which says it itself
             kept: std::env::var_os("CHELPER_KEPT").is_some(),
@@ -188,8 +186,14 @@ impl Task {
                 }
             }
         };
-        let _ = std::fs::create_dir_all(&task.scratch);
+        (task.scratch, task.scratch_made) = make_scratch(name);
         Some(task)
+    }
+
+    /// Whether the runs of the task are stopped for taking too long: nobody watches them. Those of
+    /// a task that is kept as a test, and the generated tests of a stress run.
+    pub fn stops_runs(&self) -> bool {
+        self.kept || self.stopping
     }
 
     /// The source file of a part, as the messages name it.
@@ -203,7 +207,7 @@ impl Task {
     /// that is looked for. Another run of a task one is working on is let run to its end, and is a
     /// Time Limit then if it took too long.
     pub fn kill_limit(&self) -> u64 {
-        if !self.kept && !self.stopping {
+        if !self.stops_runs() {
             return u64::MAX / 4;
         }
         (2 * self.time_limit).max(self.time_limit + 2000)
@@ -266,8 +270,43 @@ impl Task {
 
 impl Drop for Task {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.scratch);
+        if self.scratch_made {
+            let _ = std::fs::remove_dir_all(&self.scratch);
+        }
     }
+}
+
+/// Makes the directory for the files of a run, and says whether it did. The directory is a new
+/// one under the directory for temporary files, which every user of the machine may share: it is
+/// made, never taken over, so a directory or a link that somebody else put there under the name
+/// is not written into, and another name is tried; on unix it is for its owner alone. The name
+/// ends with a number that is not known beforehand.
+fn make_scratch(task: &str) -> (PathBuf, bool) {
+    use std::hash::{BuildHasher, Hasher};
+    // for its owner alone, where there are such rights
+    #[cfg_attr(not(unix), allow(unused_mut))]
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    let mut scratch = PathBuf::new();
+    let mut problem = String::new();
+    for _ in 0..100 {
+        // what the standard library keys its hash tables with: a new number at every call
+        let number = std::collections::hash_map::RandomState::new().build_hasher().finish();
+        scratch = std::env::temp_dir().join(format!("chelper_{task}_{}_{number:016x}", std::process::id()));
+        match builder.create(&scratch) {
+            Ok(()) => return (scratch, true),
+            Err(error) => {
+                problem = error.to_string();
+                if error.kind() != std::io::ErrorKind::AlreadyExists {
+                    break;
+                }
+            }
+        }
+    }
+    // the files of a run have no place then, and the runs that need one say so
+    say(format!("{BLUE}No directory for the files of a run could be made: {} ({problem}){DEF}", scratch.display()));
+    (scratch, false)
 }
 
 /// A run of the solution may print this much, 64 MiB: one that prints more is stopped and is a

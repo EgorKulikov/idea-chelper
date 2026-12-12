@@ -511,6 +511,64 @@ class SubmissionsTest : BasePlatformTestCase() {
     }
 
     /**
+     * An address is an argument of the submitter, and a submitter may be run through a shell: nothing in
+     * it is anything to one. The rule of the extension, webAddress of tasks.ts, with the cases of its test.
+     */
+    fun testAnAddressIsNothingToAShell() {
+        val web = net.egork.chelper.submit.Web
+        assertEquals("https://example.com/p?a=1%3Btouch%20x", web.address(" https://example.com/p?a=1;touch x "))
+        assertEquals("https://example.com/p?a=%24%28id%29&b=%60id%60", web.address("https://example.com/p?a=\$(id)&b=`id`"))
+        assertEquals("https://example.com/p?a=1%7Csh&b=%27x%27%22y%22", web.address("https://example.com/p?a=1|sh&b='x'\"y\""))
+        assertEquals("https://example.com/a%7Bb%7Dc%21%2A%3C%3E%5E", web.address("https://example.com/a{b}c!*<>^"))
+        assertEquals("https://example.com/%C3%A9?q=%D0%B6#%D1%8E", web.address("https://example.com/\u00e9?q=\u0436#\u044e"))
+        for (address in listOf("https://codeforces.com/contest/1/problem/A", "https://atcoder.jp/contests/abc001/tasks/abc001_a",
+            "https://contest.yandex.com/contest/1/problems/A/?a=1&b=2,3#x", "https://example.com/~me/a-b.c_d+e@f%20g:h")) {
+            assertEquals(address, web.address(address))
+        }
+        val written = web.address("https://example.com/?q=;\$()`|'\"{}<>! *\t\\")!!
+        assertTrue(written, written.matches(Regex("[A-Za-z0-9._~:/?#@%=+,&-]+")))
+        for (none in listOf("ftp://x", "not one", "", "javascript:alert(1)", null)) {
+            assertNull(none, web.address(none))
+        }
+
+        // an & of an address would end the command for the shell `wsl` runs its command line through: with
+        // --exec it runs no shell, and without it the address is refused, with what to do said
+        val plain = "https://codeforces.com/contest/1/problem/A"
+        val query = "https://codeforces.com/problemset/problem?a=1&b=2"
+        fun refusals(command: String) = listOf(query, plain).map { web.submitterRefusal(Submissions.command(command), it) != null }
+        assertEquals(listOf(true, false), refusals("wsl submitter"))
+        assertEquals(listOf(true, false), refusals("WSL.exe -d Ubuntu submitter"))
+        assertEquals(listOf(true, false), refusals("\"C:\\Windows\\System32\\wsl.exe\" submitter"))
+        assertEquals(listOf(true, false), refusals("/mnt/c/Windows/System32/wsl.exe submitter"))
+        assertEquals(listOf(false, false), refusals("wsl --exec submitter"))
+        assertEquals(listOf(false, false), refusals("wsl -d Ubuntu -e submitter"))
+        assertEquals(listOf(false, false), refusals("submitter"))
+        assertEquals(listOf(false, false), refusals("/opt/wsl-tools/submitter"))
+        assertEquals(listOf(false, false), refusals(""))
+        assertTrue(web.submitterRefusal(listOf("wsl", "submitter"), query)!!.contains("wsl --exec submitter"))
+    }
+
+    /** The settings are written next to their file and moved over it: nothing of that is left, and a link stays one. */
+    fun testTheSettingsFileIsReplacedWhole() {
+        val directory = java.nio.file.Files.createTempDirectory("chelper-settings")
+        try {
+            val file = directory.resolve("chelper.properties")
+            net.egork.chelper.rust.RustSettings.replace(file, "first\n".toByteArray())
+            net.egork.chelper.rust.RustSettings.replace(file, "second\n".toByteArray())
+            assertEquals("second\n", java.nio.file.Files.readString(file))
+            assertEquals(listOf("chelper.properties"), directory.toFile().list()!!.toList())
+            // what the file has that is not understood stays when the settings are saved, and nothing else is made
+            java.nio.file.Files.writeString(file, "# mine\nother=kept\n")
+            net.egork.chelper.rust.RustSettings(language = net.egork.chelper.rust.Language.CPP).save(directory)
+            val saved = java.nio.file.Files.readString(file)
+            assertTrue(saved, saved.contains("other=kept") && saved.contains("language=cpp"))
+            assertEquals(listOf("chelper.properties"), directory.toFile().list()!!.toList())
+        } finally {
+            directory.toFile().deleteRecursively()
+        }
+    }
+
+    /**
      * A line that tells or asks something is read whole, however long it is and in however many pieces it
      * comes: a question that is dropped is waited on for ever. One that is longer than such a line can be
      * fails the submission.

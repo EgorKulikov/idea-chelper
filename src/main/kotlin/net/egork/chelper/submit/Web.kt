@@ -21,11 +21,65 @@ object Web {
     }
 
     /**
-     * The address as it is stored and handed on: without the white space around it, as [URI] writes it.
-     * Null for what is no web address.
+     * The address as it is stored and handed on: without the white space around it, and with every
+     * character that is not plainly of an address written as the bytes it is, see [encoded]. Null for
+     * what is no web address then.
      */
     @JvmStatic
-    fun address(url: String?): String? = if (isWebAddress(url)) URI(url!!.trim()).toString() else null
+    fun address(url: String?): String? {
+        val written = encoded(url?.trim() ?: return null)
+        return if (isWebAddress(written)) written else null
+    }
+
+    /** What an address is left with as it is: letters, digits and `. _ ~ : / ? # @ % = + , & -`. */
+    private val KEPT = Regex("[A-Za-z0-9._~:/?#@%=+,&-]")
+
+    /**
+     * The text with every character but the ones of [KEPT] percent-encoded, as UTF-8. An address comes
+     * from the browser, and is an argument of the submitter: a submitter that is run through a shell
+     * (`wsl submitter` is, wsl.exe hands its command line to one) would have `; $ ( ) ' | { }`, a
+     * backtick and the like in a query run as commands. Encoded they are the same address to a site
+     * and nothing to a shell. `&` is kept, as queries are made of it: see [submitterRefusal]. The rule
+     * of the extension, webAddress of tasks.ts.
+     */
+    @JvmStatic
+    fun encoded(text: String): String {
+        val result = StringBuilder()
+        var index = 0
+        while (index < text.length) {
+            val point = text.codePointAt(index)
+            val character = String(Character.toChars(point))
+            index += character.length
+            if (KEPT.matches(character)) {
+                result.append(character)
+            } else {
+                for (byte in character.toByteArray(Charsets.UTF_8)) {
+                    result.append('%').append("%02X".format(byte.toInt() and 0xFF))
+                }
+            }
+        }
+        return result.toString()
+    }
+
+    /**
+     * Why an address cannot be handed to the submitter, or null if it can: an `&` in it would end the
+     * command for a shell and start another, and `wsl` without `--exec` (or `-e`) runs what it is given
+     * through a shell. `&` cannot be encoded as the rest is, a query would not be the same query.
+     *
+     * @param command the words of the submitter, see Submissions.command
+     */
+    @JvmStatic
+    fun submitterRefusal(command: List<String>, url: String): String? {
+        val program = command.firstOrNull()?.substringAfterLast('/')?.substringAfterLast('\\')?.lowercase() ?: return null
+        if (program != "wsl" && program != "wsl.exe" || '&' !in url) {
+            return null
+        }
+        if (command.drop(1).any { it == "--exec" || it == "-e" }) {
+            return null
+        }
+        return "the address has an & in it, which wsl would hand to a shell as the end of a command: " +
+            "make the submitter of the project settings `wsl --exec submitter`"
+    }
 
     /** Sites the submitter tool knows; for the rest a submission is copied to the clipboard. */
     private val SUBMITTER_SITES = setOf("codeforces", "codechef", "ucup", "eolymp", "toph", "yandex", "uoj", "kattis",

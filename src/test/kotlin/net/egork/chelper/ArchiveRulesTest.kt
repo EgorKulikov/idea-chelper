@@ -308,13 +308,14 @@ class ArchiveRulesTest : JavaCodeInsightFixtureTestCase() {
         // files of the user that are called as what a run or a build leaves, where neither leaves anything
         val mine = listOf("data/1.out", "expected.out", "judge/expected.out", "judge/target/keep.txt", "x/.git/keep.txt", "x/build/keep.txt",
             // and what the directory of the tests has that is no test: a file the tests read, a directory, an answer to nothing
-            "tests/5.ans", "tests/fixtures/graph.json", "tests/fixtures/old.out", "tests/notes.txt")
+            // and a `.out` that is the output of no test: a run writes one for a test it has, and no other
+            "tests/5.ans", "tests/fixtures/graph.json", "tests/fixtures/old.out", "tests/notes.txt", "tests/other.out", "tests/.out")
         for (file in mine) {
             File(directory, file).parentFile.mkdirs()
             File(directory, file).writeText("$file\n")
         }
         // what a build and a run do leave
-        for (left in listOf(".git/config", "build/x.o", "target/debug/a_sum", "tests/1.out", "tests/other.out", "x/__pycache__/tool.pyc")) {
+        for (left in listOf(".git/config", "build/x.o", "target/debug/a_sum", "tests/1.out", "x/__pycache__/tool.pyc")) {
             File(directory, left).parentFile.mkdirs()
             File(directory, left).writeText("left\n")
         }
@@ -793,5 +794,166 @@ class ArchiveRulesTest : JavaCodeInsightFixtureTestCase() {
         RustTasks.archive(workspace, "a_sum", RustTasks.Archive.DELETE)
         assertEquals("there is no such task any more", refused("a part of no task") { RustTaskSettings.prepareStress(workspace, "a_sum") })
         assertFalse(File(root, "tasks/a_sum").exists())
+    }
+
+    /** What the folder of the contest has, by the paths from it, each with its text. */
+    private fun content(folder: File): Map<String, String> = tree(folder).associateWith { File(folder, it).readText() }
+
+    /**
+     * An earlier archive of the task is replaced by the new one once that is written whole: every file
+     * of it is replaced or gone, and nothing but the archive is in the folder.
+     */
+    fun testAnEarlierArchiveIsReplacedWhole() {
+        val workspace = workspace(Language.PYTHON)
+        RustTasks.create(workspace, RustTasks.parse(task))
+        val directory = File(root, "tasks/a_sum")
+        File(directory, "notes.txt").writeText("first\n")
+        File(directory, "main.py").writeText("print(1)\n")
+        assertEquals(emptyList<String>(), RustTasks.archive(workspace, "a_sum", RustTasks.Archive.SOLUTION))
+        val archive = folder()
+        assertEquals(listOf("a_sum.json", "a_sum.py", "a_sum/notes.txt"), tree(archive))
+        RustTasks.restore(workspace, File(archive, "a_sum.py").toPath())
+        File(directory, "notes.txt").delete()
+        File(directory, "data.txt").writeText("second\n")
+        File(directory, "main.py").writeText("print(2)\n")
+        assertEquals(emptyList<String>(), RustTasks.archive(workspace, "a_sum", RustTasks.Archive.SOLUTION))
+        assertEquals(listOf("a_sum.json", "a_sum.py", "a_sum/data.txt"), tree(archive))
+        assertEquals("print(2)\n", File(archive, "a_sum.py").readText())
+        assertEquals(listOf("a_sum", "a_sum.json", "a_sum.py"), files(archive))
+        // one with no other files has no directory there, and the one of the earlier archive goes
+        RustTasks.restore(workspace, File(archive, "a_sum.py").toPath())
+        File(directory, "data.txt").delete()
+        assertEquals(emptyList<String>(), RustTasks.archive(workspace, "a_sum", RustTasks.Archive.SOLUTION))
+        assertEquals(listOf("a_sum.json", "a_sum.py"), files(archive))
+    }
+
+    /**
+     * A file of the task that cannot be copied: the archive fails, and the earlier archive of the task is
+     * as it was, with nothing of the one that failed next to it.
+     */
+    fun testAnArchiveThatFailsLeavesTheEarlierOne() {
+        val workspace = workspace(Language.PYTHON)
+        RustTasks.create(workspace, RustTasks.parse(task))
+        val directory = File(root, "tasks/a_sum")
+        File(directory, "notes.txt").writeText("first\n")
+        File(directory, "main.py").writeText("print(1)\n")
+        assertEquals(emptyList<String>(), RustTasks.archive(workspace, "a_sum", RustTasks.Archive.SOLUTION))
+        val archive = folder()
+        val earlier = content(archive)
+        RustTasks.restore(workspace, File(archive, "a_sum.py").toPath())
+        File(directory, "main.py").writeText("print(2)\n")
+        File(directory, "a.txt").writeText("copied before the one that fails\n")
+        val closed = File(directory, "closed.txt")
+        closed.writeText("not to be read\n")
+        if (missing(test, if (unreadable(closed)) null else "a file cannot be closed to reading here", true)) {
+            return
+        }
+        try {
+            refused("a file that cannot be read") { RustTasks.archive(workspace, "a_sum", RustTasks.Archive.SOLUTION) }
+        } finally {
+            closed.setReadable(true, false)
+        }
+        assertEquals(earlier, content(archive))
+        assertEquals("nothing of the archive that failed is left", listOf("a_sum", "a_sum.json", "a_sum.py"), files(archive))
+        assertEquals("print(2)\n", File(directory, "main.py").readText())
+        // and it is archived once the file can be read
+        assertEquals(emptyList<String>(), RustTasks.archive(workspace, "a_sum", RustTasks.Archive.SOLUTION))
+        assertEquals(listOf("a_sum.json", "a_sum.py", "a_sum/a.txt", "a_sum/closed.txt", "a_sum/notes.txt"), tree(archive))
+        assertEquals("print(2)\n", File(archive, "a_sum.py").readText())
+    }
+
+    /**
+     * Restore Task gives a test whose name is no name of a test here a number: where it was switched off,
+     * it is switched off under that number, and a name of no test does not switch off the one that is
+     * called so now.
+     */
+    fun testARenamedTestIsSwitchedOffUnderItsNewName() {
+        val workspace = workspace(Language.PYTHON)
+        RustTasks.create(workspace, RustTasks.parse(task))
+        val directory = File(root, "tasks/a_sum")
+        for (name in listOf("edge-case", "big.one", "plain")) {
+            File(directory, "tests/$name${workspace.inputExtension}").writeText("$name\n")
+        }
+        val description = RustTasks.load(workspace, "a_sum")!!
+        // 2 and 3 are no tests now, and are the names the renamed ones get
+        description.add("disabledTests", com.google.gson.JsonArray().also { names ->
+            listOf("edge-case", "plain", "gone", "2", "3").forEach { names.add(it) }
+        })
+        RustTasks.save(workspace, "a_sum", description)
+        assertEquals(setOf("1", "big.one", "edge-case", "plain"), RustTaskSettings.testNames(workspace, "a_sum").toSet())
+        assertEquals(emptyList<String>(), RustTasks.archive(workspace, "a_sum", RustTasks.Archive.SOLUTION))
+        RustTasks.restore(workspace, File(folder(), "a_sum.py").toPath())
+        assertEquals(setOf("1", "2", "3", "plain"), RustTaskSettings.testNames(workspace, "a_sum").toSet())
+        val renamed = listOf("2", "3").first { File(directory, "tests/$it${workspace.inputExtension}").readText() == "edge-case\n" }
+        assertEquals(listOf(renamed, "plain"), RustTaskSettings.disabledTests(workspace, "a_sum"))
+
+        // where no test is renamed the list is as it was, in an archive that does not name its tests too
+        val flat = File(root, "archive/2026/01/2026.01.02 - Round")
+        flat.mkdirs()
+        File(flat, "b_two.py").writeText("print(1)\n")
+        File(flat, "b_two.json").writeText("""{"name": "B", "tests": [{"input": "1\n", "output": "1\n"}, {"input": "2\n"}],
+            "disabledTests": ["2", "gone"]}""")
+        RustTasks.restore(workspace, File(flat, "b_two.py").toPath())
+        assertEquals(listOf("2", "gone"), RustTaskSettings.disabledTests(workspace, "b_two"))
+    }
+
+    /**
+     * A name with a `:` in it is a drive on Windows, or no name: a task that has such a file is not
+     * archived, with the file named, and an archive that has one is not restored. One rule on every
+     * system, and the rule of the extension.
+     */
+    fun testANameWithAColonIsRefused() {
+        val workspace = workspace(Language.PYTHON)
+        RustTasks.create(workspace, RustTasks.parse(task))
+        val directory = File(root, "tasks/a_sum")
+        // on Windows such a name is a stream of another file, or refused: there is no file to archive
+        if (missing(test, if (com.intellij.openapi.util.SystemInfo.isWindows) "a file cannot have a colon in its name here" else null, true)) {
+            return
+        }
+        File(directory, "data").mkdirs()
+        File(directory, "data/c:x.txt").writeText("mine\n")
+        assertEquals("the task has the file data/c:x.txt, and a name with a ':' in it cannot be archived: rename it",
+            refused("a file with a colon in its name") { RustTasks.archive(workspace, "a_sum", RustTasks.Archive.SOLUTION) })
+        assertFalse(File(root, "archive").exists())
+        assertEquals("mine\n", File(directory, "data/c:x.txt").readText())
+        assertTrue(File(directory, "data/c:x.txt").renameTo(File(directory, "data/x.txt")))
+        assertEquals(emptyList<String>(), RustTasks.archive(workspace, "a_sum", RustTasks.Archive.SOLUTION))
+        val archive = folder()
+        for (name in listOf("C:evil.txt", "a:b", ":")) {
+            File(archive, "a_sum/$name").writeText("evil\n")
+            assertEquals(name, "the archive has $name as a file of the task, which is no place in a task",
+                refused("an archive with $name") { RustTasks.restore(workspace, File(archive, "a_sum.py").toPath()) })
+            assertFalse(name, directory.exists())
+            assertTrue(File(archive, "a_sum/$name").delete())
+        }
+        RustTasks.restore(workspace, File(archive, "a_sum.py").toPath())
+        assertEquals("mine\n", File(directory, "data/x.txt").readText())
+    }
+
+    /**
+     * A file of the directory of the tests that is the extension of an input and nothing more, or that
+     * starts with a dot, names no test: the rule of the extension and of the testers.
+     */
+    fun testAFileThatStartsWithADotNamesNoTest() {
+        val workspace = workspace(Language.PYTHON)
+        RustTasks.create(workspace, RustTasks.parse(task))
+        val tests = File(root, "tasks/a_sum/tests")
+        File(tests, workspace.inputExtension).writeText("no test\n")
+        File(tests, ".hidden${workspace.inputExtension}").writeText("no test\n")
+        File(tests, "2${workspace.inputExtension}").writeText("a test\n")
+        assertEquals(listOf("1", "2"), RustTaskSettings.testNames(workspace, "a_sum"))
+    }
+
+    /**
+     * An archive made before tasks had directories there gives its solution back as it is, byte for byte:
+     * the ends of its lines and the end of the file are not made over.
+     */
+    fun testAnOldArchiveGivesTheSolutionBackAsItIs() {
+        val workspace = workspace(Language.PYTHON)
+        val flat = File(root, "archive/2026/01/2026.01.02 - Round")
+        flat.mkdirs()
+        File(flat, "a_sum.py").writeText("print(1)\r\nprint(2)")
+        RustTasks.restore(workspace, File(flat, "a_sum.py").toPath())
+        assertEquals("print(1)\r\nprint(2)", File(root, "tasks/a_sum/main.py").readText())
     }
 }

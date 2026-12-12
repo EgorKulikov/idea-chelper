@@ -11,12 +11,17 @@
 // whose solution is run twice), <task>_stress.rs (prints a test to look for a failing one),
 // <task>_extra_tests.rs (prints tests that are run every time) and <task>_brute.rs (a slow
 // solution that is right). The tests are tests/<name>.in with the answer in tests/<name>.ans if it
-// is known; what the solution printed is left in tests/<name>.out. A run is not stopped for taking
-// longer than the time limit, it is a Time Limit when it has ended; only a task kept as a test (the
-// tests action, or CHELPER_KEPT in the environment) and a stress run have their runs stopped, at
-// twice the limit. The
-// time limit, whether the task is interactive and the program of the problem setters it is tested with, if there is one,
+// is known; what the solution printed is left in tests/<name>.out. The time limit, whether the
+// task is interactive and the program of the problem setters it is tested with, if there is one,
 // is what its task.json says.
+//
+// A run is not stopped for taking longer than the time limit: it is let run to its end, and is a
+// Time Limit then. The runs nobody watches are stopped, at twice the time limit, or two seconds
+// over it if that is later: the runs of a task kept as a test (the tests action, or CHELPER_KEPT
+// in the environment) and the runs of the generated tests of a stress run. A run that holds more
+// memory than "memoryLimit" of chelper.properties says (megabytes; 16384 without, none at 0) is
+// stopped wherever it is run, and is a Runtime Error. A tester that is stopped (SIGINT, SIGTERM,
+// SIGHUP), or whose launcher is gone, stops what it has started.
 //
 // How the parts are started:
 //     <task>_checker <the test> <what the solution printed> <the answer>
@@ -101,6 +106,8 @@ const USAGE: &str = "usage:
     cargo run --quiet --package tester -- tests [--release] [-- <arguments for cargo build>]";
 
 fn main() -> ExitCode {
+    // before anything is started: the tester does not outlive the one that started it
+    process::watch_launcher();
     let arguments: Vec<OsString> = std::env::args_os().skip(1).collect();
     // what is after "--" is for cargo
     let split = arguments.iter().position(|argument| argument == "--").unwrap_or(arguments.len());

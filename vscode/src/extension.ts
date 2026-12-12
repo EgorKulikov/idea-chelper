@@ -7,7 +7,7 @@ import { Properties } from './properties';
 import * as tasks from './tasks';
 import * as starter from './starter';
 import { SUBMITTER_SITES, debugBuildCommand, debugConfiguration, fromRoot, kill, runCommand, submissionCommand, submissionCopy,
-    submissionPlace, submitterCommand, testerEnvironment, testsCommand, writtenSince } from './commands';
+    submissionPlace, submitterCommand, submitterRefusal, testerEnvironment, testsCommand, writtenSince } from './commands';
 import { Listener } from './listener';
 import { DRAIN, Failure, Testing } from './testing';
 import { plain } from './teamcity';
@@ -585,13 +585,14 @@ function modified(file: string): number | null {
  * said. One submission is written at a time in a project.
  *
  * Every task writes the submission file of the project, so what is in it after a build may be of another
- * task that was built since. The tools of a C++ and a Python project are told of a file of their own for
- * this submission, CHELPER_SUBMISSION of their environment, and that file is the one that is read; a tool
- * that does not know of it has written the file of the project, which is read then. A Rust task writes
- * that file from its build script, which cargo does not run for a task nothing of which has changed: the
- * file is to have been written since the build was started, and if it was not, the task is built once
- * more with its build script made to run, by a build.rs that looks changed. A file that is not written
- * then either is not taken for the submission of the task.
+ * task that was built since. What writes a submission, the tool of a C++ or a Python project and the build
+ * script of a Rust task, is told of a file of its own for this submission, CHELPER_SUBMISSION of its
+ * environment, and that file is the one that is read; one that does not know of it, in a project made by
+ * an earlier version, has written the file of the project, which is read then. For a Rust task that takes
+ * a check, as cargo does not run such a build script for a task nothing of which has changed: the file is
+ * to have been written since the build was started, and if it was not, the task is built once more with
+ * its build script made to run, by a build.rs that looks changed. A file that is not written then either
+ * is not taken for the submission of the task.
  */
 function submission(workspace: Workspace, task: string): Promise<Submission | null> {
     return oneAtATime(workspace.root, () => writeSubmission(workspace, task));
@@ -601,25 +602,23 @@ async function writeSubmission(workspace: Workspace, task: string): Promise<Subm
     await vscode.workspace.saveAll(false);
     const command = submissionCommand(workspace, task, tasks.load(workspace, task));
     const rust = workspace.language.id === 'rust';
-    let own: string | null = null;
-    if (!rust) {
-        try {
-            own = submissionPlace(workspace);
-        } catch (error) {
-            report(error, `Could not make a file for the submission of ${task}`);
-            return null;
-        }
+    let own: string;
+    try {
+        own = submissionPlace(workspace);
+    } catch (error) {
+        report(error, `Could not make a file for the submission of ${task}`);
+        return null;
     }
     /** Takes the directory that was made for the submission away again, if nothing was written to it. */
     const unused = () => {
-        if (own !== null && !isFile(own)) {
+        if (!isFile(own)) {
             fs.rmSync(path.dirname(own), { recursive: true, force: true });
         }
     };
     /** Runs the build. Returns when it was started, or null, with that said, if it did not end well. */
     const build = async (): Promise<number | null> => {
         const started = Date.now();
-        const result = await execute(workspace, `Writing the submission of ${task}`, command, own === null ? {} : { CHELPER_SUBMISSION: own });
+        const result = await execute(workspace, `Writing the submission of ${task}`, command, { CHELPER_SUBMISSION: own });
         output.appendLine(`> ${command.join(' ')}`);
         output.appendLine(plain(result.text));
         if (result.code === 0) {
@@ -640,7 +639,8 @@ async function writeSubmission(workspace: Workspace, task: string): Promise<Subm
         unused();
         return null;
     }
-    if (rust) {
+    if (rust && !isFile(own)) {
+        // a build script of an earlier version: it knows of the file of the project only
         const written = () => {
             const time = modified(workspace.submissionFile);
             return time !== null && started !== null && writtenSince(time, started);
@@ -656,17 +656,20 @@ async function writeSubmission(workspace: Workspace, task: string): Promise<Subm
             }
             started = await build();
             if (started === null) {
+                unused();
                 return null;
             }
         }
-        if (!written()) {
+        // the second build is one of a build script that was changed meanwhile, if it wrote the file of its own
+        if (!isFile(own) && !written()) {
+            unused();
             vscode.window.showErrorMessage(`the submission of ${task} was not written by its build: build it again`);
             return null;
         }
     }
-    const mine = own === null ? null : readOrNull(own);
+    const mine = readOrNull(own);
     if (mine !== null) {
-        return { source: mine, file: fromRoot(workspace, own!) };
+        return { source: mine, file: fromRoot(workspace, own) };
     }
     // a tool that knows of no file but the one of the project
     unused();
@@ -720,6 +723,14 @@ async function submit(): Promise<string[] | undefined> {
             tasks.setUrl(workspace, task, url);
         } catch (error) {
             report(error, `Could not keep the URL of ${task}`);
+        }
+    }
+    if (SUBMITTER_SITES.has(tasks.site(url))) {
+        // said before anything is built: the address is not one this submitter can be given
+        const refusal = submitterRefusal(workspace, url);
+        if (refusal !== null) {
+            vscode.window.showErrorMessage(`${task} was not submitted: ${refusal}`);
+            return undefined;
         }
     }
     const written = await submission(workspace, task);

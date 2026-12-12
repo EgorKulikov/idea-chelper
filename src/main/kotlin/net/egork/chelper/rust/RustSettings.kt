@@ -136,7 +136,8 @@ class RustSettings(properties: Properties = Properties(), val language: Language
         properties.setProperty(language.argumentsKey, cargoArguments)
         properties.setProperty("submitterCommand", submitterCommand)
         properties.setProperty(language.id + "SubmitLanguage", submitLanguage)
-        Files.newOutputStream(root.resolve(FILE)).use { properties.store(it, "") }
+        val bytes = java.io.ByteArrayOutputStream().also { properties.store(it, "") }.toByteArray()
+        replace(root.resolve(FILE), bytes)
     }
 
     companion object {
@@ -153,6 +154,32 @@ class RustSettings(properties: Properties = Properties(), val language: Language
          * Code extension too, isMemoryLimit of workspace.ts, and of the file both read.
          */
         fun isMemoryLimit(text: String): Boolean = text.trim().matches(MEMORY_LIMIT)
+
+        /**
+         * Writes the file whole or not at all: to a file next to it, which is then moved over it. Written
+         * in place the file would be emptied first, and a write that failed then (a full disk) would
+         * leave the project without the settings it had, the ones of other tools among them. The move
+         * is atomic where the file system has such a move, and a plain replacing one where it has not.
+         */
+        internal fun replace(file: Path, bytes: ByteArray) {
+            // a link stays a link: what it leads to is what is replaced
+            val target = if (Files.exists(file)) file.toRealPath() else file
+            val staged = target.resolveSibling(".${target.fileName}.${java.util.UUID.randomUUID()}.tmp")
+            try {
+                Files.write(staged, bytes)
+                try {
+                    Files.move(staged, target, java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                        java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+                } catch (e: IOException) {
+                    Files.move(staged, target, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+                }
+            } finally {
+                try {
+                    Files.deleteIfExists(staged)
+                } catch (ignored: IOException) {
+                }
+            }
+        }
 
         /** The properties of the project, or null if it has no chelper.properties. */
         fun properties(root: Path): Properties? {

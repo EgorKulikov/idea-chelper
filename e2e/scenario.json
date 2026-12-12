@@ -948,17 +948,6 @@
         ]
       },
       {
-        "name": "a console task whose solution does not end after its input",
-        "typed": "first\n77\n",
-        "slow": true,
-        "passes": false,
-        "has": [
-          "Runtime Error",
-          "the solution did not end after its input had, and was stopped"
-        ],
-        "seconds": 300
-      },
-      {
         "name": "a solution that crashes",
         "create": {
           "name": "H. Crash",
@@ -1160,6 +1149,15 @@
         "test": "2",
         "input": "first\n5\n",
         "answer": "11\n"
+      },
+      "stuck": {
+        "task": "f_plain",
+        "input": "first\n77\n",
+        "timeLimit": 500,
+        "seconds": 120,
+        "has": [
+          "stopped after "
+        ]
       }
     }
   }

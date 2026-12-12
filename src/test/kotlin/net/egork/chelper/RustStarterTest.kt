@@ -428,6 +428,9 @@ class RustStarterTest : JavaCodeInsightFixtureTestCase() {
         RustStarter.create(root.toPath(), settings)
         val build = File(root, "my/templates/build.rs").readText()
         assertTrue(build, build.contains("build_new(true)"))
+        // the submission is written to the file Submit names too, and a build that is asked for one runs this
+        assertTrue(build, build.contains("cargo:rerun-if-env-changed=CHELPER_SUBMISSION") &&
+            build.contains("std::env::var_os(\"CHELPER_SUBMISSION\")"))
         assertFalse(build, build.contains("\"../../templates/"))
 
         properties.setProperty("defaultDirectory", "problems/current")

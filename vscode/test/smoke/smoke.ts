@@ -33,11 +33,25 @@ async function until(what: string, condition: () => boolean | Promise<boolean>, 
 
 /** Runs a command by its title, from the command palette. */
 async function command(window: Page, title: string): Promise<void> {
-    await window.keyboard.press('F1');
     const input = window.locator('.quick-input-widget .quick-input-box input');
-    await input.waitFor({ state: 'visible' });
-    await input.fill('>' + title);
-    await window.locator('.quick-input-widget .quick-input-list .monaco-list-row.focused', { hasText: title }).waitFor();
+    const row = window.locator('.quick-input-widget .quick-input-list .monaco-list-row.focused', { hasText: title });
+    // The list is what the editor knew of when the title was typed: a command of an extension that has
+    // not been read yet (the first thing asked of a window that just opened) is not in it, and does not
+    // come into it later. So the palette is asked again, for as long as a step may take.
+    const until = Date.now() + 90000;
+    for (;;) {
+        await window.keyboard.press('F1');
+        await input.waitFor({ state: 'visible' });
+        await input.fill('>' + title);
+        const found = await row.waitFor({ timeout: 5000 }).then(() => true, () => false);
+        if (found) {
+            break;
+        }
+        await window.keyboard.press('Escape');
+        if (Date.now() > until) {
+            throw new Error(`the command palette does not have ${title}`);
+        }
+    }
     await window.keyboard.press('Enter');
 }
 
@@ -148,8 +162,19 @@ async function main(): Promise<void> {
         });
         console.log(`[chelper smoke] OK: ${steps.length} steps`);
     } catch (error) {
-        const shot = path.join(work, 'failure.png');
+        // kept where the logs of a run in the container are, if that is where this runs: the directory of
+        // the run is gone with the container
+        const logs = path.join(os.homedir(), '.cache', 'chelper-e2e', 'out');
+        const shot = path.join(fs.existsSync(logs) ? logs : work, 'vscode-smoke-failure.png');
         await window?.screenshot({ path: shot }).catch(() => undefined);
+        if (fs.existsSync(logs)) {
+            // and what the editor wrote of itself: why an extension did not load is there
+            try {
+                fs.cpSync(path.join(work, 'user', 'logs'), path.join(logs, 'vscode-smoke-logs'), { recursive: true });
+            } catch {
+                // nothing to add to the failure
+            }
+        }
         const rows = await window?.locator('.test-explorer .monaco-list-row').evaluateAll(all => all.map(row => row.getAttribute('aria-label'))).catch(() => undefined);
         console.error(`[chelper smoke] the rows of the Testing view: ${JSON.stringify(rows)}`);
         console.error(`[chelper smoke] FAILED after ${steps.length} steps; the window as it was: ${shot}`);

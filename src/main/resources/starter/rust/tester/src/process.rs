@@ -178,10 +178,9 @@ impl Process {
         self.merged.take()
     }
 
-    /// Waits for the program to finish, at most that many milliseconds; forever with no limit.
-    /// Returns whether it has finished.
     /// How much memory the program holds now, in bytes: what of it is in memory and, on Linux,
-    /// what of it was swapped out (its working set or what it committed on Windows). None for a program that has ended, and where it cannot be told.
+    /// what of it was swapped out (its working set or what it committed on Windows). None for a
+    /// program that has ended, and where it cannot be told.
     pub fn memory(&self) -> Option<u64> {
         if self.finished {
             return None;
@@ -189,6 +188,8 @@ impl Process {
         resident(self.child.as_ref()?)
     }
 
+    /// Waits for the program to finish, at most that many milliseconds; forever with no limit.
+    /// Returns whether it has finished.
     pub fn wait_for(&mut self, milliseconds: Option<u64>) -> bool {
         if self.finished {
             return true;
@@ -214,7 +215,12 @@ impl Process {
         };
         match status {
             Ok(None) => return false,
-            Ok(Some(status)) => (self.exit_code, self.description) = describe(status, self.foreign),
+            Ok(Some(status)) => {
+                // A tester that is being stopped has killed what it started: a program that ended
+                // by that did nothing wrong, and no verdict is made of it, no test kept for it.
+                signals::hold();
+                (self.exit_code, self.description) = describe(status, self.foreign)
+            }
             Err(_) => self.description = "it was lost".to_string(),
         }
         self.finished = true;
@@ -293,7 +299,6 @@ fn die_with_tester(command: &mut Command) {
     // of the C library that the standard library is built on: the tester needs no crate for them
     extern "C" {
         fn prctl(option: i32, ...) -> i32;
-        fn getppid() -> i32;
     }
     const PR_SET_PDEATHSIG: i32 = 1;
     const ESRCH: i32 = 3;
@@ -303,7 +308,7 @@ fn die_with_tester(command: &mut Command) {
     unsafe {
         command.pre_exec(move || {
             // where it cannot be asked for, the program runs as it did before
-            if prctl(PR_SET_PDEATHSIG, signals::SIGKILL as std::ffi::c_ulong) == 0 && getppid() != tester {
+            if prctl(PR_SET_PDEATHSIG, signals::SIGKILL as std::ffi::c_ulong) == 0 && signals::getppid() != tester {
                 // the tester ended before it was asked for: nothing would tell of it later
                 return Err(std::io::Error::from_raw_os_error(ESRCH));
             }
@@ -318,24 +323,35 @@ struct Group {
     id: i32,
 }
 
+/// The tester ends, and stops what it has started, when the program that started it is gone
+/// without having stopped it: `cargo run` that was killed, an IDE that crashed. Called once, when
+/// the tester starts. Nothing of the kind is done on Windows, where the IDE and the extension
+/// stop the whole tree of the tester.
+pub fn watch_launcher() {
+    signals::watch_launcher();
+}
+
 /// What the tester has started and is still running is stopped if the tester itself is stopped
 /// (from the terminal, or by the IDE): its solution, the parts of the task, and the group of a
 /// program that is not of the project. A run is not stopped for the time it takes, so what is
 /// left behind may run for ever.
 #[cfg(unix)]
 mod signals {
-    use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
     use std::sync::Once;
+    use std::time::Duration;
 
     // of the C library that the standard library is built on: the tester needs no crate for them
     extern "C" {
         pub fn kill(process: i32, signal: i32) -> i32;
+        pub fn getppid() -> i32;
         fn signal(signal: i32, handler: usize) -> usize;
         fn raise(signal: i32) -> i32;
     }
 
     pub const SIGKILL: i32 = 9;
-    const STOPPING: [i32; 3] = [1, 2, 15]; // SIGHUP, SIGINT, SIGTERM
+    const SIGTERM: i32 = 15;
+    const STOPPING: [i32; 3] = [1, 2, SIGTERM]; // SIGHUP, SIGINT, SIGTERM
     const SIG_DFL: usize = 0;
 
     /// What is running, as kill(2) names it: the number of a program, the negative of the number
@@ -348,6 +364,8 @@ mod signals {
     /// is never stopped with a program it has started and does not know.
     static STARTING: AtomicUsize = AtomicUsize::new(0);
     static PENDING: AtomicI32 = AtomicI32::new(0);
+    /// The tester is being stopped and is killing what it started, see `hold`.
+    static HALTING: AtomicBool = AtomicBool::new(false);
 
     extern "C" fn stop_all(number: i32) {
         // In this order, and `started` in the other one (first `STARTING`, then `PENDING`): one of
@@ -361,6 +379,8 @@ mod signals {
 
     /// Stops all that is running and ends the tester the way the signal would have.
     fn stop(number: i32) {
+        // before anything is killed: whoever sees a program end from here on knows why
+        HALTING.store(true, Ordering::SeqCst);
         // SAFETY: the three are async-signal-safe functions of the C library
         unsafe {
             for place in &RUNNING {
@@ -401,6 +421,45 @@ mod signals {
         RUNNING[place].store(0, Ordering::SeqCst);
     }
 
+    /// Does not return while the tester is being stopped. The signal may have come to another
+    /// thread than the one that looks after the programs, which goes on for a moment more: it
+    /// would take a program the tester has just killed for one that failed, and a stress run
+    /// would keep the generated test for it.
+    pub fn hold() {
+        while HALTING.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// Nothing tells a program that the one that started it is gone, and no run is stopped for its
+    /// time: a tester left behind by `cargo run` that was killed, or by an IDE that crashed, would
+    /// run a solution that loops for ever. So a thread looks, four times a second, whether the
+    /// tester still has the parent it was started with, and has the tester stopped the way SIGTERM
+    /// stops it if not. A tester that was started with no parent of its own (1: it is run by init,
+    /// or is the first program of a container) is not looked after. The system is not asked to
+    /// send a signal at the death of the parent, as it is for the programs the tester starts: that
+    /// goes by the thread of the parent that started the tester, which in an IDE may end long
+    /// before the IDE does.
+    pub fn watch_launcher() {
+        // SAFETY: a call of the C library that takes nothing and cannot fail
+        let launcher = unsafe { getppid() };
+        if launcher <= 1 {
+            return;
+        }
+        watch();
+        std::thread::spawn(move || {
+            // SAFETY: as above
+            while unsafe { getppid() } == launcher {
+                std::thread::sleep(Duration::from_millis(250));
+            }
+            // SAFETY: the signal is one the tester has a handler for, see `watch`, and that is run
+            // here, in this thread; where a program is being started it is acted on in `started`
+            unsafe {
+                raise(SIGTERM);
+            }
+        });
+    }
+
     /// Ctrl+C reaches a group of its own not at all, and a signal sent to the tester alone, as an
     /// IDE that stops it sends one, reaches nothing the tester started.
     fn watch() {
@@ -427,6 +486,10 @@ mod signals {
     }
 
     pub fn ended(_place: usize) {}
+
+    pub fn hold() {}
+
+    pub fn watch_launcher() {}
 }
 
 #[cfg(unix)]

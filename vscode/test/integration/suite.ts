@@ -124,6 +124,8 @@ interface Interactions {
         languages: Record<string, { testDirectory: string; command: string[]; has: string[] } | undefined>;
         /** A test that would fail, which a task is given switched off. */
         disabled?: { task: string; test: string; input: string; answer: string };
+        /** A kept task made to loop on its first test: the run of the kept tasks stops it and fails. */
+        stuck?: { task: string; input: string; timeLimit: number; seconds: number; has: string[] };
     } & Record<string, unknown>;
 }
 
@@ -1134,7 +1136,7 @@ export async function run(): Promise<void> {
     if (id === 'python' && section !== undefined && paths !== undefined && kept !== undefined && keptData !== undefined) {
         await step('the tasks kept as tests', async () => {
             const what = `${id}, the tasks kept as tests`;
-            assert.deepEqual(Object.keys(kept).filter(key => !['tasks', 'languages', 'disabled'].includes(key)), [], `${what}: keys that are not known`);
+            assert.deepEqual(Object.keys(kept).filter(key => !['tasks', 'languages', 'disabled', 'stuck'].includes(key)), [], `${what}: keys that are not known`);
             const where = (text: string, name: string) => path.join(root, text.split('{task}').join(name));
             const absent = kept.tasks.find(name => !fs.existsSync(where(paths.main, name)));
             if (absent !== undefined) {
@@ -1168,6 +1170,24 @@ export async function run(): Promise<void> {
             assert.equal(ran.status, 0, `${what}: ${command} ${given.join(' ')} ended with ${ran.status}${ran.error === undefined ? '' : ', ' + ran.error.message}:\n${output}`);
             for (const has of keptData.has) {
                 assert.ok(output.includes(has), `${what} says ${JSON.stringify(has)}:\n${output}`);
+            }
+            // a kept task whose solution does not end on a test: nobody is there to stop it, so the run of
+            // the kept tasks does, by the same command and with nothing in the environment that says so
+            const stuck = kept.stuck;
+            if (stuck !== undefined) {
+                const directory = path.join(root, keptData.testDirectory, stuck.task);
+                fs.writeFileSync(path.join(directory, 'tests', '1' + workspace.settings.inputExtension), stuck.input);
+                const described = path.join(directory, 'task.json');
+                fs.writeFileSync(described, JSON.stringify({ ...JSON.parse(fs.readFileSync(described, 'utf8')), timeLimit: stuck.timeLimit }));
+                const started = Date.now();
+                const again = cp.spawnSync(command, given, { cwd: root, encoding: 'utf8', env: environment, timeout: 5 * MINUTE });
+                const took = (Date.now() - started) / SECOND;
+                const said = plain((again.stdout ?? '') + (again.stderr ?? '')).replace(/\r/g, '');
+                assert.ok(again.status !== 0 && again.status !== null, `${what}, one of them stuck: the run fails, and ended with ${again.status}:\n${said}`);
+                assert.ok(took <= stuck.seconds, `${what}, one of them stuck: took ${took} s:\n${said}`);
+                for (const has of stuck.has) {
+                    assert.ok(said.includes(has), `${what}, one of them stuck, says ${JSON.stringify(has)}:\n${said}`);
+                }
             }
         });
     }

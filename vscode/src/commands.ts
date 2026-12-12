@@ -101,8 +101,9 @@ export function runCommand(workspace: Workspace, task: string, description: Desc
 
 /**
  * What writes the submission of a task, and checks it where it can: to the submission file of the project,
- * which every task of it writes, and for C++ and Python to the file CHELPER_SUBMISSION of the environment
- * names, if it names one, see [submissionPlace].
+ * which every task of it writes, and to the file CHELPER_SUBMISSION of the environment names, if it names
+ * one, see [submissionPlace]: the tool of a C++ or a Python project does that, and the build script of a
+ * Rust task.
  */
 export function submissionCommand(workspace: Workspace, task: string, description: Description | null,
                                   platform: string = process.platform): string[] {
@@ -192,6 +193,25 @@ export const SUBMITTER_SITES = new Set(['codeforces', 'codechef', 'ucup', 'eolym
 export function submitterCommand(workspace: Workspace, url: string, file: string): string[] {
     const submitter = splitArguments(workspace.settings.submitterCommand);
     return [...(submitter.length === 0 ? ['submitter'] : submitter), url, workspace.settings.submitLanguage, file];
+}
+
+/**
+ * Why an address cannot be handed to the submitter of the project, or null if it can: an `&` in it would
+ * end the command for a shell and start another, and `wsl` without `--exec` (or `-e`) runs what it is
+ * given through a shell. `&` cannot be encoded as the rest of an address is, see webAddress of tasks.ts:
+ * a query would not be the same query. The rule of the plugin, Web.submitterRefusal.
+ */
+export function submitterRefusal(workspace: Workspace, url: string): string | null {
+    const submitter = splitArguments(workspace.settings.submitterCommand);
+    const program = (submitter[0] ?? '').split(/[\\/]/).pop()!.toLowerCase();
+    if (program !== 'wsl' && program !== 'wsl.exe' || !url.includes('&')) {
+        return null;
+    }
+    if (submitter.slice(1).some(word => word === '--exec' || word === '-e')) {
+        return null;
+    }
+    return 'the address has an & in it, which wsl would hand to a shell as the end of a command: '
+        + 'make the submitter of the project settings `wsl --exec submitter`';
 }
 
 /** Where the build of the project keeps what it makes: a copy of a submission goes under it. */

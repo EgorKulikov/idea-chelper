@@ -152,7 +152,29 @@ export class Settings {
         properties.set(this.language.argumentsKey, this.arguments);
         properties.set('submitterCommand', this.submitterCommand);
         properties.set(this.language.id + 'SubmitLanguage', this.submitLanguage);
-        fs.writeFileSync(file, properties.toString());
+        replaceFile(file, properties.toString());
+    }
+}
+
+/**
+ * Writes the file whole or not at all: to a file next to it, which is then moved over it. Written in
+ * place the file would be emptied first, and a write that failed then (a full disk) would leave the
+ * project without the settings it had, the ones of other tools among them. A rename over a file is atomic
+ * where the system has such a rename; where it refuses one, the new text is copied over the file.
+ */
+export function replaceFile(file: string, content: string): void {
+    // a link stays a link: what it leads to is what is replaced
+    const target = fs.existsSync(file) ? fs.realpathSync(file) : file;
+    const staged = path.join(path.dirname(target), `.${path.basename(target)}.${process.pid}-${Date.now()}.tmp`);
+    try {
+        fs.writeFileSync(staged, content);
+        try {
+            fs.renameSync(staged, target);
+        } catch {
+            fs.copyFileSync(staged, target);
+        }
+    } finally {
+        fs.rmSync(staged, { force: true });
     }
 }
 

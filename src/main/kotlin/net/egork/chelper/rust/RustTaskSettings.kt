@@ -345,6 +345,11 @@ object RustTaskSettings {
 
     // ---- tests ----
 
+    /**
+     * The stored tests of a task, by their names: `tests/<name><input extension>` is the input of one.
+     * A file that is the extension and nothing more names no test, and neither does one whose name starts
+     * with a dot: the rule of the extension, testNames of tasks.ts, and of the testers.
+     */
     fun testNames(workspace: RustWorkspace, task: String): List<String> {
         val directory = workspace.taskDirectory(task).resolve("tests")
         if (!Files.isDirectory(directory)) {
@@ -354,7 +359,8 @@ object RustTaskSettings {
         Files.newDirectoryStream(directory).use { files ->
             for (file in files) {
                 val name = file.fileName.toString()
-                if (Files.isRegularFile(file) && name.endsWith(workspace.inputExtension)) {
+                if (Files.isRegularFile(file) && name.endsWith(workspace.inputExtension) &&
+                    name.length > workspace.inputExtension.length && !name.startsWith(".")) {
                     names.add(name.removeSuffix(workspace.inputExtension))
                 }
             }

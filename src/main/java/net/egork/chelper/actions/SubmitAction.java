@@ -94,6 +94,14 @@ public class SubmitAction extends CHelperAction {
             return;
         }
         String language = "kt".equals(source.getExtension()) ? data.kotlinSubmitLanguage : data.javaSubmitLanguage;
+        // the address came from the browser and becomes an argument of a command: as for the other
+        // languages, it is refused where a shell on the way (wsl) would read part of it as its own
+        String refusal = net.egork.chelper.submit.Web.submitterRefusal(
+                com.intellij.util.execution.ParametersListUtil.parse(data.submitterCommand), task.url);
+        if (refusal != null) {
+            Messenger.publishMessage(Messenger.escape(refusal), NotificationType.ERROR);
+            return;
+        }
         final GeneralCommandLine commandLine = submitterCommandLine(project.getBasePath(), data.submitterCommand, task.url,
                 language, VfsUtilCore.virtualToIoFile(source).getPath());
         final Task submitted = task;

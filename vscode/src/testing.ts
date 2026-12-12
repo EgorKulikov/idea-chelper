@@ -88,6 +88,8 @@ export class Testing implements vscode.Disposable {
      * wait for a run of the task to be gone, only that one starts its own.
      */
     private readonly asked = new Map<string, number>();
+    /** For every task, the requests that wait for a run of it to be gone, by their numbers. */
+    private readonly waiting = new Map<string, Set<number>>();
     private requests = 0;
     /**
      * Whether the runs were stopped for good, as the window goes: nothing is started from then on. A run
@@ -369,7 +371,9 @@ export class Testing implements vscode.Disposable {
      * it was stopped, which is no pass.
      *
      * If the task is asked for again while this one waits, the one that asked last is the one that runs,
-     * and this one runs nothing; nor does it if it is cancelled while it waits.
+     * and this one runs nothing; nor does it if it is cancelled while it waits. One that is cancelled while
+     * it waits and was the last to ask hands its turn back to the last of the others that wait: they would
+     * give way to a run that is not to be, and nothing would run.
      */
     private async runOnce(workspace: Workspace, run: vscode.TestRun, task: string, options: { tests?: string[]; stress?: boolean },
                           token: vscode.CancellationToken): Promise<Outcome> {
@@ -378,30 +382,48 @@ export class Testing implements vscode.Disposable {
         const turn = ++this.requests;
         this.asked.set(id, turn);
         let said = false;
-        // looked at anew after every wait: another that waited may have started its run by then
-        for (let already = this.running.get(id); already !== undefined; already = this.running.get(id)) {
-            if (token.isCancellationRequested || this.stopped) {
-                return nothing();
+        const waiters = this.waiting.get(id) ?? new Set<number>();
+        this.waiting.set(id, waiters);
+        waiters.add(turn);
+        // whether this one was cancelled while it waited
+        let left = false;
+        try {
+            // looked at anew after every wait: another that waited may have started its run by then
+            for (let already = this.running.get(id); already !== undefined; already = this.running.get(id)) {
+                if (token.isCancellationRequested || this.stopped) {
+                    left = true;
+                    return nothing();
+                }
+                if (!said) {
+                    said = true;
+                    run.appendOutput(`${task} is running already: that run is stopped, and this one starts when it is gone\r\n`);
+                }
+                already.cancel(`Stopped: ${task} was started anew`);
+                let stop: vscode.Disposable | undefined;
+                const cancelled = new Promise<void>(resolve => stop = token.onCancellationRequested(() => resolve()));
+                try {
+                    await Promise.race([already.outcome.then(() => undefined, () => undefined), cancelled]);
+                } finally {
+                    stop?.dispose();
+                }
+                // after the wait: the run that was waited for may have been ended because the window goes
+                if (token.isCancellationRequested || this.stopped) {
+                    left = true;
+                    return nothing();
+                }
+                if (this.asked.get(id) !== turn) {
+                    run.appendOutput(`${task} was started again since: this run gives way to that one\r\n`);
+                    return nothing();
+                }
             }
-            if (!said) {
-                said = true;
-                run.appendOutput(`${task} is running already: that run is stopped, and this one starts when it is gone\r\n`);
+        } finally {
+            waiters.delete(turn);
+            if (left && this.asked.get(id) === turn && waiters.size > 0) {
+                // the turn was this one's, and it runs nothing: the last that asked of the ones still waiting has it
+                this.asked.set(id, Math.max(...waiters));
             }
-            already.cancel(`Stopped: ${task} was started anew`);
-            let stop: vscode.Disposable | undefined;
-            const cancelled = new Promise<void>(resolve => stop = token.onCancellationRequested(() => resolve()));
-            try {
-                await Promise.race([already.outcome.then(() => undefined, () => undefined), cancelled]);
-            } finally {
-                stop?.dispose();
-            }
-            // after the wait: the run that was waited for may have been ended because the window goes
-            if (token.isCancellationRequested || this.stopped) {
-                return nothing();
-            }
-            if (this.asked.get(id) !== turn) {
-                run.appendOutput(`${task} was started again since: this run gives way to that one\r\n`);
-                return nothing();
+            if (waiters.size === 0 && this.waiting.get(id) === waiters) {
+                this.waiting.delete(id);
             }
         }
         // before a program is started, whoever asks

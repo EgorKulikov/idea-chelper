@@ -98,17 +98,14 @@ class RustDebugRunner : ProgramRunner<RunnerSettings> {
         if (target != null) {
             builder.target(target)
         }
-        val handed = builder.build()
         // the solution is debugged by itself and prints only what it prints: the console is told the test
         // first, as the tester would have told it
-        val test = if (workspace.language != Language.RUST || workspace.processTester) debuggedTest(configuration, workspace) else null
-        if (test != null) {
-            val header = testHeader(workspace, configuration.taskName, test)
-            handed.callback = ProgramRunner.Callback { descriptor ->
-                descriptor?.processHandler?.notifyTextAvailable(header, com.intellij.execution.process.ProcessOutputTypes.SYSTEM)
-            }
+        val alone = workspace.language != Language.RUST || workspace.processTester
+        val test = (if (alone) debuggedTest(configuration, workspace) else null) ?: return builder.build()
+        val header = testHeader(workspace, configuration.taskName, test)
+        return builder.build { descriptor ->
+            descriptor?.processHandler?.notifyTextAvailable(header, com.intellij.execution.process.ProcessOutputTypes.SYSTEM)
         }
-        return handed
     }
 
     /**

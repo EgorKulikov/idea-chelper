@@ -121,7 +121,7 @@ public class SubmitAction extends CHelperAction {
         command.add(url);
         command.add(language);
         command.add(file);
-        return new GeneralCommandLine(command)
+        return new GeneralCommandLine(Submissions.Companion.onThisMachine(command))
                 .withWorkDirectory(directory)
                 .withCharset(StandardCharsets.UTF_8)
                 .withEnvironment(Submissions.EVENTS_VARIABLE, Submissions.EVENTS);

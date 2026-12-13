@@ -461,6 +461,20 @@ class Submissions(private val project: Project) : PersistentStateComponent<Submi
         private const val LIMIT = 200
 
         /**
+         * The command with its program named in full, on Windows: the platform runs a command line inside
+         * WSL when its directory is there and the program is only a name, and the submitter has to run on
+         * the machine of the IDE, where the browser is. A program that is not found stays as it is named.
+         */
+        fun onThisMachine(command: List<String>): List<String> {
+            val program = command.firstOrNull() ?: return command
+            if (!com.intellij.openapi.util.SystemInfo.isWindows || program.contains('/') || program.contains('\\')) {
+                return command
+            }
+            val found = com.intellij.execution.configurations.PathEnvironmentVariableUtil.findExecutableInWindowsPath(program)
+            return listOf(found) + command.drop(1)
+        }
+
+        /**
          * The submitterCommand of the settings as the words of a command: it is a command line, split
          * the way the arguments for the build are, so that quotes keep a word together. What a submission
          * is told follows them. One word, as it used to be, is that word.

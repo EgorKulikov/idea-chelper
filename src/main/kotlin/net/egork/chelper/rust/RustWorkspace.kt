@@ -187,7 +187,7 @@ class RustWorkspace private constructor(val project: Project, val rootPath: Stri
      * when the workspace lives inside WSL: it opens pages in the browser, which a process inside WSL cannot do.
      */
     fun localCommandLine(command: List<String>, environment: Map<String, String> = emptyMap()): GeneralCommandLine =
-        GeneralCommandLine(command)
+        GeneralCommandLine(net.egork.chelper.submit.Submissions.onThisMachine(command))
             .withCharset(StandardCharsets.UTF_8)
             .withEnvironment(environment)
             .withWorkDirectory(root.toFile())

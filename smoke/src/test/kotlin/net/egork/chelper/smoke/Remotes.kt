@@ -86,12 +86,12 @@ interface DebugSessionRef {
     fun getCurrentPosition(): SourcePositionRef?
     fun resume()
     fun stop()
-    fun getConsoleView(): ConsoleRef?
+    fun getConsoleView(): TextConsoleRef?
 }
 
 /** The console of a run or of a debug session, where it is the console of the platform. */
 @Remote("com.intellij.execution.impl.ConsoleViewImpl")
-interface ConsoleRef {
+interface TextConsoleRef {
     fun flushDeferredText()
     fun getText(): String
 }

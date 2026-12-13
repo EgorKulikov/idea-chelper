@@ -866,4 +866,22 @@ class SubmissionsTest : BasePlatformTestCase() {
         submissions.clearFinished()
         assertTrue(submissions.submissions.isEmpty())
     }
+
+    /** The submitter is named in full where Windows would find it: the first directory of the path that has it. */
+    fun testProgramInPath() {
+        val first = java.nio.file.Files.createTempDirectory("chelper-path-a")
+        val second = java.nio.file.Files.createTempDirectory("chelper-path-b")
+        try {
+            java.nio.file.Files.writeString(second.resolve("submitter.EXE"), "")
+            java.nio.file.Files.writeString(second.resolve("tool.sh"), "")
+            val path = listOf(first, second).joinToString(java.io.File.pathSeparator)
+            assertEquals(second.resolve("submitter.EXE").toString(), Submissions.inPath("submitter", path, ".COM;.EXE"))
+            assertEquals(second.resolve("tool.sh").toString(), Submissions.inPath("tool.sh", path, ".COM;.EXE"))
+            assertNull(Submissions.inPath("absent", path, ".COM;.EXE"))
+            assertNull(Submissions.inPath("submitter", null, null))
+        } finally {
+            first.toFile().deleteRecursively()
+            second.toFile().deleteRecursively()
+        }
+    }
 }

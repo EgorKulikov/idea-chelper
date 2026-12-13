@@ -470,8 +470,22 @@ class Submissions(private val project: Project) : PersistentStateComponent<Submi
             if (!com.intellij.openapi.util.SystemInfo.isWindows || program.contains('/') || program.contains('\\')) {
                 return command
             }
-            val found = com.intellij.execution.configurations.PathEnvironmentVariableUtil.findExecutableInWindowsPath(program)
-            return listOf(found) + command.drop(1)
+            return listOf(inPath(program, System.getenv("PATH"), System.getenv("PATHEXT")) ?: program) + command.drop(1)
+        }
+
+        /** Where Windows finds a program of that name: the directories of the path, the extensions it adds. */
+        fun inPath(program: String, path: String?, extensions: String?): String? {
+            val endings = if (program.contains('.')) listOf("") else
+                (extensions ?: ".COM;.EXE;.BAT;.CMD").split(';').filter { it.isNotBlank() }
+            for (directory in (path ?: "").split(java.io.File.pathSeparatorChar).filter { it.isNotBlank() }) {
+                for (ending in endings) {
+                    val file = java.io.File(directory.trim().trim('"'), program + ending)
+                    if (file.isFile) {
+                        return file.absolutePath
+                    }
+                }
+            }
+            return null
         }
 
         /**

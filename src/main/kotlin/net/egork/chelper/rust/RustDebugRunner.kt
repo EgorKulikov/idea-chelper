@@ -98,7 +98,17 @@ class RustDebugRunner : ProgramRunner<RunnerSettings> {
         if (target != null) {
             builder.target(target)
         }
-        return builder.build()
+        val handed = builder.build()
+        // the solution is debugged by itself and prints only what it prints: the console is told the test
+        // first, as the tester would have told it
+        val test = if (workspace.language != Language.RUST || workspace.processTester) debuggedTest(configuration, workspace) else null
+        if (test != null) {
+            val header = testHeader(workspace, configuration.taskName, test)
+            handed.callback = ProgramRunner.Callback { descriptor ->
+                descriptor?.processHandler?.notifyTextAvailable(header, com.intellij.execution.process.ProcessOutputTypes.SYSTEM)
+            }
+        }
+        return handed
     }
 
     /**
@@ -227,6 +237,28 @@ class RustDebugRunner : ProgramRunner<RunnerSettings> {
             }
             val skipped = RustTaskSettings.disabledTests(workspace, task)
             return all.firstOrNull { it !in skipped }
+        }
+
+        /** How much of an input or an answer the console of a debugged task is shown. */
+        private const val SHOWN = 4000
+
+        /**
+         * What the console of a debugged solution starts with: the test it reads, its input and the answer
+         * it is expected to print, each cut where it is long, and the heading of what the solution prints.
+         */
+        fun testHeader(workspace: RustWorkspace, task: String, test: String): String {
+            val tests = workspace.taskDirectory(task).resolve("tests")
+            fun shown(text: String): String {
+                val cut = if (text.length > SHOWN) text.substring(0, SHOWN).trimEnd() + "\n..." else text.trimEnd()
+                return cut.replace("\r\n", "\n") + "\n"
+            }
+            val header = StringBuilder("Test $test\nInput:\n")
+            header.append(shown(RustWorkspace.readOrNull(tests.resolve(test + workspace.inputExtension)) ?: ""))
+            val answer = RustWorkspace.readOrNull(tests.resolve(test + workspace.answerExtension))
+            if (answer != null) {
+                header.append("\nExpected:\n").append(shown(answer))
+            }
+            return header.append("\nOutput:\n").toString()
         }
 
         /** The id of the Rust plugin's cargo run configuration type. */

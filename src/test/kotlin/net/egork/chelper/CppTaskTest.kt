@@ -309,6 +309,13 @@ class CppTaskTest : JavaCodeInsightFixtureTestCase() {
         File(root, "problems/a_sum/tests/_1.in").writeText("1\n1 1\n")
         debugged.tests = "_1"
         assertEquals("_1", net.egork.chelper.rust.RustDebugRunner.debuggedTest(debugged, workspace))
+        // the console of the debugged solution is told the test first: its input, and its answer if it has one
+        assertEquals("Test _1\nInput:\n1\n1 1\n\nOutput:\n",
+            net.egork.chelper.rust.RustDebugRunner.testHeader(workspace, "a_sum", "_1"))
+        File(root, "problems/a_sum/tests/_1.ans").writeText("2\r\n")
+        assertEquals("Test _1\nInput:\n1\n1 1\n\nExpected:\n2\n\nOutput:\n",
+            net.egork.chelper.rust.RustDebugRunner.testHeader(workspace, "a_sum", "_1"))
+        File(root, "problems/a_sum/tests/_1.ans").delete()
         debugged.tests = null
 
         // a project that is not set up yet: the language is chosen, and what depends on it follows

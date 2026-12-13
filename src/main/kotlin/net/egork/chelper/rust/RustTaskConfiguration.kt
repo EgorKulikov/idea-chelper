@@ -285,7 +285,16 @@ class RustTaskConfiguration(project: Project, factory: ConfigurationFactory, nam
         }
 
         override fun execute(executor: Executor, runner: ProgramRunner<*>): ExecutionResult {
-            val handler = startProcess()
+            // a run is started on the UI thread, and a process of a project inside WSL must not be: the
+            // platform refuses to wait for the distribution there
+            val application = com.intellij.openapi.application.ApplicationManager.getApplication()
+            val handler = if (application.isDispatchThread && !application.isUnitTestMode) {
+                com.intellij.openapi.progress.ProgressManager.getInstance().runProcessWithProgressSynchronously(
+                    com.intellij.openapi.util.ThrowableComputable<ProcessHandler, ExecutionException> { startProcess() },
+                    "Starting $taskName", false, project)
+            } else {
+                startProcess()
+            }
             val properties = ConsoleProperties(this@RustTaskConfiguration, executor)
             val console = SMTestRunnerConnectionUtil.createAndAttachConsole("CHelper", handler, properties)
             val result = DefaultExecutionResult(console, handler, *createActions(console, handler, executor))

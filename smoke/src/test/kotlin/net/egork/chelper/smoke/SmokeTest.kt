@@ -417,6 +417,23 @@ class SmokeTest {
             assertEquals(line, position.getLine(), "the line the debugger stopped at (from 0)")
             assertTrue(session.isSuspended(), "the session is suspended")
             assertEquals("$task (debug)", session.getSessionName(), "the session is of the configuration the task was handed to")
+            // the console of the session: the test the solution reads is named there before anything it prints
+            val console = try {
+                driver.withContext(OnDispatcher.EDT) {
+                    session.getConsoleView()?.let { it.flushDeferredText(); it.getText() }
+                }
+            } catch (e: Throwable) {
+                finding("Debug: the console of the session cannot be read: ${e.message}")
+                null
+            }
+            if (console != null) {
+                println("[smoke] debug console at the breakpoint:\n$console")
+                if ("Input:" in console && "Output:" in console) {
+                    ok("Debug console names the test and shows its input")
+                } else {
+                    finding("Debug: the console does not show the test the solution reads; it shows:\n$console")
+                }
+            }
             driver.withContext(OnDispatcher.EDT) { session.stop() }
             await("the debug session to end", 2.minutes) { debugger.getDebugSessions().isEmpty() }
         }

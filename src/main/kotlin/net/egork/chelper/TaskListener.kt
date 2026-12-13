@@ -280,6 +280,10 @@ class ToggleListenerAction : ToggleAction(), DumbAware {
     override fun update(e: AnActionEvent) {
         super.update(e)
         val listener = e.project?.takeIf { !it.isDisposed }?.let { TaskListener.of(it) }
+        if (listener != null && !listener.isAvailable) {
+            // a project that was open when the plugin was installed has not been looked at yet
+            CHelperStartup.ensure(e.project!!)
+        }
         val presentation = e.presentation
         presentation.isEnabledAndVisible = listener?.isAvailable == true
         if (listener?.isListening == true) {

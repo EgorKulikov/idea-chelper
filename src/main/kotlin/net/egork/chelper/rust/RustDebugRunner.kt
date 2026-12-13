@@ -102,10 +102,36 @@ class RustDebugRunner : ProgramRunner<RunnerSettings> {
         // first, as the tester would have told it
         val alone = workspace.language != Language.RUST || workspace.processTester
         val test = (if (alone) debuggedTest(configuration, workspace) else null) ?: return builder.build()
-        val header = testHeader(workspace, configuration.taskName, test)
-        return builder.build { descriptor ->
-            descriptor?.processHandler?.notifyTextAvailable(header, com.intellij.execution.process.ProcessOutputTypes.SYSTEM)
-        }
+        announce(project, settings.name, settings.configuration, testHeader(workspace, configuration.taskName, test))
+        return builder.build()
+    }
+
+    /**
+     * Prints the text into the console of the debug session of the configuration, once that has started.
+     * The session is waited for some minutes: a build comes before it.
+     */
+    private fun announce(project: com.intellij.openapi.project.Project, name: String, profile: RunProfile, text: String) {
+        val connection = project.messageBus.connect()
+        connection.subscribe(com.intellij.xdebugger.XDebuggerManager.TOPIC, object : com.intellij.xdebugger.XDebuggerManagerListener {
+            override fun processStarted(debugProcess: com.intellij.xdebugger.XDebugProcess) {
+                val session = debugProcess.session
+                // the session is of the configuration, or of a copy of it that its runner made
+                if (session.runProfile !== profile && session.sessionName != name && session.runProfile?.name != name) {
+                    return
+                }
+                connection.disconnect()
+                com.intellij.openapi.application.ApplicationManager.getApplication().invokeLater({
+                    val console = session.consoleView ?: return@invokeLater
+                    // the names of the parts are in the colour that the tester prints them in
+                    text.removeSuffix("\n").split("\n").forEachIndexed { index, line ->
+                        val label = index == 0 || line in LABELS
+                        console.print(line + "\n", if (label) LABEL else com.intellij.execution.ui.ConsoleViewContentType.NORMAL_OUTPUT)
+                    }
+                }, project.disposed)
+            }
+        })
+        com.intellij.util.concurrency.AppExecutorUtil.getAppScheduledExecutorService()
+            .schedule({ connection.disconnect() }, 10, java.util.concurrent.TimeUnit.MINUTES)
     }
 
     /**
@@ -257,6 +283,13 @@ class RustDebugRunner : ProgramRunner<RunnerSettings> {
             }
             return header.append("\nOutput:\n").toString()
         }
+
+        private val LABELS = setOf("Input:", "Expected:", "Output:")
+
+        /** How a name of a part of the header looks: the cyan of the tester. */
+        private val LABEL = com.intellij.execution.ui.ConsoleViewContentType(
+            "CHELPER_TEST_LABEL", com.intellij.execution.process.ConsoleHighlighter.CYAN
+        )
 
         /** The id of the Rust plugin's cargo run configuration type. */
         const val CARGO = "CargoCommandRunConfiguration"

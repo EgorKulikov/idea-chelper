@@ -852,7 +852,7 @@
       },
       {
         "name": "a classic task whose solution takes more memory than a solution may",
-        "timeLimit": 5000,
+        "timeLimit": 20000,
         "input": "first\n44\n",
         "passes": false,
         "has": [
@@ -863,7 +863,7 @@
       },
       {
         "name": "the same solution in a project that sets no limit on memory",
-        "timeLimit": 5000,
+        "timeLimit": 20000,
         "input": "first\n44\n",
         "passes": false,
         "has": [

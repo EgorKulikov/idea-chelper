@@ -1,0 +1,3 @@
+# files are checked out as they are stored: the templates and the expected outputs of the tests are compared
+# byte for byte, and git on Windows would otherwise give their lines other ends
+* -text

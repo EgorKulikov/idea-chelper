@@ -18,6 +18,7 @@ import { defaultPython } from '../../src/commands';
  */
 const REQUIRE_TOOLS = (process.env.CHELPER_REQUIRE_TOOLS ?? '') !== '';
 const CACHE = path.join(os.homedir(), '.cache', 'chelper-vscode-test');
+fs.mkdirSync(CACHE, { recursive: true });
 const SOLUTION = 'print(sum(map(int, input().split())))';
 
 async function until(what: string, condition: () => boolean | Promise<boolean>, timeout = 30000): Promise<void> {

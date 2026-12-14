@@ -235,6 +235,22 @@ class TaskListener(private val project: Project) : Disposable {
             val output = connection.getOutputStream()
             output.write("HTTP/1.1 $status\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray(StandardCharsets.ISO_8859_1))
             output.flush()
+            if (!status.startsWith("200")) {
+                // What was refused may not have been read to its end, and a connection closed with something
+                // unread is reset on some systems: the sender then never sees why. A little of it is read.
+                connection.shutdownOutput()
+                connection.soTimeout = DRAIN_TIMEOUT
+                val input = connection.getInputStream()
+                val scratch = ByteArray(8192)
+                var left = DRAINED
+                while (left > 0) {
+                    val read = input.read(scratch)
+                    if (read < 0) {
+                        break
+                    }
+                    left -= read
+                }
+            }
         } catch (ignored: Exception) {
         }
     }
@@ -243,6 +259,10 @@ class TaskListener(private val project: Project) : Disposable {
         /** The port Competitive Companion sends to for CHelper; a system property overrides it for tests. */
         val PORT: Int = Integer.getInteger("chelper.port", 4243)
         private const val READ_TIMEOUT = 5000
+
+        /** How long, ms, and how much of a refused request is read before its connection is closed. */
+        private const val DRAIN_TIMEOUT = 200
+        private const val DRAINED = 65536
 
         /** A whole request has to arrive within this time, ms. */
         private const val REQUEST_TIMEOUT = 15000

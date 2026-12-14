@@ -2085,10 +2085,11 @@ test('a run that has ended with all it started is not signalled again', { skip: 
         const child = cp.spawn('sh', ['-c', 'echo ready; sleep 60'], { detached: true, stdio: ['ignore', 'pipe', 'ignore'] });
         await new Promise<void>(resolve => child.stdout!.once('data', () => resolve()));
         const exited = new Promise<void>(resolve => child.once('exit', () => resolve()));
-        kill(child, 300);
+        // what the shell started is ended with it, and is not gone at once on every system
+        kill(child, 1500);
         await exited;
         // the grace period is long over: the number of the group may be another's by now
-        await new Promise(resolve => setTimeout(resolve, 700));
+        await new Promise(resolve => setTimeout(resolve, 2500));
         assert.deepEqual(sent.filter(one => one.signal !== 0), [{ to: -child.pid!, signal: 'SIGTERM' }]);
         // and one that does not listen is still killed when the period is over
         const deaf = cp.spawn('sh', ['-c', 'trap "" TERM; echo ready; while :; do sleep 1; done'], { detached: true, stdio: ['ignore', 'pipe', 'ignore'] });

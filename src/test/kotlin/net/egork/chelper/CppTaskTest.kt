@@ -161,7 +161,8 @@ class CppTaskTest : JavaCodeInsightFixtureTestCase() {
                 .map { it.relativeTo(File(root, "library_tests/a_sum")).path.replace('\\', '/') }.sorted().toList())
         if (canBuild()) {
             val tests = run(listOf("cmake", "-DACTION=tests", "-DCONFIG=Debug", "-P", "tools/chelper.cmake"))
-            assertTrue(tests, tests.contains("100% tests passed, 0 tests failed out of 1"))
+            // "100% tests passed, 0 tests failed out of 1", and without the failed ones from CMake 4.2
+            assertTrue(tests, Regex("100% tests passed.* out of 1").containsMatchIn(tests))
             // a change of the library that breaks the old solution is seen
             File(root, "library_tests/a_sum/tests/1.ans").writeText("3\n2\n")
             val broken = run(listOf("cmake", "-DACTION=tests", "-DCONFIG=Debug", "-P", "tools/chelper.cmake"), false)

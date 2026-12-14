@@ -19,6 +19,7 @@ import { defaultPython } from '../../src/commands';
  * C/C++ extension, in an editor that has no CodeLLDB, which is what the extension takes when it is there.
  */
 const CACHE = path.join(os.homedir(), '.cache', 'chelper-vscode-test');
+fs.mkdirSync(CACHE, { recursive: true });
 const LANGUAGES = ['python', 'cpp', 'rust'];
 const REQUIRE_TOOLS = (process.env.CHELPER_REQUIRE_TOOLS ?? '') !== '';
 

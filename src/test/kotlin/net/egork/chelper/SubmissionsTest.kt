@@ -304,7 +304,8 @@ class SubmissionsTest : BasePlatformTestCase() {
             holder.forget()
             val words = net.egork.chelper.rust.RustActions.submitterCommandLine(net.egork.chelper.rust.RustWorkspace.of(project)!!,
                 url, "build/chelper/1/main.py")
-            assertEquals("wsl.exe", words.exePath)
+            // on Windows a program named with no directory is found in PATH: the platform would look for it elsewhere
+            assertEquals("wsl.exe", File(words.exePath).name)
             assertEquals(listOf("my submitter", "-v", url, "python3", "build/chelper/1/main.py"), words.parametersList.list)
         } finally {
             File(root, "tools").deleteRecursively()

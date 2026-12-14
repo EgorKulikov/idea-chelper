@@ -729,8 +729,12 @@ export async function run(): Promise<void> {
                 await until('a debugging session starts', () => sessions.length > 0, 2 * MINUTE);
                 const configuration = sessions[0].configuration;
                 assert.equal(configuration.name, `CHelper: ${task}`, 'the session that was started');
-                assert.ok(Array.isArray(configuration.args) && configuration.args.length === 2 && configuration.args[0] === '<' &&
-                    path.basename(String(configuration.args[1])) === '2.in', `the solution reads the test: ${JSON.stringify(configuration.args)}`);
+                // the test is the input of the program, or on Windows what the tool is told to open
+                const args: unknown[] = Array.isArray(configuration.args) ? configuration.args : [];
+                const reads = process.platform === 'win32' && id === 'python'
+                    ? JSON.stringify(args) === JSON.stringify(['debug', task, '2'])
+                    : args.length === 2 && args[0] === '<' && path.basename(String(args[1])) === '2.in';
+                assert.ok(reads, `the solution reads the test: ${JSON.stringify(configuration.args)}`);
                 await until('the program ends', () => debugged.ended, 2 * MINUTE);
                 if (debugged.exitCode !== undefined) {
                     assert.equal(debugged.exitCode, 0, `the program ends well; the debugger said: ${debugged.output.join('').slice(-2000)}`);

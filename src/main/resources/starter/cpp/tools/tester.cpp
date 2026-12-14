@@ -91,6 +91,8 @@
 #define PSAPI_VERSION 2
 #endif
 #include <psapi.h>
+#include <fcntl.h>
+#include <io.h>
 #else
 #include <fcntl.h>
 #include <poll.h>
@@ -3189,6 +3191,11 @@ static const int SKIPPED = 77;
 static int run(int argc, char** argv);
 
 int main(int argc, char** argv) {
+#ifdef _WIN32
+    // what is printed has the ends of lines it is given, as on every other system, and not one more
+    _setmode(_fileno(stdout), _O_BINARY);
+    _setmode(_fileno(stderr), _O_BINARY);
+#endif
     int result = run(argc, argv);
     if (Console::used()) {
         // The thread that reads the console waits for a line that nobody may type, and has the

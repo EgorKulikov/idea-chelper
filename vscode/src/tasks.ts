@@ -1557,7 +1557,9 @@ export function archive(workspace: Workspace, name: string, mode: ArchiveMode): 
         throw error;
     }
     try {
-        fs.rmSync(directory, { recursive: true, force: true });
+        // On Windows a file that something has open for a moment, an editor that is closing or a scanner
+        // of what was just written, cannot be deleted: it is tried again for a few seconds
+        fs.rmSync(directory, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 });
     } catch (error) {
         if (mode === 'delete') {
             // nothing of the task was kept: that it is still there is what went wrong, and it is a member

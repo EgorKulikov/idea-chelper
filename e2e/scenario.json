@@ -787,7 +787,7 @@
               "signal 6 (aborted)"
             ],
             "windows": [
-              "exit code 0x"
+              "exit code 3"
             ]
           },
           "python": {
@@ -983,7 +983,7 @@
               "signal 6 (aborted)"
             ],
             "windows": [
-              "exit code 0x"
+              "exit code 3"
             ]
           },
           "python": {

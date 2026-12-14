@@ -992,8 +992,10 @@ sys.exit(0 if got == str(2 * n) else 1)
         }
         // with a carriage return, as a program on Windows ends its lines, it is the line
         TwiceTask.multi = false
-        val returned = twice.replace("print(\"##chelper next\")", "sys.stdout.write(\"##chelper next\\r\\n\")")
-        assertTrue(returned != twice)
+        // (there Python writes the return itself, and one written here would be a second one)
+        val returned = if (File.separatorChar == '\\') twice else
+            twice.replace("print(\"##chelper next\")", "sys.stdout.write(\"##chelper next\\r\\n\")")
+        assertTrue(File.separatorChar == '\\' || returned != twice)
         external(TwiceTask::class.java, "python3 twice.py early {input}", mapOf("twice.py" to returned), Test("5\n", null)) { ok, output, _ ->
             assertTrue(output, ok)
             assertTrue(output, output.contains("--- run 2 ---"))

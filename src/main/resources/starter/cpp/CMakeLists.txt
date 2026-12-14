@@ -54,6 +54,14 @@ else()
     set(CHELPER_INLINER_OPTIONS --keep-unused)
 endif()
 
+# With Visual C++ a program that aborts says so in a window and waits: tools/quiet.cpp has it say so to
+# the standard error and end.
+function(chelper_quiet PROGRAM)
+    if(MSVC AND EXISTS ${CMAKE_SOURCE_DIR}/tools/quiet.cpp)
+        target_sources(${PROGRAM} PRIVATE ${CMAKE_SOURCE_DIR}/tools/quiet.cpp)
+    endif()
+endfunction()
+
 # The programs of the task in DIRECTORY, called PROGRAM and PROGRAM_<part>. The list of the part
 # programs is left in CHELPER_PART_TARGETS.
 function(chelper_programs PROGRAM DIRECTORY)
@@ -61,6 +69,7 @@ function(chelper_programs PROGRAM DIRECTORY)
     # LOCAL is defined when a task is built here, and not on the judge
     target_compile_definitions(${PROGRAM} PRIVATE LOCAL)
     target_include_directories(${PROGRAM} PRIVATE ${CHELPER_LIBRARY})
+    chelper_quiet(${PROGRAM})
     set(PART_TARGETS)
     file(GLOB PARTS ${DIRECTORY}/*.cpp)
     foreach(SOURCE ${PARTS})
@@ -68,6 +77,7 @@ function(chelper_programs PROGRAM DIRECTORY)
         if(PART MATCHES "${CHELPER_PARTS}")
             add_executable(${PROGRAM}_${PART} ${SOURCE})
             target_include_directories(${PROGRAM}_${PART} PRIVATE ${CHELPER_LIBRARY})
+            chelper_quiet(${PROGRAM}_${PART})
             list(APPEND PART_TARGETS ${PROGRAM}_${PART})
         endif()
     endforeach()

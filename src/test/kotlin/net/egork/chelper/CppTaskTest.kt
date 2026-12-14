@@ -226,7 +226,8 @@ class CppTaskTest : JavaCodeInsightFixtureTestCase() {
         assertTrue(output, output.contains("tests passed") && output.contains("Verdict: \u001B[32mOK"))
         assertTrue(output, output.contains("##teamcity[testStarted name='Test 1' locationHint='chelper-rust://a_sum/1']"))
         assertFalse(output, output.contains("failed"))
-        assertEquals("3\n1\n", File(root, "tasks/a_sum/tests/1.out").readText())
+        // the file is what the program wrote: on Windows its lines end with a carriage return too
+        assertEquals("3\n1\n", File(root, "tasks/a_sum/tests/1.out").readText().replace("\r\n", "\n"))
         val submission = File(root, "output/main.cpp").readText()
         assertTrue(submission, submission.contains("// the sum\ninline long long add(") && submission.contains("#define LOG(x)\n"))
         assertFalse(submission, submission.contains("add.hpp") || submission.contains("LOCAL") || submission.contains("ADD_HPP") ||

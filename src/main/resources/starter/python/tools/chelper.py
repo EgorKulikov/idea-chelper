@@ -224,8 +224,9 @@ def seconds(milliseconds):
 
 
 def read_file(path):
+    # a program on Windows ends its lines with a carriage return too: what is shown and compared has none
     try:
-        return Path(path).read_bytes().decode("utf-8", "replace")
+        return Path(path).read_bytes().decode("utf-8", "replace").replace("\r\n", "\n")
     except OSError:
         return None
 

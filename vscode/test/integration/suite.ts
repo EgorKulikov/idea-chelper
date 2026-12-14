@@ -331,7 +331,7 @@ export async function run(): Promise<void> {
         fs.writeFileSync(process.env.CHELPER_E2E_RESULT!, JSON.stringify(steps, null, 2));
     };
 
-    const extension = vscode.extensions.all.find(candidate => candidate.packageJSON.name === 'chelper')!;
+    const extension = vscode.extensions.all.find(candidate => candidate.packageJSON.name === 'contest-helper')!;
     assert.ok(extension, 'the extension is there');
     const api: Api = await extension.activate();
     /** The stored tests of the task as the extension names them. */

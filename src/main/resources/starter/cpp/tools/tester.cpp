@@ -1026,7 +1026,16 @@ static std::optional<std::string> read_file(const fs::path& path) {
     }
     std::stringstream content;
     content << stream.rdbuf();
-    return content.str();
+    // a program on Windows ends its lines with a carriage return too: what is shown and compared has none
+    std::string text = content.str();
+    std::string unified;
+    unified.reserve(text.size());
+    for (size_t at = 0; at < text.size(); at++) {
+        if (text[at] != '\r' || at + 1 >= text.size() || text[at + 1] != '\n') {
+            unified.push_back(text[at]);
+        }
+    }
+    return unified;
 }
 
 /// Writes a file. Returns what went wrong, as "<the file> could not be written: <why>"; empty if

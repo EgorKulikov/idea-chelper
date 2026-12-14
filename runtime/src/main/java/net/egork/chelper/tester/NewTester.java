@@ -29,6 +29,15 @@ public class NewTester {
     private static long maximalTime;
     private static String lastOutput;
 
+    /**
+     * The text with lines that end the way they do everywhere but on Windows, where a solution ends them
+     * with a carriage return too: the output that is kept and the one the IDE compares are the same on
+     * every system.
+     */
+    private static String unified(String text) {
+        return text == null ? null : text.replace("\r\n", "\n");
+    }
+
     /** Second argument that switches the tester to stress testing. */
     public static final String STRESS = "--stress";
 
@@ -292,7 +301,7 @@ public class NewTester {
             verdict = new Verdict(Verdict.VerdictType.RTE, (runner.runs() > 1 ? "run " + runner.failedRun() + ": " : "")
                     + failure.getClass().getSimpleName());
         }
-        lastOutput = runner.output();
+        lastOutput = unified(runner.output());
         verdicts.add(verdict);
         maximalTime = Math.max(time, maximalTime);
         System.out.print(label("Verdict: "));
@@ -328,7 +337,7 @@ public class NewTester {
             maximalTime = Math.max(time, maximalTime);
             String result = streams != null ? new String(bytes.toByteArray(), java.nio.charset.StandardCharsets.UTF_8)
                     : writer.getBuffer().toString();
-            lastOutput = result;
+            lastOutput = unified(result);
             print(result, truncate);
             System.out.print(label("Verdict: "));
             Verdict checkResult = check(checkerClass, test.input, test.output, result, task.checkerParameters);

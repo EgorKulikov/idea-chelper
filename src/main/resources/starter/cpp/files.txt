@@ -12,5 +12,6 @@ templates/sites/default.cpp
 templates/snippets.cpp
 tools/chelper.cmake
 tools/inliner.cpp
+tools/quiet.cpp
 tools/settings.cmake
 tools/tester.cpp

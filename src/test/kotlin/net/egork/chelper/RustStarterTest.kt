@@ -291,12 +291,15 @@ class RustStarterTest : JavaCodeInsightFixtureTestCase() {
             override val builder: (RustWorkspace, String, List<String>, com.intellij.openapi.Disposable, () -> Boolean) -> Map<String, String>?
                 get() = { _, title, command, _, _ ->
                     assertEquals("Build a_sum", title)
+                    assertTrue("the build has the lock of the builds of the project", workspace.buildLock.isHeldByCurrentThread)
                     builds.add(command)
                     build(command)
                 }
         }
         fun start(profile: com.intellij.execution.configurations.RunProfile = configuration): org.jetbrains.concurrency.Promise<com.intellij.execution.ui.RunContentDescriptor?> {
-            val environment = com.intellij.execution.runners.ExecutionEnvironmentBuilder.create(executor, settings).build()
+            // as the IDE makes it: of the configuration, or of the profile that stands for it
+            val environment = com.intellij.execution.runners.ExecutionEnvironmentBuilder.create(executor, settings).runProfile(profile).build()
+            assertSame(profile, environment.runProfile)
             val state = profile.getState(executor, environment)!!
             val promise = runner.execute(environment, state)
             val until = System.currentTimeMillis() + 30000
@@ -336,7 +339,8 @@ class RustStarterTest : JavaCodeInsightFixtureTestCase() {
             mapOf("a_sum" to "/t/a_sum")
         }
         assertEquals(org.jetbrains.concurrency.Promise.State.SUCCEEDED, start().state)
-        assertEquals("a_sum is being built for a run already: see the Build window", second)
+        assertEquals("A run of a_sum is being started already", second)
+        assertFalse(workspace.buildLock.isLocked)
         assertEquals(2, shown.size)
         build = { mapOf("a_sum" to "/t/a_sum") }
         assertEquals(org.jetbrains.concurrency.Promise.State.SUCCEEDED, start().state)
@@ -355,13 +359,26 @@ class RustStarterTest : JavaCodeInsightFixtureTestCase() {
         assertEquals(1, builds.size)
         assertEquals(4, shown.size)
         assertNotNull(shown[3])
+        // the configuration given another task while its task is built: no run of either
+        build = {
+            configuration.taskName = "another"
+            mapOf("a_sum" to "/t/a_sum")
+        }
+        try {
+            start()
+            assertEquals(4, shown.size)
+            assertEquals("The run configuration was given another task while a_sum was being started", told.last())
+        } finally {
+            configuration.taskName = "a_sum"
+        }
         // a tester that knows of no programs given to it builds for itself: the run is started as it always was
         val cargo = File(root, "tester/src/cargo.rs")
         val source = cargo.readText()
         try {
+            // (main.rs tells of the variable still: it is cargo.rs that reads it)
             cargo.writeText(source.replace("CHELPER_PROGRAMS", "CHELPER_OTHER"))
+            assertTrue(File(root, "tester/src/main.rs").readText().contains("CHELPER_PROGRAMS"))
             val main = File(root, "tester/src/main.rs").readText()
-            File(root, "tester/src/main.rs").writeText(main.replace("CHELPER_PROGRAMS", "CHELPER_OTHER"))
             try {
                 assertFalse(net.egork.chelper.rust.RustBuildRunner.takesPrograms(workspace))
                 builds.clear()

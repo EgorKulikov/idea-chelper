@@ -572,12 +572,36 @@ class RustTaskTest : JavaCodeInsightFixtureTestCase() {
             override fun getIcon(): javax.swing.Icon? = null
         }
         assertSame(configuration, net.egork.chelper.rust.RustBuildRunner.configuration(standsFor))
+        assertTrue(net.egork.chelper.rust.RustBuildRunner().canRun("Run", standsFor))
+        assertFalse(net.egork.chelper.rust.RustBuildRunner().canRun("Debug", standsFor))
         assertSame(configuration, net.egork.chelper.rust.RustBuildRunner.configuration(configuration))
         assertNull(net.egork.chelper.rust.RustBuildRunner.configuration(object : com.intellij.execution.configurations.RunProfile {
             override fun getState(executor: com.intellij.execution.Executor, environment: com.intellij.execution.runners.ExecutionEnvironment) = null
             override fun getName(): String = "other"
             override fun getIcon(): javax.swing.Icon? = null
         }))
+        // the command of a run and what it is told: after a build done for it, of that build
+        configuration.tests = null
+        val plain = configuration.runCommand(workspace, null, false, null)
+        assertEquals(configuration.cargoCommand(workspace, true), plain.first)
+        assertEquals("" to "", plain.second["CHELPER_BUILT"] to plain.second["CHELPER_PROGRAMS"])
+        val after = configuration.runCommand(workspace, "2", false,
+            RustTaskConfiguration.Built("b_second", listOf("cargo", "run", "as", "built"), mapOf("b_second" to "/t/b_second")))
+        assertEquals(listOf("cargo", "run", "as", "built"), after.first)
+        assertEquals(listOf("1", "b_second=/t/b_second", "2"), listOf("CHELPER_BUILT", "CHELPER_PROGRAMS", "CHELPER_TESTS").map { after.second[it] })
+        try {
+            configuration.runCommand(workspace, null, false, RustTaskConfiguration.Built("a_first", listOf("cargo"), emptyMap()))
+            fail("the programs of another task were taken")
+        } catch (e: com.intellij.execution.ExecutionException) {
+            assertTrue(e.message, e.message!!.contains("a_first"))
+        }
+        try {
+            configuration.launch(workspace, "a_first")
+            fail("a launch of another task than the configuration's")
+        } catch (e: com.intellij.execution.ExecutionException) {
+            assertTrue(e.message, e.message!!.contains("a_first"))
+        }
+        assertEquals("b_second", configuration.launch(workspace).task)
         // the tester is told of a build only by the run the build was done for
         assertNull(configuration.testerEnvironment(workspace, null, false)["CHELPER_BUILT"])
         val told = configuration.testerEnvironment(workspace, null, false, linkedMapOf("a" to "/t/a", "a_checker" to "/t/a=b/a_checker"))
@@ -622,12 +646,19 @@ class RustTaskTest : JavaCodeInsightFixtureTestCase() {
                 }
             }
             fun shown(): List<String> = synchronized(events) { ArrayList(events).also { events.clear() } }
+            java.nio.file.Files.createDirectories(workspace.root.resolve("tasks/a/src"))
+            java.nio.file.Files.writeString(workspace.root.resolve("tasks/a/src/main.rs"), "fn main() {}\n")
             assertEquals(mapOf("a" to "/t/a"), build.build(workspace, "passes", listOf("sh", "-c",
                 """printf '%s\n' '{"reason":"compiler-artifact","target":{"kind":["bin"],"name":"a"},"executable":"/t/a"}'; printf '%s\n' '{"reason":"compiler-message","message":{"rendered":"warning: w\n","level":"warning","message":"w","spans":[{"file_name":"tasks/a/src/main.rs","is_primary":true,"line_start":4,"line_end":4,"column_start":1,"column_end":2}]}}'; echo Compiling >&2"""), testRootDisposable, window))
             val passed = shown()
             assertEquals(passed.toString(), "start:passes", passed.first())
             assertTrue(passed.toString(), passed.last().startsWith("finish:Success"))
             assertTrue(passed.toString(), "file:WARNING:w:main.rs:3" in passed && "output:warning: w" in passed && "output:Compiling" in passed)
+            // a place in a file that is not there, of the standard library as the compiler names it, is none
+            assertNotNull(build.build(workspace, "placeless", listOf("sh", "-c",
+                """printf '%s\n' '{"reason":"compiler-message","message":{"rendered":"warning: v\n","level":"warning","message":"v","spans":[{"file_name":"/rustc/abc/library/core/src/x.rs","is_primary":true,"line_start":4,"line_end":4,"column_start":1,"column_end":2}]}}'"""), testRootDisposable, window))
+            val placeless = shown()
+            assertTrue(placeless.toString(), "message:WARNING:v" in placeless && placeless.none { it.startsWith("file:") })
             // a build that fails with an error of the compiler says that; one cargo ends by itself says how
             assertNull(build.build(workspace, "fails", listOf("sh", "-c",
                 """printf '%s\n' '{"reason":"compiler-message","message":{"rendered":"error: linking\n","level":"error","message":"linking","spans":[]}}'; exit 101"""), testRootDisposable, window))
@@ -643,6 +674,37 @@ class RustTaskTest : JavaCodeInsightFixtureTestCase() {
             assertTrue(System.currentTimeMillis() - began < 30000)
             val stopped = shown()
             assertEquals(stopped.toString(), "finish:Cancelled", stopped.last())
+            // stopped the moment it is shown, before there is a process to stop: none is left behind
+            var pressed = 0
+            val impatient = object : net.egork.chelper.rust.RustBuild.Window by window {
+                override fun start(title: String, directory: String, stop: () -> Unit, running: () -> Boolean) {
+                    window.start(title, directory, stop, running)
+                    assertFalse(running())
+                    stop()
+                    pressed++
+                }
+            }
+            val marker = workspace.root.resolve("ran-to-its-end")
+            val early = System.currentTimeMillis()
+            assertNull(build.build(workspace, "early", listOf("sh", "-c", "sleep 5; touch $marker"), testRootDisposable, impatient))
+            assertEquals(1, pressed)
+            assertTrue(System.currentTimeMillis() - early < 4000)
+            assertEquals("finish:Cancelled", shown().last())
+            // what the build is for ends while it runs: the build is stopped
+            val brief = com.intellij.openapi.util.Disposer.newDisposable()
+            com.intellij.openapi.util.Disposer.register(testRootDisposable, brief)
+            val ender = Thread {
+                Thread.sleep(500)
+                com.intellij.openapi.util.Disposer.dispose(brief)
+            }
+            ender.start()
+            val mid = System.currentTimeMillis()
+            assertNull(build.build(workspace, "ended", listOf("sh", "-c", "sleep 60"), brief, window))
+            ender.join()
+            assertTrue(System.currentTimeMillis() - mid < 30000)
+            assertEquals("finish:Cancelled", shown().last())
+            Thread.sleep(5200 - minOf(5200, System.currentTimeMillis() - early))
+            assertFalse("the build that was stopped early ran on", java.nio.file.Files.exists(marker))
             // what the build is for is over before it began: nothing is started, and nothing shown
             val over = com.intellij.openapi.util.Disposer.newDisposable()
             com.intellij.openapi.util.Disposer.dispose(over)
@@ -686,9 +748,6 @@ class RustTaskTest : JavaCodeInsightFixtureTestCase() {
         // arguments are split as a shell splits them; which build it is is not theirs to say
         assertEquals(listOf("cargo", "run", "--release", "--locked", "--features", "x", "--config", "a b", "--package", "b_second", "--bin", "b_second"),
             configuration.cargoCommand(workspace, true))
-        // and what is built before the run is what the run would build
-        assertEquals(listOf("cargo", "build", "--release", "--locked", "--features", "x", "--config", "a b", "--package", "b_second", "--bin", "b_second"),
-            configuration.buildCommand(workspace))
         // debugging takes the debug build
         assertEquals(listOf("cargo", "run", "--locked", "--features", "x", "--config", "a b", "--package", "b_second", "--bin", "b_second"),
             configuration.cargoCommand(workspace, false))

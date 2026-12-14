@@ -31,9 +31,14 @@ pub fn build_for_run(root: &Path, arguments: &[OsString], program: &str) -> Opti
     if let Some(programs) = built_by_the_ide(program) {
         return Some(programs);
     }
-    if std::env::var_os("CHELPER_BUILT").is_some() {
+    // (a variable that is there and empty is one that is not there)
+    if std::env::var_os("CHELPER_BUILT").is_some_and(|built| !built.is_empty()) {
         match build_saying(root, arguments, "bin", false) {
-            Ok(built) => return Some(built),
+            Ok(built) => {
+                // why this run took the time of a build more
+                say("(the task was built once more: the programs the IDE built were not named, or are not there)");
+                return Some(built);
+            }
             // cargo is not there, or was stopped with the tester: the same is true the next time
             Err(false) => return None,
             Err(true) => {}
@@ -43,7 +48,7 @@ pub fn build_for_run(root: &Path, arguments: &[OsString], program: &str) -> Opti
 }
 
 fn built_by_the_ide(program: &str) -> Option<HashMap<String, PathBuf>> {
-    let named = std::env::var("CHELPER_PROGRAMS").ok()?;
+    let named = std::env::var("CHELPER_PROGRAMS").ok().filter(|named| !named.is_empty())?;
     let mut programs = HashMap::new();
     for one in named.split(',').filter(|one| !one.is_empty()) {
         let (name, file) = one.split_once('=')?;

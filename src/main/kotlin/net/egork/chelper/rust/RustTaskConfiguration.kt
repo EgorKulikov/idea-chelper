@@ -238,17 +238,13 @@ class RustTaskConfiguration(project: Project, factory: ConfigurationFactory, nam
 
     /**
      * What `cargo build` is to build for the run of the task to find nothing left to build: the arguments
-     * the tester gives to cargo, or the ones of `cargo run` in a project whose tester is no program.
+     * the tester gives to cargo. Of a project whose tester is a program: no other is built before its run.
      */
     fun buildCommand(workspace: RustWorkspace): List<String> = buildCommand(workspace, RustTaskSettings.read(workspace, taskName))
 
     private fun buildCommand(workspace: RustWorkspace, settings: RustTaskSettings.Settings): List<String> {
         val given = Arguments(settings.release, workspace.settings.cargoArguments + " " + settings.cargoArguments)
-        return if (workspace.processTester) {
-            listOf("cargo", "build", "--package", taskName, "--bins") + given.release + given.extra
-        } else {
-            listOf("cargo", "build") + given.release + given.extra + listOf("--package", taskName, "--bin", taskName)
-        }
+        return listOf("cargo", "build", "--package", taskName, "--bins") + given.release + given.extra
     }
 
     /**
@@ -257,8 +253,11 @@ class RustTaskConfiguration(project: Project, factory: ConfigurationFactory, nam
      */
     class Launch(val task: String, val build: List<String>, val run: List<String>)
 
-    fun launch(workspace: RustWorkspace): Launch {
-        val task = taskName
+    /**
+     * @param task the task the run was asked for
+     * @throws ExecutionException if the configuration is of another task by now
+     */
+    fun launch(workspace: RustWorkspace, task: String = taskName): Launch {
         val settings = RustTaskSettings.read(workspace, task)
         val launch = Launch(task, buildCommand(workspace, settings), cargoCommand(workspace, true, settings))
         if (taskName != task) {
@@ -274,6 +273,29 @@ class RustTaskConfiguration(project: Project, factory: ConfigurationFactory, nam
     interface PreBuilt {
         /** Set once [Launch.build] was done: the run is [Built.run], and neither builds nor shows a build again. */
         var built: Built?
+    }
+
+    /**
+     * The command of a run and what it is told through its environment. After a build that was done for
+     * it, [built], the run is the one that build was for and is told of the programs it left.
+     *
+     * @throws ExecutionException if the configuration is of another task than the one that was built
+     */
+    fun runCommand(workspace: RustWorkspace, tests: String?, stress: Boolean, built: Built?): Pair<List<String>, Map<String, String>> {
+        if (built != null && built.task != taskName) {
+            throw ExecutionException("The run configuration was given another task while ${built.task} was being built")
+        }
+        val variables = LinkedHashMap(testerEnvironment(workspace, tests, stress, built?.programs))
+        if (workspace.language == Language.RUST && built == null) {
+            // no build was done for this run: what the IDE itself may have been told of one is not for it
+            variables["CHELPER_BUILT"] = ""
+            variables["CHELPER_PROGRAMS"] = ""
+        }
+        if (workspace.language == Language.PYTHON) {
+            // what Python prints is seen as it is printed, and not when its buffer is full
+            variables["PYTHONUNBUFFERED"] = "1"
+        }
+        return (built?.run ?: cargoCommand(workspace, true)) to variables
     }
 
     /**
@@ -327,17 +349,8 @@ class RustTaskConfiguration(project: Project, factory: ConfigurationFactory, nam
             if (workspace.language == Language.PYTHON && !Files.isRegularFile(workspace.root.resolve(PYTHON_SCRIPT))) {
                 throw ExecutionException("The project has no $PYTHON_SCRIPT, the tool that runs a task")
             }
-            val built = built
-            if (built != null && built.task != taskName) {
-                throw ExecutionException("The run configuration was given another task while ${built.task} was being built")
-            }
-            val variables = LinkedHashMap(testerEnvironment(workspace, tests, stress, built?.programs))
-            if (workspace.language == Language.PYTHON) {
-                // what Python prints is seen as it is printed, and not when its buffer is full
-                variables["PYTHONUNBUFFERED"] = "1"
-            }
-            val handler = ColoredProcessHandler(
-                workspace.commandLine(built?.run ?: cargoCommand(workspace, true), variables))
+            val (command, variables) = runCommand(workspace, tests, stress, built)
+            val handler = ColoredProcessHandler(workspace.commandLine(command, variables))
             ProcessTerminatedListener.attach(handler)
             handler.addProcessListener(object : ProcessListener {
                 override fun processTerminated(event: ProcessEvent) {

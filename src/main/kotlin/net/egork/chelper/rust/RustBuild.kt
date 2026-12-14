@@ -118,14 +118,16 @@ object RustBuild {
         val level = text(message, "level") ?: ""
         val title = text(message, "message") ?: ""
         val spans = message.get("spans")?.takeIf { it.isJsonArray }?.asJsonArray?.mapNotNull { it as? JsonObject } ?: emptyList()
-        var place = spans.firstOrNull { it.get("is_primary")?.takeIf { p -> p.isJsonPrimitive }?.asBoolean == true }
+        val primary = spans.firstOrNull { it.get("is_primary")?.takeIf { p -> p.isJsonPrimitive }?.asBoolean == true }
+        var place = primary
         // what a macro of another crate expands to is in a file of that crate: the place is where it is used
         var depth = 0
         while (place != null && depth++ < 64 && text(place, "file_name")?.let { foreign(it) } != false) {
             place = ((place.get("expansion") as? JsonObject)?.get("span") as? JsonObject) ?: break
         }
-        if (place != null && text(place, "file_name") == null) {
-            place = null
+        if (place != null && text(place, "file_name")?.let { foreign(it) } != false) {
+            // used in no file of the workspace: the place is the one the compiler names first
+            place = primary?.takeIf { text(it, "file_name") != null }
         }
         val kind = when {
             // what the compiler says at the end of all it said, which cargo mostly keeps to itself
@@ -237,6 +239,8 @@ object RustBuild {
                 override fun getActionUpdateThread(): ActionUpdateThread = ActionUpdateThread.BGT
             }
             val descriptor = DefaultBuildDescriptor(Any(), title, directory, System.currentTimeMillis()).withAction(action)
+            // a build that failed starts no tests: the window that says why comes forward
+            descriptor.isActivateToolWindowWhenFailed = true
             progress = BuildViewManager.createBuildProgress(project).also {
                 it.start(object : BuildProgressDescriptor {
                     override fun getTitle(): String = title
@@ -267,7 +271,7 @@ object RustBuild {
         }
     }
 
-    /** What the build is given as the run is: cargo builds anew what was built with other settings. */
+    /** What the build is given as the run is: a program that asks what it was built with is told the same. */
     val ENVIRONMENT: Map<String, String> = mapOf("CARGO_TERM_COLOR" to "always", "RUST_BACKTRACE" to "1")
 
     /**
@@ -325,7 +329,8 @@ object RustBuild {
                         if (message.kind == MessageEvent.Kind.ERROR) {
                             errors++
                         }
-                        val place = message.file?.let { location(workspace, it) }
+                        // a file that is not there, of the standard library as the compiler names it, is no place
+                        val place = message.file?.let { location(workspace, it) }?.takeIf { runCatching { Files.isRegularFile(it) }.getOrDefault(false) }
                         val told = plain(message.rendered).ifEmpty { message.title }
                         if (message.kind != null && place != null) {
                             progress.message(message.title, told, message.kind,
@@ -423,18 +428,18 @@ open class RustBuildRunner : AsyncProgramRunner<RunnerSettings>() {
     override fun getRunnerId(): String = "CHelperRustBuild"
 
     override fun canRun(executorId: String, profile: RunProfile): Boolean =
-        executorId == DefaultRunExecutor.EXECUTOR_ID && profile is RustTaskConfiguration &&
-            RustWorkspace.of(profile.project)?.language == Language.RUST
+        executorId == DefaultRunExecutor.EXECUTOR_ID &&
+            configuration(profile)?.let { RustWorkspace.of(it.project)?.language == Language.RUST } == true
 
     public override fun execute(environment: ExecutionEnvironment, state: RunProfileState): Promise<RunContentDescriptor?> {
-        // the tests that failed are run once more by the runner of the run they failed in, whatever it can
-        // run: the profile is one that stands for the configuration then
+        // the tests that failed are run once more as a profile that stands for the configuration
         val configuration = configuration(environment.runProfile)
         val workspace = configuration?.let { RustWorkspace.of(it.project) }
         if (configuration == null || workspace == null || workspace.language != Language.RUST || state !is RustTaskConfiguration.PreBuilt) {
             // not a run this runner was chosen for by what it says it can run: run as any other runner would
             return resolvedPromise(show(environment, state))
         }
+        // the task as it is now: the run is of this one, whatever the configuration is given meanwhile
         val task = configuration.taskName
         if (!workspace.hasTask(task)) {
             throw ExecutionException("No task $task")
@@ -443,11 +448,11 @@ open class RustBuildRunner : AsyncProgramRunner<RunnerSettings>() {
         FileDocumentManager.getInstance().saveAllDocuments()
         val key = project.locationHash + "/" + task
         if (!BUILDING.add(key)) {
-            throw ExecutionException("$task is being built for a run already: see the Build window")
+            throw ExecutionException("A run of $task is being started already")
         }
         val promise = AsyncPromise<RunContentDescriptor?>()
         val over = AtomicBoolean()
-        val lifetime = Disposer.newDisposable("the build of $task")
+        val lifetime = Disposer.newDisposable("the start of $task")
         // however this ends, by the project being closed too, the run is not left as one that is starting
         Disposer.register(lifetime) {
             over.set(true)
@@ -461,62 +466,71 @@ open class RustBuildRunner : AsyncProgramRunner<RunnerSettings>() {
             }
             object : Task.Backgroundable(project, "Building $task", true) {
                 override fun run(indicator: ProgressIndicator) {
-                    // null for a project whose tester builds for itself, and shows that in its console
+                    // what the build came to: the programs, with the run they are for; nothing, of a project
+                    // whose tester builds for itself and shows that in its console; or why there is no run
                     var built: RustTaskConfiguration.Built? = null
+                    var failure: Throwable? = null
+                    var started = true
                     try {
                         if (takesPrograms(workspace)) {
-                            val launch = configuration.launch(workspace)
+                            val launch = configuration.launch(workspace, task)
                             // one build of the project at a time: the submission a build writes is read by
                             // the one that asked for it
                             indicator.text = "Waiting for another build"
-                            while (!workspace.buildLock.tryLock(200, TimeUnit.MILLISECONDS)) {
-                                if (indicator.isCanceled || over.get()) {
-                                    Disposer.dispose(lifetime)
-                                    return
-                                }
+                            var locked = false
+                            while (!locked && !indicator.isCanceled && !over.get()) {
+                                locked = workspace.buildLock.tryLock(200, TimeUnit.MILLISECONDS)
                             }
-                            val programs = try {
+                            val programs = if (!locked) null else try {
                                 indicator.text = "Building $task"
                                 builder(workspace, "Build $task", launch.build, lifetime) { indicator.isCanceled || over.get() }
                             } finally {
                                 workspace.buildLock.unlock()
                             }
                             if (programs == null) {
-                                Disposer.dispose(lifetime)
-                                return
+                                started = false
+                            } else {
+                                built = RustTaskConfiguration.Built(task, launch.run, programs)
                             }
-                            built = RustTaskConfiguration.Built(launch.task, launch.run, programs)
                         }
                     } catch (e: ProcessCanceledException) {
-                        Disposer.dispose(lifetime)
-                        throw e
-                    } catch (e: ExecutionException) {
-                        // cargo is not there, say: told as what keeps any run from starting is told
-                        ApplicationManager.getApplication().invokeLater({
-                            if (!over.get()) {
-                                failed(environment, e)
-                            }
-                            Disposer.dispose(lifetime)
-                        }, ModalityState.nonModal(), project.disposed)
-                        return
+                        started = false
                     } catch (e: Throwable) {
-                        promise.setError(e)
+                        failure = e
+                    }
+                    if (!started || over.get()) {
                         Disposer.dispose(lifetime)
                         return
                     }
-                    ApplicationManager.getApplication().invokeLater({
-                        try {
-                            // over: the project was closed since, and the run with it
-                            if (!over.get()) {
-                                state.built = built
-                                promise.setResult(show(environment, state))
+                    // the rest is the UI thread's: the tests are started there, and what kept them from
+                    // starting is told there
+                    try {
+                        ApplicationManager.getApplication().invokeLater({
+                            try {
+                                when {
+                                    // over: the project was closed since, and the run with it; cancelled: after the build
+                                    over.get() || indicator.isCanceled -> Unit
+                                    // cargo is not there, say: told as what keeps any run from starting is told
+                                    failure is ExecutionException -> failed(environment, failure)
+                                    failure != null -> promise.setError(failure)
+                                    // the run that was asked for is of a task the configuration is not of any more
+                                    configuration.taskName != task -> failed(environment,
+                                        ExecutionException("The run configuration was given another task while $task was being started"))
+                                    else -> {
+                                        state.built = built
+                                        promise.setResult(show(environment, state))
+                                    }
+                                }
+                            } catch (e: Throwable) {
+                                promise.setError(e)
+                            } finally {
+                                Disposer.dispose(lifetime)
                             }
-                        } catch (e: Throwable) {
-                            promise.setError(e)
-                        } finally {
-                            Disposer.dispose(lifetime)
-                        }
-                    }, ModalityState.nonModal(), project.disposed)
+                        }, ModalityState.nonModal(), project.disposed)
+                    } catch (e: Throwable) {
+                        Disposer.dispose(lifetime)
+                        throw e
+                    }
                 }
             }.queue()
         } catch (e: Throwable) {
@@ -556,10 +570,9 @@ open class RustBuildRunner : AsyncProgramRunner<RunnerSettings>() {
             if (!workspace.processTester) {
                 return false
             }
-            val source = workspace.root.resolve("tester").resolve("src")
-            return listOf("cargo.rs", "main.rs").any { name ->
-                runCatching { Files.readString(source.resolve(name)).contains("CHELPER_PROGRAMS") }.getOrDefault(false)
-            }
+            // where the tester reads it, and not where it only tells of it
+            val source = workspace.root.resolve("tester").resolve("src").resolve("cargo.rs")
+            return runCatching { Files.readString(source).contains("\"CHELPER_PROGRAMS\"") }.getOrDefault(false)
         }
     }
 }

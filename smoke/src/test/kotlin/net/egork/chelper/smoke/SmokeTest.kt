@@ -389,7 +389,7 @@ class SmokeTest {
                         driver.cast(descriptor.getExecutionConsole()!!, ConsoleRef::class).getConsole().let { it.flushDeferredText(); it.getText() }
                     }
                 } catch (e: Exception) {
-                    println("[smoke] the console of the run is not read in this IDE: ${e.message}")
+                    finding("Run: the console of the run could not be read: ${e.message}")
                     null
                 }
                 if (said != null) {

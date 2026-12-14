@@ -498,14 +498,19 @@ there in RustRover and in IDEA with that plugin installed.
     `<name>=<file>` separated by commas, a name being the name of a program of the task (`a_sum`,
     `a_sum_checker`). If the solution is among them and every file is there, the tester runs them as they
     are and builds nothing. That is a build saved and not only a line: every build of a task has something
-    to do, its build script writes the submission anew. Programs whose names or files have a comma in
-    them are not named, and the tester builds.
-  - `CHELPER_BUILT` (Rust only), set with the above: the build was shown already. A tester that has to
+    to do, its build script writes the submission anew. Programs are not named if a name or a file of
+    them has a comma in it, or a name an equals sign: the tester builds then, a second time and without
+    a word.
+  - `CHELPER_BUILT` (Rust only), set after that build whether its programs are named or not: the build
+    was shown already. A tester that has to
     build after all builds without showing what cargo says; if that build fails, it builds once more in the
     open. The plugin builds first only in a project whose tester knows `CHELPER_PROGRAMS` (its source is
     looked at); a project with an older tester, or with a tester that is a library, is run as it always
     was, and builds in the console of the run. Copy `tester/src` of a new project to get the build into
     the Build window.
+    While the task is being built there is no run yet to stop: the build is stopped by Stop of the
+    Build window, or by cancelling "Building <task>" in the status bar. A run that was not built first
+    is given both variables empty, which is as if they were not there.
   - `RUST_BACKTRACE=1` is set as well, so that a panic comes with its stack trace.
 
   The plugin shows a diff for a failed test that is reported as a `comparisonFailure` with `expected` and

@@ -495,9 +495,10 @@ there in RustRover and in IDEA with that plugin installed.
     above then.
   - `CHELPER_BUILT`: the plugin has built the task itself, with the arguments the tester gives to cargo, and
     shown that build in the Build window (Rust only): the tester asks cargo for the programs without
-    showing what cargo says, the warnings among it. If there is something to build after all and it fails,
-    the tester builds once more in the open. A tester that does not know the variable shows the warnings
-    a second time, in the console of the run.
+    showing what cargo says, the warnings among it. If there is something to build after all, it is built
+    without a word when it can be, its warnings not shown anywhere; when it cannot, the tester builds
+    once more in the open. A tester that does not know the variable shows the warnings a second time, in
+    the console of the run.
   - `RUST_BACKTRACE=1` is set as well, so that a panic comes with its stack trace.
 
   The plugin shows a diff for a failed test that is reported as a `comparisonFailure` with `expected` and

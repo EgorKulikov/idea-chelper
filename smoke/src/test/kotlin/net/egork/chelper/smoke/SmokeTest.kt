@@ -339,10 +339,23 @@ class SmokeTest {
         fun descriptors(name: String): List<RunDescriptorRef> =
             driver.service<RunContentManagerRef>(project).getAllDescriptors().filter { it.getDisplayName() == name }
 
+        /** The tabs of the Build window, or null if it could not be asked. */
+        fun builds(): List<String>? = try {
+            driver.withContext(OnDispatcher.EDT) {
+                driver.utility<ToolWindowManagerRef>().getInstance(project).getToolWindow("Build")
+                    ?.getContentManager()?.getContents()?.map { "${it.getTabName()}/${it.getDisplayName()}" } ?: emptyList()
+            }
+        } catch (e: Exception) {
+            println("[smoke] the Build window could not be asked: ${e.message}")
+            null
+        }
+
         /** 4: Run on the configuration of the task, and what the test runner window has then. */
         fun runTask() {
             val out = root.resolve(language.tests).resolve("1.out")
             Files.deleteIfExists(out)
+            val rust = language.main.endsWith(".rs")
+            val before = if (rust) builds() else null
             // the Run button: the selected configuration, which is the task's
             act("Run")
             await("the run of $task to end", 10.minutes) {
@@ -358,23 +371,17 @@ class SmokeTest {
             assertTrue(leaves.isNotEmpty() && leaves.all { it.isPassed() }, "every test passed: $report")
             assertEquals(scenario.output, out.readText(), "${language.tests}/1.out")
             ok("Run passed in the test runner ($report) and 1.out is the expected output")
-            if (language.main.endsWith(".rs")) {
-                // the task was built before its tests were started, and that build is in the Build window
-                val builds = try {
-                    driver.withContext(OnDispatcher.EDT) {
-                        driver.utility<ToolWindowManagerRef>().getInstance(project).getToolWindow("Build")
-                            ?.getContentManager()?.getContents()?.map { "${it.getTabName()}/${it.getDisplayName()}" }
-                    }
-                } catch (e: Exception) {
-                    finding("Run: the Build window could not be asked: ${e.message}")
-                    return
-                }
-                println("[smoke] the Build window has: $builds")
-                // (the window has the tab of what cargo told the IDE of the project too, which is no build)
-                if (builds == null || builds.none { !it.startsWith("Sync") }) {
-                    finding("Run: the Build window shows no build of the task; it has $builds")
+            if (rust) {
+                // the task was built before its tests were started, and that build is in the Build window:
+                // a tab that was not there before the run (what cargo told the IDE of the project is another)
+                val builds = builds()
+                println("[smoke] the Build window had $before, and has $builds")
+                if (builds == null || before == null) {
+                    finding("Run: the Build window could not be asked")
+                } else if ((builds - before.toSet()).none { !it.startsWith("Sync") }) {
+                    finding("Run: the Build window shows no build of the task; it had $before, and has $builds")
                 } else {
-                    ok("Run built the task in the Build window ($builds)")
+                    ok("Run built the task in the Build window (${builds - before.toSet()})")
                 }
             }
         }

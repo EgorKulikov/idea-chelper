@@ -16,32 +16,53 @@ use std::path::{Path, PathBuf};
 ///
 /// An IDE that has built the same already, and shown that build in a window of its own, says so with
 /// CHELPER_BUILT: cargo finds nothing to do then, and what it would say once more, the warnings among
-/// it, is left out. Should there be something to build after all and should it fail, the build is
-/// done again in the open.
+/// it, is left out. Should there be something to build after all, it is built without a word if it
+/// can be; if it cannot, the build is done again in the open.
 pub fn build(root: &Path, arguments: &[OsString], kind: &str) -> Option<HashMap<String, PathBuf>> {
     if std::env::var_os("CHELPER_BUILT").is_some() {
-        if let Some(built) = build_saying(root, arguments, kind, false) {
-            return Some(built);
+        match build_saying(root, arguments, kind, false) {
+            Ok(built) => return Some(built),
+            // cargo itself is not there: it is not there the next time either
+            Err(false) => return None,
+            Err(true) => {}
         }
     }
-    build_saying(root, arguments, kind, true)
+    build_saying(root, arguments, kind, true).ok()
 }
 
-fn build_saying(root: &Path, arguments: &[OsString], kind: &str, aloud: bool) -> Option<HashMap<String, PathBuf>> {
+/// The programs an IDE has built and names in CHELPER_PROGRAMS, `<name>=<file>` separated by commas,
+/// if it names any and each of them is there: nothing is built here then.
+pub fn built_by_the_ide() -> Option<HashMap<String, PathBuf>> {
+    let named = std::env::var("CHELPER_PROGRAMS").ok()?;
+    let mut programs = HashMap::new();
+    for one in named.split(',').filter(|one| !one.is_empty()) {
+        let (name, file) = one.split_once('=')?;
+        let file = PathBuf::from(file);
+        if !file.is_file() {
+            return None;
+        }
+        programs.insert(name.to_string(), file);
+    }
+    (!programs.is_empty()).then_some(programs)
+}
+
+/// The error is whether cargo was started.
+fn build_saying(root: &Path, arguments: &[OsString], kind: &str, aloud: bool) -> Result<HashMap<String, PathBuf>, bool> {
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| OsString::from("cargo"));
     let mut all: Vec<&OsStr> = vec![OsStr::new("build")];
     all.extend(arguments.iter().map(|argument| argument.as_os_str()));
     if aloud {
         all.push(OsStr::new("--message-format=json-render-diagnostics"));
     } else {
+        // nothing of what cargo says is shown: not its own errors either, which the build in the open repeats
         all.push(OsStr::new("--message-format=json"));
         all.push(OsStr::new("--quiet"));
     }
     // started as every program of the tester is: a tester that is stopped stops it too
-    let mut child = Process::start_cargo(root, Path::new(&cargo), &all);
+    let mut child = Process::start_cargo(root, Path::new(&cargo), &all, aloud);
     if let Some(error) = &child.not_started {
         eprintln!("cargo could not be started: {error}");
-        return None;
+        return Err(false);
     }
     let mut executables = HashMap::new();
     let messages = BufReader::new(child.take_output().expect("the output of cargo is a pipe"));
@@ -68,5 +89,9 @@ fn build_saying(root: &Path, arguments: &[OsString], kind: &str, aloud: bool) ->
         }
     }
     child.wait_for(None);
-    (child.exit_code == 0 && child.description.is_empty()).then_some(executables)
+    if child.exit_code == 0 && child.description.is_empty() {
+        Ok(executables)
+    } else {
+        Err(true)
+    }
 }

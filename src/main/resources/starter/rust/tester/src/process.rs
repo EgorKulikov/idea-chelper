@@ -69,8 +69,9 @@ impl Process {
     /// is, so a tester that is stopped does not leave it building; with the compilers it has
     /// started, on unix, where it is a group of its own for that. (On Windows the IDE and the
     /// extension stop the whole tree of the tester, and cargo is started as it always was.)
-    pub fn start_cargo(directory: &Path, program: &Path, arguments: &[&OsStr]) -> Process {
-        Self::launch(Some(directory), false, cfg!(unix), program, arguments, Stream::Null, Stream::Pipe, Stream::Inherit)
+    pub fn start_cargo(directory: &Path, program: &Path, arguments: &[&OsStr], aloud: bool) -> Process {
+        let errors = if aloud { Stream::Inherit } else { Stream::Null };
+        Self::launch(Some(directory), false, cfg!(unix), program, arguments, Stream::Null, Stream::Pipe, errors)
     }
 
     /// `foreign` is whether the program is not of the project, `grouped` whether it is stopped

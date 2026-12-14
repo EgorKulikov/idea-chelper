@@ -184,16 +184,24 @@ class RustTaskConfiguration(project: Project, factory: ConfigurationFactory, nam
         State(environment, tests, false)
 
     /**
+     * The arguments for cargo of a run or a build, from the switch and from what was typed for cargo, split
+     * the way a shell splits it, quotes keep an argument with spaces together. Which build it is is the
+     * switch's to say: `--release` among the arguments is dropped, and a `--profile` there is the build
+     * whatever the switch says.
+     */
+    private class Arguments(release: Boolean, typed: String) {
+        val extra: List<String> = com.intellij.util.execution.ParametersListUtil.parse(typed).filter { it != "--release" && it != "-r" }
+        val release: List<String> =
+            if (release && extra.none { it == "--profile" || it.startsWith("--profile=") }) listOf("--release") else emptyList()
+    }
+
+    /**
      * The command that runs the task: optimized if the task says so, with the arguments for cargo of the
-     * project settings and then of the task. The arguments are split the way a shell splits them, quotes
-     * keep one with spaces together. Which build it is is the switch's to say: `--release` among the
-     * arguments is dropped, and a `--profile` there is the build whatever the switch says.
+     * project settings and then of the task, see [Arguments].
      */
     fun cargoCommand(release: Boolean, arguments: String = ""): List<String> {
-        val extra = com.intellij.util.execution.ParametersListUtil.parse(arguments).filter { it != "--release" && it != "-r" }
-        val profile = extra.any { it == "--profile" || it.startsWith("--profile=") }
-        return listOf("cargo", "run") + (if (release && !profile) listOf("--release") else emptyList()) + extra +
-            listOf("--package", taskName, "--bin", taskName)
+        val given = Arguments(release, arguments)
+        return listOf("cargo", "run") + given.release + given.extra + listOf("--package", taskName, "--bin", taskName)
     }
 
     /**
@@ -201,8 +209,10 @@ class RustTaskConfiguration(project: Project, factory: ConfigurationFactory, nam
      * A Rust task is run by cargo, a C++ one by the script of the project that builds it and starts its
      * tester, see [cmakeCommand], a Python one by the tool of the project, see [pythonCommand].
      */
-    fun cargoCommand(workspace: RustWorkspace, mayBeRelease: Boolean): List<String> {
-        val settings = RustTaskSettings.read(workspace, taskName)
+    fun cargoCommand(workspace: RustWorkspace, mayBeRelease: Boolean): List<String> =
+        cargoCommand(workspace, mayBeRelease, RustTaskSettings.read(workspace, taskName))
+
+    private fun cargoCommand(workspace: RustWorkspace, mayBeRelease: Boolean, settings: RustTaskSettings.Settings): List<String> {
         if (workspace.language == Language.CPP) {
             return cmakeCommand(workspace, taskName, "run", mayBeRelease && settings.release)
         }
@@ -221,36 +231,63 @@ class RustTaskConfiguration(project: Project, factory: ConfigurationFactory, nam
      * with the arguments for cargo after a `--` of their own.
      */
     fun testerCommand(release: Boolean, arguments: String = ""): List<String> {
-        val extra = com.intellij.util.execution.ParametersListUtil.parse(arguments).filter { it != "--release" && it != "-r" }
-        val profile = extra.any { it == "--profile" || it.startsWith("--profile=") }
-        return listOf("cargo", "run", "--quiet", "--package", "tester", "--", "run", taskName) +
-            (if (release && !profile) listOf("--release") else emptyList()) +
-            (if (extra.isEmpty()) emptyList() else listOf("--") + extra)
+        val given = Arguments(release, arguments)
+        return listOf("cargo", "run", "--quiet", "--package", "tester", "--", "run", taskName) + given.release +
+            (if (given.extra.isEmpty()) emptyList() else listOf("--") + given.extra)
     }
 
     /**
      * What `cargo build` is to build for the run of the task to find nothing left to build: the arguments
      * the tester gives to cargo, or the ones of `cargo run` in a project whose tester is no program.
      */
-    fun buildCommand(workspace: RustWorkspace): List<String> {
-        val settings = RustTaskSettings.read(workspace, taskName)
-        val extra = com.intellij.util.execution.ParametersListUtil.parse(workspace.settings.cargoArguments + " " + settings.cargoArguments)
-            .filter { it != "--release" && it != "-r" }
-        val profile = extra.any { it == "--profile" || it.startsWith("--profile=") }
-        val release = if (settings.release && !profile) listOf("--release") else emptyList()
+    fun buildCommand(workspace: RustWorkspace): List<String> = buildCommand(workspace, RustTaskSettings.read(workspace, taskName))
+
+    private fun buildCommand(workspace: RustWorkspace, settings: RustTaskSettings.Settings): List<String> {
+        val given = Arguments(settings.release, workspace.settings.cargoArguments + " " + settings.cargoArguments)
         return if (workspace.processTester) {
-            listOf("cargo", "build", "--package", taskName, "--bins") + release + extra
+            listOf("cargo", "build", "--package", taskName, "--bins") + given.release + given.extra
         } else {
-            listOf("cargo", "build") + release + extra + listOf("--package", taskName, "--bin", taskName)
+            listOf("cargo", "build") + given.release + given.extra + listOf("--package", taskName, "--bin", taskName)
         }
+    }
+
+    /**
+     * A build and the run it is for, of the settings of the task as they were read once: what is changed
+     * between the two changes neither.
+     */
+    class Launch(val build: List<String>, val run: List<String>)
+
+    fun launch(workspace: RustWorkspace): Launch {
+        val settings = RustTaskSettings.read(workspace, taskName)
+        return Launch(buildCommand(workspace, settings), cargoCommand(workspace, true, settings))
+    }
+
+    /** A build that was done and shown: the run it was done for, and the programs it left, by their names. */
+    class Built(val run: List<String>, val programs: Map<String, String>)
+
+    /** The state of a run that may be told of the build that was done for it. */
+    interface PreBuilt {
+        /** Set once [Launch.build] was done: the run is [Built.run], and neither builds nor shows a build again. */
+        var built: Built?
     }
 
     /**
      * What the tester of the task is told through its environment: to report to the IDE, and then either
      * that this is a stress run, or which tests to run, or which tests are switched off.
      */
-    fun testerEnvironment(workspace: RustWorkspace, tests: String?, stress: Boolean): Map<String, String> {
+    fun testerEnvironment(workspace: RustWorkspace, tests: String?, stress: Boolean,
+                          built: Map<String, String>? = null): Map<String, String> {
         val variables = LinkedHashMap<String, String>()
+        if (built != null) {
+            // the build was shown in the Build window: the tester does not show it once more
+            variables["CHELPER_BUILT"] = "1"
+            // and it need not build at all, told where the programs are: every build of a task is one that
+            // has something to do, its build script writes the submission anew. (A name that cannot be
+            // written here is rare enough for the tester to build then.)
+            if (built.isNotEmpty() && built.none { ',' in it.key || '=' in it.key || ',' in it.value }) {
+                variables["CHELPER_PROGRAMS"] = built.entries.joinToString(",") { it.key + "=" + it.value }
+            }
+        }
         variables["CHELPER_TEAMCITY"] = "1"
         variables["CARGO_TERM_COLOR"] = "always"
         // a panic in the solution is reported with its stack trace
@@ -269,7 +306,10 @@ class RustTaskConfiguration(project: Project, factory: ConfigurationFactory, nam
     }
 
     private inner class State(environment: ExecutionEnvironment, private val tests: String?,
-                              private val stress: Boolean) : CommandLineState(environment) {
+                              private val stress: Boolean) : CommandLineState(environment), PreBuilt {
+        @Volatile
+        override var built: Built? = null
+
         override fun startProcess(): ProcessHandler {
             val workspace = RustWorkspace.of(project)
                 ?: throw ExecutionException("The project is not a Rust, C++ or Python project of CHelper")
@@ -282,17 +322,14 @@ class RustTaskConfiguration(project: Project, factory: ConfigurationFactory, nam
             if (workspace.language == Language.PYTHON && !Files.isRegularFile(workspace.root.resolve(PYTHON_SCRIPT))) {
                 throw ExecutionException("The project has no $PYTHON_SCRIPT, the tool that runs a task")
             }
-            val variables = LinkedHashMap(testerEnvironment(workspace, tests, stress))
-            if (environment.getUserData(RustBuild.BUILT) == true) {
-                // the build was shown in the Build window: the tester does not show it once more
-                variables["CHELPER_BUILT"] = "1"
-            }
+            val built = built
+            val variables = LinkedHashMap(testerEnvironment(workspace, tests, stress, built?.programs))
             if (workspace.language == Language.PYTHON) {
                 // what Python prints is seen as it is printed, and not when its buffer is full
                 variables["PYTHONUNBUFFERED"] = "1"
             }
             val handler = ColoredProcessHandler(
-                workspace.commandLine(cargoCommand(workspace, true), variables))
+                workspace.commandLine(built?.run ?: cargoCommand(workspace, true), variables))
             ProcessTerminatedListener.attach(handler)
             handler.addProcessListener(object : ProcessListener {
                 override fun processTerminated(event: ProcessEvent) {

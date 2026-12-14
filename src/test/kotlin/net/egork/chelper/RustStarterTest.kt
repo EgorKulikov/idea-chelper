@@ -76,6 +76,26 @@ class RustStarterTest : JavaCodeInsightFixtureTestCase() {
         assertEquals(listOf("cargo", "build", "--package", "a_sum", "--bins"),
             (net.egork.chelper.rust.RustSupport.configuration(project, "a_sum", false).configuration as net.egork.chelper.rust.RustTaskConfiguration).buildCommand(workspace))
 
+        // whatever the build and the arguments for cargo are: the tester is given a_sum and what is for
+        // cargo, puts "--package a_sum --bins" before that, and the IDE builds with the same
+        val runs = net.egork.chelper.rust.RustSupport.configuration(project, "a_sum", false).configuration as net.egork.chelper.rust.RustTaskConfiguration
+        for ((release, typed) in listOf(false to "", true to "", true to "--features x -r", false to "--profile fast", true to "--profile=fast --config \"a b\"")) {
+            RustTaskSettings.setRelease(workspace, "a_sum", release)
+            workspace.settings.cargoArguments = typed
+            val launch = runs.launch(workspace)
+            assertEquals(runs.cargoCommand(workspace, true), launch.run)
+            assertEquals(runs.buildCommand(workspace), launch.build)
+            assertEquals(listOf("cargo", "run", "--quiet", "--package", "tester", "--", "run", "a_sum"), launch.run.take(8))
+            val told = launch.run.drop(8)
+            val split = told.indexOf("--").let { if (it < 0) told.size else it }
+            // as main.rs of the tester takes them apart
+            val forCargo = (if ("--release" in told.take(split)) listOf("--release") else emptyList()) + told.drop(split + 1)
+            assertEquals("$release $typed", listOf("cargo", "build", "--package", "a_sum", "--bins") + forCargo, launch.build)
+            assertEquals("$release $typed", release && "profile" !in typed, "--release" in launch.build)
+        }
+        RustTaskSettings.setRelease(workspace, "a_sum", false)
+        workspace.settings.cargoArguments = ""
+
         // a task that would have the name of a part of another gets a name of its own
         val namesake = RustTasks.create(workspace, RustTasks.parse(task.replace("A. Sum", "X checker").replace("problem/A", "problem/X")))
         assertEquals("x_checker_2", namesake.task)
@@ -161,9 +181,9 @@ class RustStarterTest : JavaCodeInsightFixtureTestCase() {
      */
     private fun built(workspace: RustWorkspace, main: File) {
         val solution = main.readText()
-        main.writeText(solution.replaceFirst("    out.println(a + b);\n", "    let never_used = 5;\n    out.println(a + b);\n"))
-        assertTrue(main.readText() != solution)
         try {
+            main.writeText(solution.replaceFirst("    out.println(a + b);\n", "    let never_used = 5;\n    out.println(a + b);\n"))
+            assertTrue(main.readText() != solution)
             val configuration = net.egork.chelper.rust.RustSupport.configuration(project, "a_sum", false).configuration as net.egork.chelper.rust.RustTaskConfiguration
             val command = net.egork.chelper.rust.RustBuild.command(configuration.buildCommand(workspace))
             fun cargo(vararg extra: Pair<String, String>, tester: Boolean): Pair<Int, String> {
@@ -189,7 +209,25 @@ class RustStarterTest : JavaCodeInsightFixtureTestCase() {
             // cargo says the warning again whenever it is asked for the same: the tester by itself shows it
             val (_, alone) = cargo(tester = true)
             assertTrue(alone, alone.contains("never_used") && alone.contains("tests passed"))
-            // told that the build was shown, it shows the tests only
+            // told that the build was shown and where its programs are, as the IDE tells it, it builds nothing
+            // and shows the tests only: the program is the one the build of the IDE left
+            fun programs(of: String) = of.lines().map { net.egork.chelper.rust.RustBuild.parse(it) }
+                .filterIsInstance<net.egork.chelper.rust.RustBuild.Line.Program>().associate { it.name to it.file }
+            val left = programs(cargo(tester = false).second)
+            assertEquals(setOf("a_sum", "a_sum_stress"), left.keys)
+            val program = File(left.getValue("a_sum"))
+            val written = program.lastModified()
+            val asTheIde = configuration.testerEnvironment(workspace, null, false, left)
+            assertEquals("1", asTheIde["CHELPER_BUILT"])
+            assertTrue(asTheIde.getValue("CHELPER_PROGRAMS").contains("a_sum="))
+            val (shown, tests) = cargo(*asTheIde.map { it.key to it.value }.toTypedArray(), tester = true)
+            assertEquals(tests, 0, shown)
+            assertTrue(tests, tests.contains("##teamcity[testFinished") && !tests.contains("never_used") && !tests.contains("Finished `"))
+            assertEquals("the tester built the task after the build of the IDE", written, program.lastModified())
+            // told of programs that are not there, or of the build only, it builds without a word
+            val (gone, rebuilt) = cargo("CHELPER_BUILT" to "1", "CHELPER_PROGRAMS" to "a_sum=" + File(root, "no-such-program").path, tester = true)
+            assertEquals(rebuilt, 0, gone)
+            assertTrue(rebuilt, rebuilt.contains("tests passed") && !rebuilt.contains("never_used"))
             val (told, quiet) = cargo("CHELPER_BUILT" to "1", tester = true)
             assertEquals(quiet, 0, told)
             assertTrue(quiet, quiet.contains("tests passed"))
@@ -199,10 +237,16 @@ class RustStarterTest : JavaCodeInsightFixtureTestCase() {
             val (failed, loud) = cargo("CHELPER_BUILT" to "1", tester = true)
             assertTrue(loud, failed != 0)
             assertTrue(loud, loud.contains("nothing_of_the_kind") && loud.contains("could not be built"))
+            // once, and not for each of the two builds it took
+            assertEquals(loud, 1, Regex("could not compile").findAll(loud).count())
         } finally {
             main.writeText(solution)
+            rebuilt(workspace)
         }
-        // the submission is written by the build: it is the one of the solution as it was again
+    }
+
+    /** The submission is written by the build: it is the one of the solution as it is again. */
+    private fun rebuilt(workspace: RustWorkspace) {
         val builder = ProcessBuilder(net.egork.chelper.rust.RustSupport.configuration(project, "a_sum", false).configuration
             .let { it as net.egork.chelper.rust.RustTaskConfiguration }.buildCommand(workspace)).directory(root).inheritIO()
         builder.environment()["CARGO_TARGET_DIR"] = Tools.cargoTarget!!

@@ -102,6 +102,7 @@ class PythonTaskTest : JavaCodeInsightFixtureTestCase() {
 
         // how it is run: the tool of the project, told the task
         val configuration = RustSupport.configuration(project, "a_sum", false).configuration as RustTaskConfiguration
+        assertFalse(net.egork.chelper.rust.RustBuildRunner().canRun("Run", configuration))
         val python = workspace.pythonCommand()
         assertEquals(1, python.size)
         assertEquals(python + listOf("tools/chelper.py", "run", "a_sum"), configuration.cargoCommand(workspace, true))

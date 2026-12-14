@@ -486,6 +486,11 @@ class RustTaskTest : JavaCodeInsightFixtureTestCase() {
         assertEquals("{not json", (build.parse("{not json") as net.egork.chelper.rust.RustBuild.Line.Text).text)
         // what was built and that the build ended is for tools only
         assertSame(net.egork.chelper.rust.RustBuild.Line.Silent, build.parse("""{"reason":"compiler-artifact","executable":"/t/a"}"""))
+        assertSame(net.egork.chelper.rust.RustBuild.Line.Silent, build.parse("""{"reason":"compiler-artifact","target":{"kind":["lib"],"name":"algo_lib"},"executable":null}"""))
+        assertSame(net.egork.chelper.rust.RustBuild.Line.Silent, build.parse("""{"reason":"compiler-artifact","target":{"kind":["example"],"name":"a"},"executable":"/t/examples/a"}"""))
+        // but for the programs, which the tester is told of
+        val program = build.parse("""{"reason":"compiler-artifact","target":{"kind":["bin"],"name":"a_sum"},"fresh":true,"executable":"/t/debug/a_sum"}""") as net.egork.chelper.rust.RustBuild.Line.Program
+        assertEquals("a_sum" to "/t/debug/a_sum", program.name to program.file)
         assertSame(net.egork.chelper.rust.RustBuild.Line.Silent, build.parse("""{"reason":"build-finished","success":true}"""))
         // a warning has its place, counted from 0 here
         val warning = (build.parse("""{"reason":"compiler-message","message":{"rendered":"\u001b[33mwarning\u001b[0m: unused variable: `x`\n --> tasks/a/src/main.rs:7:9\n","level":"warning","message":"unused variable: `x`","spans":[{"file_name":"other.rs","is_primary":false,"line_start":1,"line_end":1,"column_start":1,"column_end":2},{"file_name":"tasks/a/src/main.rs","is_primary":true,"line_start":7,"line_end":7,"column_start":9,"column_end":10}]}}""")
@@ -503,6 +508,38 @@ class RustTaskTest : JavaCodeInsightFixtureTestCase() {
             as net.egork.chelper.rust.RustBuild.Line.Compiler).message
         assertNull(count.kind)
         assertEquals("warning: 1 warning emitted\n", count.rendered)
+        // an error with no place in the code, of the linker say, is an error all the same
+        val linker = (build.parse("""{"reason":"compiler-message","message":{"rendered":"error: linking with `cc` failed\n","level":"error","message":"linking with `cc` failed","spans":[]}}""")
+            as net.egork.chelper.rust.RustBuild.Line.Compiler).message
+        assertEquals(com.intellij.build.events.MessageEvent.Kind.ERROR, linker.kind)
+        assertNull(linker.file)
+        assertNull((build.parse("""{"reason":"compiler-message","message":{"rendered":"error: aborting due to 2 previous errors\n","level":"error","message":"aborting due to 2 previous errors","spans":[]}}""")
+            as net.egork.chelper.rust.RustBuild.Line.Compiler).message.kind)
+        assertEquals(com.intellij.build.events.MessageEvent.Kind.ERROR, (build.parse("""{"reason":"compiler-message","message":{"rendered":"x","level":"error: internal compiler error","message":"it broke","spans":[]}}""")
+            as net.egork.chelper.rust.RustBuild.Line.Compiler).message.kind)
+        // a note is shown, and is neither
+        assertNull((build.parse("""{"reason":"compiler-message","message":{"rendered":"note: so\n","level":"note","message":"so","spans":[{"file_name":"a.rs","is_primary":true,"line_start":1,"line_end":1,"column_start":1,"column_end":2}]}}""")
+            as net.egork.chelper.rust.RustBuild.Line.Compiler).message.kind)
+        // what a macro of another crate expands to is where the macro is used
+        val macro = (build.parse("""{"reason":"compiler-message","message":{"rendered":"error: no\n","level":"error","message":"no","spans":[{"file_name":"/rustc/abc/library/std/src/macros.rs","is_primary":true,"line_start":100,"line_end":100,"column_start":1,"column_end":2,"expansion":{"span":{"file_name":"tasks/a/src/main.rs","is_primary":false,"line_start":3,"line_end":3,"column_start":5,"column_end":9}}}]}}""")
+            as net.egork.chelper.rust.RustBuild.Line.Compiler).message
+        assertEquals("tasks/a/src/main.rs", macro.file)
+        assertEquals(listOf(2, 4), listOf(macro.line, macro.column))
+        // what is not as cargo writes it is shown as it is, and breaks nothing
+        val odd = """{"reason":"compiler-message","message":{"rendered":"x","level":"error","message":"m","spans":[{"file_name":"a.rs","is_primary":true,"line_start":"first","line_end":1,"column_start":1,"column_end":2}]}}"""
+        assertEquals(odd, (build.parse(odd) as net.egork.chelper.rust.RustBuild.Line.Text).text)
+        assertEquals("[1]", (build.parse("[1]") as net.egork.chelper.rust.RustBuild.Line.Text).text)
+        // the output of a process comes in pieces: lines are put together, each stream by itself
+        val read = ArrayList<String>()
+        val lines = net.egork.chelper.rust.RustBuild.Lines { text, standard -> read.add((if (standard) "out:" else "err:") + text) }
+        lines.feed("one\r\ntw", true)
+        lines.feed("Comp", false)
+        lines.feed("o\n\nthr", true)
+        lines.feed("iling\n", false)
+        assertEquals(listOf("out:one", "out:two", "out:", "err:Compiling"), read)
+        lines.end()
+        lines.end()
+        assertEquals(listOf("out:one", "out:two", "out:", "err:Compiling", "out:thr"), read)
         // a file of the workspace is named from its root, another from the root of the disk
         val workspace = RustWorkspace.of(project)!!
         assertEquals(workspace.root.resolve("tasks/a/src/main.rs"), build.location(workspace, "tasks/a/src/main.rs"))
@@ -515,6 +552,49 @@ class RustTaskTest : JavaCodeInsightFixtureTestCase() {
             .createTemplateConfiguration(project) as RustTaskConfiguration
         assertTrue(net.egork.chelper.rust.RustBuildRunner().canRun("Run", configuration))
         assertFalse(net.egork.chelper.rust.RustBuildRunner().canRun("Debug", configuration))
+        // the tests that failed, run once more, are a run of the profile that stands for the configuration
+        val standsFor = object : com.intellij.execution.configurations.RunProfile,
+            com.intellij.execution.configurations.WrappingRunConfiguration<RustTaskConfiguration> {
+            override fun getPeer(): RustTaskConfiguration = configuration
+            override fun getState(executor: com.intellij.execution.Executor, environment: com.intellij.execution.runners.ExecutionEnvironment) = null
+            override fun getName(): String = "failed"
+            override fun getIcon(): javax.swing.Icon? = null
+        }
+        assertSame(configuration, net.egork.chelper.rust.RustBuildRunner.configuration(standsFor))
+        assertSame(configuration, net.egork.chelper.rust.RustBuildRunner.configuration(configuration))
+        assertNull(net.egork.chelper.rust.RustBuildRunner.configuration(object : com.intellij.execution.configurations.RunProfile {
+            override fun getState(executor: com.intellij.execution.Executor, environment: com.intellij.execution.runners.ExecutionEnvironment) = null
+            override fun getName(): String = "other"
+            override fun getIcon(): javax.swing.Icon? = null
+        }))
+        // the tester is told of a build only by the run the build was done for
+        assertNull(configuration.testerEnvironment(workspace, null, false)["CHELPER_BUILT"])
+        val told = configuration.testerEnvironment(workspace, null, false, linkedMapOf("a" to "/t/a", "a_checker" to "/t/a=b/a_checker"))
+        assertEquals("1", told["CHELPER_BUILT"])
+        assertEquals("a=/t/a,a_checker=/t/a=b/a_checker", told["CHELPER_PROGRAMS"])
+        assertNull(configuration.testerEnvironment(workspace, null, false)["CHELPER_PROGRAMS"])
+        // programs that cannot be named there are not: the tester builds them, without a word
+        for (unnamed in listOf(emptyMap(), mapOf("a" to "/t,u/a"), mapOf("a,b" to "/t/a"), mapOf("a=b" to "/t/a"))) {
+            val quiet = configuration.testerEnvironment(workspace, null, false, unnamed)
+            assertEquals("1", quiet["CHELPER_BUILT"])
+            assertNull(quiet["CHELPER_PROGRAMS"])
+        }
+        assertEquals("1", configuration.testerEnvironment(workspace, "2", true, emptyMap())["CHELPER_STRESS"])
+        // a build that is not cargo's is one all the same: shown, waited for, and stopped when it is to be
+        if (!com.intellij.openapi.util.SystemInfo.isWindows) {
+            assertEquals(mapOf("a" to "/t/a"), build.build(workspace, "passes", listOf("sh", "-c",
+                """echo '{"reason":"compiler-artifact","target":{"kind":["bin"],"name":"a"},"executable":"/t/a"}'"""), testRootDisposable))
+            assertNull(build.build(workspace, "fails", listOf("sh", "-c", "echo not built >&2; exit 3"), testRootDisposable))
+            val began = System.currentTimeMillis()
+            assertNull(build.build(workspace, "stopped", listOf("sh", "-c", "sleep 60"), testRootDisposable) { true })
+            assertTrue(System.currentTimeMillis() - began < 30000)
+            try {
+                build.build(workspace, "not there", listOf("no-such-program-of-chelper"), testRootDisposable)
+                fail("a program that is not there was started")
+            } catch (e: com.intellij.execution.ExecutionException) {
+                // as it should be
+            }
+        }
     }
 
     fun testDebugHandsTheTaskToTheRustPlugin() {

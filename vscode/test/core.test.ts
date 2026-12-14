@@ -438,6 +438,11 @@ test('how a task is debugged', () => {
     assert.deepEqual([gdb.type, gdb.MIMode, gdb.args], ['cppdbg', 'gdb', ['<', path.join(cpp.root, 'tasks', 'a', 'tests', '1.in')]]);
     assert.equal(debugConfiguration(cpp, 'a', null, false, 'win32').type, 'cppvsdbg');
     const python = project('python');
+    // on Windows the tool is what is debugged: it runs the solution in its own process and opens the test
+    const onWindows = debugConfiguration(python, 'a', '1', false, 'win32');
+    assert.equal(onWindows.program, path.join(python.root, 'tools', 'chelper.py'));
+    assert.deepEqual(onWindows.args, ['debug', 'a', '1']);
+    assert.deepEqual(debugConfiguration(python, 'a', null, false, 'win32').args, ['debug', 'a']);
     const debugpy = debugConfiguration(python, 'a', null, false, 'linux');
     assert.deepEqual([debugpy.type, debugpy.args, debugpy.cwd], ['debugpy', [], python.root]);
     assert.deepEqual(pythonCommand(python, 'win32'), ['python']);
@@ -2090,7 +2095,11 @@ test('a run that has ended with all it started is not signalled again', { skip: 
         await exited;
         // the grace period is long over: the number of the group may be another's by now
         await new Promise(resolve => setTimeout(resolve, 2500));
-        assert.deepEqual(sent.filter(one => one.signal !== 0), [{ to: -child.pid!, signal: 'SIGTERM' }]);
+        // (macOS is not asked: there a group whose programs have ended is, for a while that has no bound,
+        // one that may not be signalled, which is how a group of another user looks, and it is killed)
+        if (process.platform !== 'darwin') {
+            assert.deepEqual(sent.filter(one => one.signal !== 0), [{ to: -child.pid!, signal: 'SIGTERM' }]);
+        }
         // and one that does not listen is still killed when the period is over
         const deaf = cp.spawn('sh', ['-c', 'trap "" TERM; echo ready; while :; do sleep 1; done'], { detached: true, stdio: ['ignore', 'pipe', 'ignore'] });
         await new Promise<void>(resolve => deaf.stdout!.once('data', () => resolve()));

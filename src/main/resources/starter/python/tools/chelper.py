@@ -2999,7 +2999,8 @@ def action_tests(settings):
 def main(arguments):
     for stream in (sys.stdout, sys.stderr):
         try:
-            stream.reconfigure(encoding="utf-8", errors="replace")
+            # and lines that end the same way on every system
+            stream.reconfigure(encoding="utf-8", errors="replace", newline="\n")
         except (AttributeError, ValueError):
             pass
     settings = Settings()

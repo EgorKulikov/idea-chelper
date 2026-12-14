@@ -320,6 +320,15 @@ export function debugConfiguration(workspace: Workspace, task: string, test: str
     const name = `CHelper: ${task}`;
     switch (workspace.language.id) {
         case 'python':
+            if (platform === 'win32') {
+                // the terminal there is PowerShell as a rule, which has no way to give a file as the input:
+                // the tool runs the solution in its own process, the one the debugger is in, and opens the test
+                return {
+                    type: 'debugpy', request: 'launch', name, program: path.join(workspace.root, 'tools', 'chelper.py'),
+                    cwd: workspace.root, env: { PYTHONPATH: workspace.root, CHELPER_LOCAL: '1' }, console: 'integratedTerminal',
+                    args: ['debug', task, ...(test === null ? [] : [test])],
+                };
+            }
             return {
                 type: 'debugpy', request: 'launch', name, program: workspace.mainFile(task), cwd: workspace.root,
                 env: { PYTHONPATH: workspace.root, CHELPER_LOCAL: '1' }, console: 'integratedTerminal',

@@ -387,7 +387,7 @@ export async function run(): Promise<void> {
         });
         assert.equal(status, 200);
         await until('the solution is open', () => vscode.window.activeTextEditor?.document.uri.fsPath === main);
-        assert.deepEqual(fs.readdirSync(tasksDirectory), [task], 'the tasks of the project');
+        assert.deepEqual(fs.readdirSync(tasksDirectory), [task], `the tasks of the project: ${fs.readdirSync(tasksDirectory)}`);
         assert.ok(!read(main).includes('$'), `no $ is left in ${data.main}`);
         // the caret is told of a moment after the editor is
         const editor = vscode.window.activeTextEditor!;
@@ -407,7 +407,7 @@ export async function run(): Promise<void> {
             () => vscode.window.activeTextEditor?.document.uri.fsPath === mainOf(after));
         assert.deepEqual(fs.readdirSync(tasksDirectory).sort(), [task, after].sort(), 'the tasks of the project: no task came of a refused post');
         await execute('chelper.archive', [after], 'delete');
-        assert.deepEqual(fs.readdirSync(tasksDirectory), [task], 'the tasks of the project');
+        assert.deepEqual(fs.readdirSync(tasksDirectory), [task], `the tasks of the project: ${fs.readdirSync(tasksDirectory)}`);
         await showMain();
         await until('the solution is open again', () => vscode.window.activeTextEditor?.document.uri.fsPath === main);
     });
@@ -654,7 +654,7 @@ export async function run(): Promise<void> {
             if (fs.existsSync(path.join(tasksDirectory, 'twice'))) {
                 await execute('chelper.archive', ['twice'], 'delete');
             }
-            assert.deepEqual(fs.readdirSync(tasksDirectory), [task], 'the tasks of the project');
+            assert.deepEqual(fs.readdirSync(tasksDirectory), [task], `the tasks of the project: ${fs.readdirSync(tasksDirectory)}`);
             const one = `${task}/1`;
             const two = `${task}/2`;
             const three = `${task}/3`;
@@ -859,7 +859,7 @@ export async function run(): Promise<void> {
             running()?.terminate();
             await terminalEnd(name, again);
             await execute('chelper.archive', [name], 'delete');
-            assert.deepEqual(fs.readdirSync(tasksDirectory), [task], 'the tasks of the project');
+            assert.deepEqual(fs.readdirSync(tasksDirectory), [task], `the tasks of the project: ${fs.readdirSync(tasksDirectory)}`);
             return note;
         });
 

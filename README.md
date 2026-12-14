@@ -405,7 +405,10 @@ from the workspace's templates, and what the plugin expects of a workspace is li
   (`cargo run --quiet --package tester -- run <task>`; with a tester that is a library, `cargo run --package
   <task>`) and shows the tests in the test runner window: a node per test with its output and a diff for wrong answers,
   *Rerun Failed Tests*, and *Run* on a single test in the tree or on a `tests/<name>.in` file. The selected
-  configuration follows the task whose file is open, and the other way round.
+  configuration follows the task whose file is open, and the other way round. A Rust task whose tester is a
+  program is built first, in the Build window, with the warnings and errors of the compiler as a tree that
+  leads to their places in the code; its tests are started only if it was built, and then build nothing
+  (see `CHELPER_PROGRAMS` under [What a workspace provides](#what-a-workspace-provides) for which projects that is).
 - **Debug Build / Release Build** on the toolbar switches the current task between the debug build and the
   release build (`cargo run --release`), and shows which one is on. Debugging always takes the debug build.
   The switch is what says which build it is: `--release` among the arguments for cargo is dropped, while a
@@ -506,8 +509,9 @@ there in RustRover and in IDEA with that plugin installed.
     build after all builds without showing what cargo says; if that build fails, it builds once more in the
     open. The plugin builds first only in a project whose tester knows `CHELPER_PROGRAMS` (its source is
     looked at); a project with an older tester, or with a tester that is a library, is run as it always
-    was, and builds in the console of the run. Copy `tester/src` of a new project to get the build into
-    the Build window.
+    was, and builds in the console of the run. A project whose tester is a program already gets the build
+    into the Build window by taking `tester/src` of a new project; one whose tester is a library has its
+    tasks and templates written for that library, and stays as it is.
     While the task is being built there is no run yet to stop: the build is stopped by Stop of the
     Build window, or by cancelling "Building <task>" in the status bar. A run that was not built first
     is given both variables empty, which is as if they were not there.

@@ -395,7 +395,7 @@ class SmokeTest {
                 if (said != null) {
                     if ("Verdict" !in said) {
                         finding("Run: the console of the run does not show the tests; it shows:\n$said")
-                    } else if ("Compiling" in said || "Finished `" in said) {
+                    } else if ("Compiling" in said || "Finished `" in said || "built once more" in said) {
                         finding("Run: the tester built the task once more, in the console of the run:\n$said")
                     } else {
                         ok("Run shows the tests in its console, and no build")

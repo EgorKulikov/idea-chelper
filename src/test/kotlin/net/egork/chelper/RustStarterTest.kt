@@ -227,11 +227,12 @@ class RustStarterTest : JavaCodeInsightFixtureTestCase() {
             assertEquals(tests, 0, shown)
             assertTrue(tests, tests.contains("##teamcity[testFinished") && !tests.contains("never_used") && !tests.contains("Finished `"))
             assertEquals("the tester built the task after the build of the IDE", written, program.lastModified())
+            assertFalse(tests, tests.contains("built once more"))
             // told of programs that are not there, or of the build only, it builds without a word
             val (gone, rebuilt) = cargo("CHELPER_BUILT" to "1", "CHELPER_PROGRAMS" to "a_sum=" + File(root, "no-such-program").path, tester = true)
             assertEquals(rebuilt, 0, gone)
             assertTrue("a tester that builds leaves a program that is new", program.lastModified() != written)
-            assertTrue(rebuilt, rebuilt.contains("tests passed") && !rebuilt.contains("never_used"))
+            assertTrue(rebuilt, rebuilt.contains("tests passed") && !rebuilt.contains("never_used") && rebuilt.contains("built once more"))
             val (told, quiet) = cargo("CHELPER_BUILT" to "1", tester = true)
             assertEquals(quiet, 0, told)
             assertTrue(quiet, quiet.contains("tests passed"))
@@ -276,6 +277,8 @@ class RustStarterTest : JavaCodeInsightFixtureTestCase() {
         val shown = ArrayList<net.egork.chelper.rust.RustTaskConfiguration.Built?>()
         val builds = ArrayList<List<String>>()
         val told = ArrayList<String>()
+        // the lifetimes of the builds that have ended
+        var ended = 0
         var build: (List<String>) -> Map<String, String>? = { null }
         val runner = object : net.egork.chelper.rust.RustBuildRunner() {
             override fun show(environment: com.intellij.execution.runners.ExecutionEnvironment,
@@ -289,8 +292,11 @@ class RustStarterTest : JavaCodeInsightFixtureTestCase() {
             }
 
             override val builder: (RustWorkspace, String, List<String>, com.intellij.openapi.Disposable, () -> Boolean) -> Map<String, String>?
-                get() = { _, title, command, _, _ ->
+                get() = { _, title, command, lifetime, stopped ->
                     assertEquals("Build a_sum", title)
+                    // the build is given the lifetime of the run, which is not over, and is asked to stop by nobody
+                    assertFalse(stopped())
+                    assertTrue(com.intellij.openapi.util.Disposer.tryRegister(lifetime, com.intellij.openapi.Disposable { ended++ }))
                     assertTrue("the build has the lock of the builds of the project", workspace.buildLock.isHeldByCurrentThread)
                     builds.add(command)
                     build(command)
@@ -314,6 +320,7 @@ class RustStarterTest : JavaCodeInsightFixtureTestCase() {
         assertEquals(org.jetbrains.concurrency.Promise.State.SUCCEEDED, start().state)
         assertEquals(listOf(listOf("cargo", "build", "--package", "a_sum", "--bins")), builds)
         assertEquals(1, shown.size)
+        assertEquals("the lifetime of the run ends when the tests were started", 1, ended)
         assertEquals("a_sum", shown[0]!!.task)
         assertEquals(mapOf("a_sum" to "/t/a_sum"), shown[0]!!.programs)
         assertEquals(configuration.cargoCommand(workspace, true), shown[0]!!.run)
@@ -326,6 +333,13 @@ class RustStarterTest : JavaCodeInsightFixtureTestCase() {
         assertEquals(org.jetbrains.concurrency.Promise.State.SUCCEEDED, start().state)
         assertEquals(1, shown.size)
         assertEquals(listOf("no cargo"), told)
+        assertEquals("with a build that failed, and with cargo that is not there", 3, ended)
+        // whatever else goes wrong in a build is why the run did not start, told as that
+        build = { throw IllegalStateException("odd") }
+        assertEquals(org.jetbrains.concurrency.Promise.State.SUCCEEDED, start().state)
+        assertEquals("Could not build a_sum: odd", told.last())
+        assertEquals(1, shown.size)
+        assertEquals(4, ended)
         // a second run of the task while it is being built is refused, and the task is free afterwards
         var second = ""
         build = {
@@ -365,7 +379,7 @@ class RustStarterTest : JavaCodeInsightFixtureTestCase() {
             mapOf("a_sum" to "/t/a_sum")
         }
         try {
-            start()
+            assertEquals(org.jetbrains.concurrency.Promise.State.SUCCEEDED, start().state)
             assertEquals(4, shown.size)
             assertEquals("The run configuration was given another task while a_sum was being started", told.last())
         } finally {

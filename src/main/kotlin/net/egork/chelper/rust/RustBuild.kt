@@ -129,6 +129,10 @@ object RustBuild {
             // used in no file of the workspace: the place is the one the compiler names first
             place = primary?.takeIf { text(it, "file_name") != null }
         }
+        if (title.isEmpty() && text(message, "rendered").isNullOrEmpty()) {
+            // a message that says nothing is not one of the compiler as it is known: shown as it came
+            return Line.Text(line)
+        }
         val kind = when {
             // what the compiler says at the end of all it said, which cargo mostly keeps to itself
             place == null && SUMMARY.containsMatchIn(title) -> null
@@ -293,7 +297,7 @@ object RustBuild {
         val started = AtomicReference<OSProcessHandler?>()
         val stop: () -> Unit = {
             asked.set(true)
-            started.get()?.let { kill(it) }
+            started.get()?.destroyProcess()
         }
         val ended = Disposable { stop() }
         if (!Disposer.tryRegister(lifetime, ended)) {
@@ -303,6 +307,7 @@ object RustBuild {
         // whether the window has a build that was not ended yet
         var shown = false
         val progress = window
+        var spawned: OSProcessHandler? = null
         try {
             progress.start(title, workspace.rootPath, stop) { started.get()?.isProcessTerminated == false }
             shown = true
@@ -344,6 +349,12 @@ object RustBuild {
                     Line.Silent -> Unit
                 }
             }
+            if (asked.get() || stopped()) {
+                // stopped before there was anything to stop: nothing is started
+                progress.cancel()
+                shown = false
+                return null
+            }
             val handler = try {
                 OSProcessHandler(workspace.commandLine(command(build), ENVIRONMENT))
             } catch (e: ExecutionException) {
@@ -351,7 +362,7 @@ object RustBuild {
                     MessageEvent.Kind.ERROR, null)
                 throw e
             }
-            started.set(handler)
+            spawned = handler
             // the output comes in pieces that end where they end, each stream on a thread of its own
             handler.addProcessListener(object : ProcessListener {
                 override fun onTextAvailable(event: ProcessEvent, outputType: Key<*>) {
@@ -360,14 +371,31 @@ object RustBuild {
                     }
                 }
             })
+            // a handler ends its process, with what the process started, only once it was told to start:
+            // it is told so before anybody who would stop it knows of it
             handler.startNotify()
+            started.set(handler)
             if (asked.get()) {
-                // asked to stop while there was nothing to stop yet
-                kill(handler)
+                // asked to stop while the process was being started
+                handler.destroyProcess()
             }
+            var askedAt = 0L
             while (!handler.waitFor(100)) {
                 if (stopped()) {
                     stop()
+                }
+                if (asked.get()) {
+                    // a process that does not end when it is asked to is not waited for for ever: the builds
+                    // of the project wait for this one
+                    val now = System.currentTimeMillis()
+                    if (askedAt == 0L) {
+                        askedAt = now
+                    } else if (now - askedAt > STOP_WAIT) {
+                        runCatching { handler.process.destroyForcibly() }
+                        if (now - askedAt > 2 * STOP_WAIT) {
+                            break
+                        }
+                    }
                 }
             }
             val built = synchronized(lines) {
@@ -394,21 +422,20 @@ object RustBuild {
                 // something went wrong here, and not in the build: the build is not left as one that is going on
                 runCatching { progress.fail() }
             }
-            started.get()?.let { if (!it.isProcessTerminated) kill(it) }
+            spawned?.let {
+                if (!it.isStartNotified) {
+                    // never told to start: it would only take note of being asked to end its process
+                    runCatching { it.process.destroyForcibly() }
+                } else if (!it.isProcessTerminated) {
+                    it.destroyProcess()
+                }
+            }
             Disposer.dispose(ended)
         }
     }
 
-    /**
-     * Ends the process. A handler that was not told to start yet only takes note of being asked to end it,
-     * so the process itself is ended as well.
-     */
-    private fun kill(handler: OSProcessHandler) {
-        handler.destroyProcess()
-        if (!handler.isStartNotified) {
-            runCatching { handler.process.destroyForcibly() }
-        }
-    }
+    /** How long a build that was asked to stop is given to do so before it is ended the hard way, in milliseconds. */
+    private const val STOP_WAIT = 5000L
 
     private val COLOURS = Regex("\u001B\\[[0-9;]*[A-Za-z]")
 
@@ -441,9 +468,6 @@ open class RustBuildRunner : AsyncProgramRunner<RunnerSettings>() {
         }
         // the task as it is now: the run is of this one, whatever the configuration is given meanwhile
         val task = configuration.taskName
-        if (!workspace.hasTask(task)) {
-            throw ExecutionException("No task $task")
-        }
         val project = configuration.project
         FileDocumentManager.getInstance().saveAllDocuments()
         val key = project.locationHash + "/" + task
@@ -469,9 +493,13 @@ open class RustBuildRunner : AsyncProgramRunner<RunnerSettings>() {
                     // what the build came to: the programs, with the run they are for; nothing, of a project
                     // whose tester builds for itself and shows that in its console; or why there is no run
                     var built: RustTaskConfiguration.Built? = null
-                    var failure: Throwable? = null
+                    var failure: ExecutionException? = null
                     var started = true
                     try {
+                        // (looked at here: a project inside WSL is not asked for its files on the UI thread)
+                        if (!workspace.hasTask(task)) {
+                            throw ExecutionException("No task $task")
+                        }
                         if (takesPrograms(workspace)) {
                             val launch = configuration.launch(workspace, task)
                             // one build of the project at a time: the submission a build writes is read by
@@ -495,8 +523,11 @@ open class RustBuildRunner : AsyncProgramRunner<RunnerSettings>() {
                         }
                     } catch (e: ProcessCanceledException) {
                         started = false
-                    } catch (e: Throwable) {
+                    } catch (e: ExecutionException) {
                         failure = e
+                    } catch (e: Throwable) {
+                        // whatever it is, it is why this run did not start, and is told as that
+                        failure = ExecutionException("Could not build $task: ${e.message ?: e.javaClass.simpleName}", e)
                     }
                     if (!started || over.get()) {
                         Disposer.dispose(lifetime)
@@ -511,8 +542,7 @@ open class RustBuildRunner : AsyncProgramRunner<RunnerSettings>() {
                                     // over: the project was closed since, and the run with it; cancelled: after the build
                                     over.get() || indicator.isCanceled -> Unit
                                     // cargo is not there, say: told as what keeps any run from starting is told
-                                    failure is ExecutionException -> failed(environment, failure)
-                                    failure != null -> promise.setError(failure)
+                                    failure != null -> failed(environment, failure)
                                     // the run that was asked for is of a task the configuration is not of any more
                                     configuration.taskName != task -> failed(environment,
                                         ExecutionException("The run configuration was given another task while $task was being started"))
@@ -531,6 +561,16 @@ open class RustBuildRunner : AsyncProgramRunner<RunnerSettings>() {
                         Disposer.dispose(lifetime)
                         throw e
                     }
+                }
+
+                // cancelled, before it was run at all too: the run is over
+                override fun onCancel() {
+                    Disposer.dispose(lifetime)
+                }
+
+                override fun onThrowable(error: Throwable) {
+                    Disposer.dispose(lifetime)
+                    super.onThrowable(error)
                 }
             }.queue()
         } catch (e: Throwable) {
@@ -570,9 +610,15 @@ open class RustBuildRunner : AsyncProgramRunner<RunnerSettings>() {
             if (!workspace.processTester) {
                 return false
             }
-            // where the tester reads it, and not where it only tells of it
-            val source = workspace.root.resolve("tester").resolve("src").resolve("cargo.rs")
-            return runCatching { Files.readString(source).contains("\"CHELPER_PROGRAMS\"") }.getOrDefault(false)
+            // where the tester reads it, the name written as a program writes one, and not where it only
+            // tells of it; the tester is the project's to change, so in whichever of its files that is
+            val source = workspace.root.resolve("tester").resolve("src")
+            return runCatching {
+                Files.list(source).use { files ->
+                    files.filter { it.fileName.toString().endsWith(".rs") }
+                        .anyMatch { runCatching { Files.readString(it).contains("\"CHELPER_PROGRAMS\"") }.getOrDefault(false) }
+                }
+            }.getOrDefault(false)
         }
     }
 }

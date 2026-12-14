@@ -532,7 +532,7 @@ class RustTaskTest : JavaCodeInsightFixtureTestCase() {
         assertEquals(listOf(0, 0, 0, 1), listOf(odd.line, odd.column, odd.endLine, odd.endColumn))
         // what is not as cargo writes it at all is shown as it is, and breaks nothing
         val broken = """{"reason":"compiler-message","message":{"level":3,"spans":7}}"""
-        assertNotNull(build.parse(broken))
+        assertEquals(broken, (build.parse(broken) as net.egork.chelper.rust.RustBuild.Line.Text).text)
         assertEquals("[1]", (build.parse("[1]") as net.egork.chelper.rust.RustBuild.Line.Text).text)
         // the output of a process comes in pieces: lines are put together, each stream by itself
         val read = ArrayList<String>()
@@ -612,7 +612,8 @@ class RustTaskTest : JavaCodeInsightFixtureTestCase() {
         for (unnamed in listOf(emptyMap(), mapOf("a" to "/t,u/a"), mapOf("a,b" to "/t/a"), mapOf("a=b" to "/t/a"))) {
             val quiet = configuration.testerEnvironment(workspace, null, false, unnamed)
             assertEquals("1", quiet["CHELPER_BUILT"])
-            assertNull(quiet["CHELPER_PROGRAMS"])
+            // none, said so: not the ones the IDE itself may have been told of
+            assertEquals("", quiet["CHELPER_PROGRAMS"])
         }
         assertEquals("1", configuration.testerEnvironment(workspace, "2", true, emptyMap())["CHELPER_STRESS"])
         // a build that is not cargo's is one all the same: shown, waited for, and stopped when it is to be
@@ -686,9 +687,31 @@ class RustTaskTest : JavaCodeInsightFixtureTestCase() {
             }
             val marker = workspace.root.resolve("ran-to-its-end")
             val early = System.currentTimeMillis()
-            assertNull(build.build(workspace, "early", listOf("sh", "-c", "sleep 5; touch $marker"), testRootDisposable, impatient))
+            assertNull(build.build(workspace, "early", listOf("sh", "-c", "sleep 5; touch \"\$1\"", "sh", marker.toString()), testRootDisposable, impatient))
             assertEquals(1, pressed)
             assertTrue(System.currentTimeMillis() - early < 4000)
+            assertEquals("finish:Cancelled", shown().last())
+            // stopped by its button once it runs: what it started is ended with it
+            val late = workspace.root.resolve("its-child-ran-on")
+            val pressing = object : net.egork.chelper.rust.RustBuild.Window by window {
+                override fun output(text: String) {
+                    window.output(text)
+                    if (text.trim() == "running") {
+                        button()
+                    }
+                }
+
+                var button: () -> Unit = {}
+
+                override fun start(title: String, directory: String, stop: () -> Unit, running: () -> Boolean) {
+                    window.start(title, directory, stop, running)
+                    button = stop
+                }
+            }
+            val pressedAt = System.currentTimeMillis()
+            assertNull(build.build(workspace, "pressed", listOf("sh", "-c", "echo running >&2; (sleep 4; touch \"\$1\") & wait", "sh", late.toString()),
+                testRootDisposable, pressing))
+            assertTrue(System.currentTimeMillis() - pressedAt < 3500)
             assertEquals("finish:Cancelled", shown().last())
             // what the build is for ends while it runs: the build is stopped
             val brief = com.intellij.openapi.util.Disposer.newDisposable()
@@ -705,6 +728,18 @@ class RustTaskTest : JavaCodeInsightFixtureTestCase() {
             assertEquals("finish:Cancelled", shown().last())
             Thread.sleep(5200 - minOf(5200, System.currentTimeMillis() - early))
             assertFalse("the build that was stopped early ran on", java.nio.file.Files.exists(marker))
+            Thread.sleep(4500 - minOf(4500, System.currentTimeMillis() - pressedAt))
+            assertFalse("what the stopped build had started ran on", java.nio.file.Files.exists(late))
+            // the Build window of the IDE takes all of it, here where there is no window to see
+            val real = net.egork.chelper.rust.RustBuild.BuildWindow(project)
+            real.start("Build a", workspace.rootPath, {}, { false })
+            real.output("Compiling\n")
+            real.message("w", "warning: w", com.intellij.build.events.MessageEvent.Kind.WARNING,
+                com.intellij.build.FilePosition(workspace.root.resolve("tasks/a/src/main.rs"), 0, 0, 0, 1))
+            real.message("linking", "error: linking", com.intellij.build.events.MessageEvent.Kind.ERROR, null)
+            real.fail()
+            com.intellij.testFramework.PlatformTestUtil.dispatchAllEventsInIdeEventQueue()
+            assertNotNull(build.build(workspace, "in the window", listOf("sh", "-c", "echo built"), testRootDisposable))
             // what the build is for is over before it began: nothing is started, and nothing shown
             val over = com.intellij.openapi.util.Disposer.newDisposable()
             com.intellij.openapi.util.Disposer.dispose(over)

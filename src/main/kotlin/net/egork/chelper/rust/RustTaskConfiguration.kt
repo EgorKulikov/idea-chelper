@@ -80,6 +80,7 @@ class RustTaskConfigurationType : ConfigurationType {
  */
 class RustTaskConfiguration(project: Project, factory: ConfigurationFactory, name: String) :
     LocatableConfigurationBase<RunProfileState>(project, factory, name) {
+    @Volatile
     var taskName: String = ""
 
     /** Comma separated names of the stored tests to run; null runs everything. */
@@ -199,9 +200,9 @@ class RustTaskConfiguration(project: Project, factory: ConfigurationFactory, nam
      * The command that runs the task: optimized if the task says so, with the arguments for cargo of the
      * project settings and then of the task, see [Arguments].
      */
-    fun cargoCommand(release: Boolean, arguments: String = ""): List<String> {
+    fun cargoCommand(release: Boolean, arguments: String = "", task: String = taskName): List<String> {
         val given = Arguments(release, arguments)
-        return listOf("cargo", "run") + given.release + given.extra + listOf("--package", taskName, "--bin", taskName)
+        return listOf("cargo", "run") + given.release + given.extra + listOf("--package", task, "--bin", task)
     }
 
     /**
@@ -210,29 +211,29 @@ class RustTaskConfiguration(project: Project, factory: ConfigurationFactory, nam
      * tester, see [cmakeCommand], a Python one by the tool of the project, see [pythonCommand].
      */
     fun cargoCommand(workspace: RustWorkspace, mayBeRelease: Boolean): List<String> =
-        cargoCommand(workspace, mayBeRelease, RustTaskSettings.read(workspace, taskName))
+        taskName.let { task -> cargoCommand(workspace, mayBeRelease, RustTaskSettings.read(workspace, task), task) }
 
-    private fun cargoCommand(workspace: RustWorkspace, mayBeRelease: Boolean, settings: RustTaskSettings.Settings): List<String> {
+    private fun cargoCommand(workspace: RustWorkspace, mayBeRelease: Boolean, settings: RustTaskSettings.Settings, task: String): List<String> {
         if (workspace.language == Language.CPP) {
-            return cmakeCommand(workspace, taskName, "run", mayBeRelease && settings.release)
+            return cmakeCommand(workspace, task, "run", mayBeRelease && settings.release)
         }
         if (workspace.language == Language.PYTHON) {
-            return pythonCommand(workspace, taskName, "run")
+            return pythonCommand(workspace, task, "run")
         }
         val arguments = workspace.settings.cargoArguments + " " + settings.cargoArguments
         if (workspace.processTester) {
-            return testerCommand(mayBeRelease && settings.release, arguments)
+            return testerCommand(mayBeRelease && settings.release, arguments, task)
         }
-        return cargoCommand(mayBeRelease && settings.release, arguments)
+        return cargoCommand(mayBeRelease && settings.release, arguments, task)
     }
 
     /**
      * The command of a project whose tester is a program: the tester is run, and builds the task itself,
      * with the arguments for cargo after a `--` of their own.
      */
-    fun testerCommand(release: Boolean, arguments: String = ""): List<String> {
+    fun testerCommand(release: Boolean, arguments: String = "", task: String = taskName): List<String> {
         val given = Arguments(release, arguments)
-        return listOf("cargo", "run", "--quiet", "--package", "tester", "--", "run", taskName) + given.release +
+        return listOf("cargo", "run", "--quiet", "--package", "tester", "--", "run", task) + given.release +
             (if (given.extra.isEmpty()) emptyList() else listOf("--") + given.extra)
     }
 
@@ -240,11 +241,12 @@ class RustTaskConfiguration(project: Project, factory: ConfigurationFactory, nam
      * What `cargo build` is to build for the run of the task to find nothing left to build: the arguments
      * the tester gives to cargo. Of a project whose tester is a program: no other is built before its run.
      */
-    fun buildCommand(workspace: RustWorkspace): List<String> = buildCommand(workspace, RustTaskSettings.read(workspace, taskName))
+    fun buildCommand(workspace: RustWorkspace): List<String> =
+        taskName.let { task -> buildCommand(workspace, RustTaskSettings.read(workspace, task), task) }
 
-    private fun buildCommand(workspace: RustWorkspace, settings: RustTaskSettings.Settings): List<String> {
+    private fun buildCommand(workspace: RustWorkspace, settings: RustTaskSettings.Settings, task: String): List<String> {
         val given = Arguments(settings.release, workspace.settings.cargoArguments + " " + settings.cargoArguments)
-        return listOf("cargo", "build", "--package", taskName, "--bins") + given.release + given.extra
+        return listOf("cargo", "build", "--package", task, "--bins") + given.release + given.extra
     }
 
     /**
@@ -259,7 +261,7 @@ class RustTaskConfiguration(project: Project, factory: ConfigurationFactory, nam
      */
     fun launch(workspace: RustWorkspace, task: String = taskName): Launch {
         val settings = RustTaskSettings.read(workspace, task)
-        val launch = Launch(task, buildCommand(workspace, settings), cargoCommand(workspace, true, settings))
+        val launch = Launch(task, buildCommand(workspace, settings, task), cargoCommand(workspace, true, settings, task))
         if (taskName != task) {
             throw ExecutionException("The run configuration was given another task while $task was being started")
         }
@@ -311,9 +313,13 @@ class RustTaskConfiguration(project: Project, factory: ConfigurationFactory, nam
             // and it need not build at all, told where the programs are: every build of a task is one that
             // has something to do, its build script writes the submission anew. (A name that cannot be
             // written here is rare enough for the tester to build then.)
-            if (built.isNotEmpty() && built.none { ',' in it.key || '=' in it.key || ',' in it.value }) {
-                variables["CHELPER_PROGRAMS"] = built.entries.joinToString(",") { it.key + "=" + it.value }
-            }
+            variables["CHELPER_PROGRAMS"] =
+                if (built.isNotEmpty() && built.none { ',' in it.key || '=' in it.key || ',' in it.value }) {
+                    built.entries.joinToString(",") { it.key + "=" + it.value }
+                } else {
+                    // none that are this run's: not the ones the IDE itself may have been told of either
+                    ""
+                }
         }
         variables["CHELPER_TEAMCITY"] = "1"
         variables["CARGO_TERM_COLOR"] = "always"

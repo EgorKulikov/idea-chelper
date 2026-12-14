@@ -383,6 +383,24 @@ class SmokeTest {
                 } else {
                     ok("Run built the task in the Build window (${builds - before.toSet()})")
                 }
+                // and the tester built nothing: what cargo says of a build is not in the console of the run
+                val said = try {
+                    driver.withContext(OnDispatcher.EDT) {
+                        driver.cast(descriptor.getExecutionConsole()!!, ConsoleRef::class).getConsole().let { it.flushDeferredText(); it.getText() }
+                    }
+                } catch (e: Exception) {
+                    println("[smoke] the console of the run is not read in this IDE: ${e.message}")
+                    null
+                }
+                if (said != null) {
+                    if ("Verdict" !in said) {
+                        finding("Run: the console of the run does not show the tests; it shows:\n$said")
+                    } else if ("Compiling" in said || "Finished `" in said) {
+                        finding("Run: the tester built the task once more, in the console of the run:\n$said")
+                    } else {
+                        ok("Run shows the tests in its console, and no build")
+                    }
+                }
             }
         }
 

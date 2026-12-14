@@ -13,26 +13,36 @@ use std::path::{Path, PathBuf};
 /// progress and the errors of the compiler, goes to the console as always; what it says to tools
 /// is read here. Returns the executables of that kind ("bin" or "example") by the name of their
 /// target, or nothing if the build failed.
-///
-/// An IDE that has built the same already, and shown that build in a window of its own, says so with
-/// CHELPER_BUILT: cargo finds nothing to do then, and what it would say once more, the warnings among
-/// it, is left out. Should there be something to build after all, it is built without a word if it
-/// can be; if it cannot, the build is done again in the open.
 pub fn build(root: &Path, arguments: &[OsString], kind: &str) -> Option<HashMap<String, PathBuf>> {
+    build_saying(root, arguments, kind, true).ok()
+}
+
+/// The programs of a task for a run of it, `program` being the one of its solution.
+///
+/// An IDE that has built them already, and shown that build in a window of its own, names them in
+/// CHELPER_PROGRAMS, `<name>=<file>` separated by commas: if the solution is among them and each of
+/// them is there, they are run as they are and nothing is built here. Every build of a task has
+/// something to do, its build script writes the submission anew, so that is a build saved.
+///
+/// An IDE that only says that it has built, with CHELPER_BUILT, or names programs that cannot be
+/// taken, has the task built here without a word: what cargo would say was said in that window.
+/// If it cannot be built so, the build is done again in the open.
+pub fn build_for_run(root: &Path, arguments: &[OsString], program: &str) -> Option<HashMap<String, PathBuf>> {
+    if let Some(programs) = built_by_the_ide(program) {
+        return Some(programs);
+    }
     if std::env::var_os("CHELPER_BUILT").is_some() {
-        match build_saying(root, arguments, kind, false) {
+        match build_saying(root, arguments, "bin", false) {
             Ok(built) => return Some(built),
-            // cargo itself is not there: it is not there the next time either
+            // cargo is not there, or was stopped with the tester: the same is true the next time
             Err(false) => return None,
             Err(true) => {}
         }
     }
-    build_saying(root, arguments, kind, true).ok()
+    build(root, arguments, "bin")
 }
 
-/// The programs an IDE has built and names in CHELPER_PROGRAMS, `<name>=<file>` separated by commas,
-/// if it names any and each of them is there: nothing is built here then.
-pub fn built_by_the_ide() -> Option<HashMap<String, PathBuf>> {
+fn built_by_the_ide(program: &str) -> Option<HashMap<String, PathBuf>> {
     let named = std::env::var("CHELPER_PROGRAMS").ok()?;
     let mut programs = HashMap::new();
     for one in named.split(',').filter(|one| !one.is_empty()) {
@@ -43,10 +53,10 @@ pub fn built_by_the_ide() -> Option<HashMap<String, PathBuf>> {
         }
         programs.insert(name.to_string(), file);
     }
-    (!programs.is_empty()).then_some(programs)
+    programs.contains_key(program).then_some(programs)
 }
 
-/// The error is whether cargo was started.
+/// The error is whether cargo was started and ended by itself, with a build that failed.
 fn build_saying(root: &Path, arguments: &[OsString], kind: &str, aloud: bool) -> Result<HashMap<String, PathBuf>, bool> {
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| OsString::from("cargo"));
     let mut all: Vec<&OsStr> = vec![OsStr::new("build")];
@@ -92,6 +102,7 @@ fn build_saying(root: &Path, arguments: &[OsString], kind: &str, aloud: bool) ->
     if child.exit_code == 0 && child.description.is_empty() {
         Ok(executables)
     } else {
-        Err(true)
+        // ended by itself, with an exit code: a build that failed. Ended by a signal: it was stopped
+        Err(child.description.starts_with("exit code"))
     }
 }

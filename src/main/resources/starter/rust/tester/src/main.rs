@@ -80,9 +80,10 @@
 //     CHELPER_TESTS       the names of the tests to run, comma separated; all without it
 //     CHELPER_SKIP_TESTS  the names of the tests that are switched off
 //     CHELPER_STRESS      generate tests until one fails, and keep that one as a test
-//     CHELPER_BUILT       the IDE has built the task and shown the build: it is not shown here again
-//     CHELPER_PROGRAMS    the programs of the task that build left, <name>=<file> separated by commas:
-//                         they are run as they are, and nothing is built
+//     CHELPER_PROGRAMS    the programs of the task the IDE has built, <name>=<file> separated by
+//                         commas: they are run as they are, and nothing is built
+//     CHELPER_BUILT       the IDE has built the task and shown the build: a build here, if there
+//                         is one after all, is not shown again
 //
 // It needs nothing but the standard library. This crate belongs to the project: change it as you
 // like.
@@ -154,7 +155,7 @@ fn run(settings: &Settings, name: &str, for_cargo: Vec<OsString>) -> bool {
     }
     let mut arguments: Vec<OsString> = vec!["--package".into(), name.into(), "--bins".into()];
     arguments.extend(for_cargo);
-    let Some(programs) = cargo::built_by_the_ide().or_else(|| cargo::build(&settings.root, &arguments, "bin")) else {
+    let Some(programs) = cargo::build_for_run(&settings.root, &arguments, name) else {
         return not_built(format!("{name} could not be built"));
     };
     let Some(mut task) = Task::new(settings, name, &directory, &programs) else {

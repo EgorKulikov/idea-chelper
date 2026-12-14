@@ -525,9 +525,14 @@ class RustTaskTest : JavaCodeInsightFixtureTestCase() {
             as net.egork.chelper.rust.RustBuild.Line.Compiler).message
         assertEquals("tasks/a/src/main.rs", macro.file)
         assertEquals(listOf(2, 4), listOf(macro.line, macro.column))
-        // what is not as cargo writes it is shown as it is, and breaks nothing
-        val odd = """{"reason":"compiler-message","message":{"rendered":"x","level":"error","message":"m","spans":[{"file_name":"a.rs","is_primary":true,"line_start":"first","line_end":1,"column_start":1,"column_end":2}]}}"""
-        assertEquals(odd, (build.parse(odd) as net.egork.chelper.rust.RustBuild.Line.Text).text)
+        // a place that is not as cargo writes it is the first line, and the error is one still
+        val odd = (build.parse("""{"reason":"compiler-message","message":{"rendered":"x","level":"error","message":"m","spans":[{"file_name":"a.rs","is_primary":true,"line_start":"first","line_end":1,"column_start":true,"column_end":2}]}}""")
+            as net.egork.chelper.rust.RustBuild.Line.Compiler).message
+        assertEquals(com.intellij.build.events.MessageEvent.Kind.ERROR, odd.kind)
+        assertEquals(listOf(0, 0, 0, 1), listOf(odd.line, odd.column, odd.endLine, odd.endColumn))
+        // what is not as cargo writes it at all is shown as it is, and breaks nothing
+        val broken = """{"reason":"compiler-message","message":{"level":3,"spans":7}}"""
+        assertNotNull(build.parse(broken))
         assertEquals("[1]", (build.parse("[1]") as net.egork.chelper.rust.RustBuild.Line.Text).text)
         // the output of a process comes in pieces: lines are put together, each stream by itself
         val read = ArrayList<String>()
@@ -551,6 +556,12 @@ class RustTaskTest : JavaCodeInsightFixtureTestCase() {
         val configuration = net.egork.chelper.rust.RustTaskConfigurationType.instance().configurationFactories[0]
             .createTemplateConfiguration(project) as RustTaskConfiguration
         assertTrue(net.egork.chelper.rust.RustBuildRunner().canRun("Run", configuration))
+        // and the IDE gives the run of a Rust task to it, before the runner of every run
+        configuration.taskName = "b_second"
+        assertTrue(com.intellij.execution.runners.ProgramRunner.getRunner("Run", configuration) is net.egork.chelper.rust.RustBuildRunner)
+        assertFalse(com.intellij.execution.runners.ProgramRunner.getRunner("Debug", configuration) is net.egork.chelper.rust.RustBuildRunner)
+        // the project of this test has a tester that is a library: its runs build in their console
+        assertFalse(net.egork.chelper.rust.RustBuildRunner.takesPrograms(workspace))
         assertFalse(net.egork.chelper.rust.RustBuildRunner().canRun("Debug", configuration))
         // the tests that failed, run once more, are a run of the profile that stands for the configuration
         val standsFor = object : com.intellij.execution.configurations.RunProfile,
@@ -581,18 +592,70 @@ class RustTaskTest : JavaCodeInsightFixtureTestCase() {
         }
         assertEquals("1", configuration.testerEnvironment(workspace, "2", true, emptyMap())["CHELPER_STRESS"])
         // a build that is not cargo's is one all the same: shown, waited for, and stopped when it is to be
-        if (!com.intellij.openapi.util.SystemInfo.isWindows) {
+        if (com.intellij.openapi.util.SystemInfo.isWindows) {
+            System.err.println("SKIPPED: ${javaClass.simpleName}.$name: builds of a shell script, which Windows has no shell for")
+        } else {
+            val events = ArrayList<String>()
+            val window = object : net.egork.chelper.rust.RustBuild.Window {
+                override fun start(title: String, directory: String, stop: () -> Unit, running: () -> Boolean) {
+                    synchronized(events) { events.add("start:$title") }
+                }
+
+                override fun output(text: String) {
+                    synchronized(events) { events.add("output:" + text.trim()) }
+                }
+
+                override fun message(title: String, text: String, kind: com.intellij.build.events.MessageEvent.Kind, place: com.intellij.build.FilePosition?) {
+                    synchronized(events) { events.add(if (place == null) "message:$kind:$title" else "file:$kind:$title:${place.file?.name}:${place.startLine}") }
+                }
+
+                override fun finish() {
+                    synchronized(events) { events.add("finish:Success") }
+                }
+
+                override fun cancel() {
+                    synchronized(events) { events.add("finish:Cancelled") }
+                }
+
+                override fun fail() {
+                    synchronized(events) { events.add("finish:Failure") }
+                }
+            }
+            fun shown(): List<String> = synchronized(events) { ArrayList(events).also { events.clear() } }
             assertEquals(mapOf("a" to "/t/a"), build.build(workspace, "passes", listOf("sh", "-c",
-                """echo '{"reason":"compiler-artifact","target":{"kind":["bin"],"name":"a"},"executable":"/t/a"}'"""), testRootDisposable))
-            assertNull(build.build(workspace, "fails", listOf("sh", "-c", "echo not built >&2; exit 3"), testRootDisposable))
+                """printf '%s\n' '{"reason":"compiler-artifact","target":{"kind":["bin"],"name":"a"},"executable":"/t/a"}'; printf '%s\n' '{"reason":"compiler-message","message":{"rendered":"warning: w\n","level":"warning","message":"w","spans":[{"file_name":"tasks/a/src/main.rs","is_primary":true,"line_start":4,"line_end":4,"column_start":1,"column_end":2}]}}'; echo Compiling >&2"""), testRootDisposable, window))
+            val passed = shown()
+            assertEquals(passed.toString(), "start:passes", passed.first())
+            assertTrue(passed.toString(), passed.last().startsWith("finish:Success"))
+            assertTrue(passed.toString(), "file:WARNING:w:main.rs:3" in passed && "output:warning: w" in passed && "output:Compiling" in passed)
+            // a build that fails with an error of the compiler says that; one cargo ends by itself says how
+            assertNull(build.build(workspace, "fails", listOf("sh", "-c",
+                """printf '%s\n' '{"reason":"compiler-message","message":{"rendered":"error: linking\n","level":"error","message":"linking","spans":[]}}'; exit 101"""), testRootDisposable, window))
+            val failed = shown()
+            assertTrue(failed.toString(), "message:ERROR:linking" in failed && failed.last().startsWith("finish:Failure"))
+            assertTrue(failed.toString(), failed.none { "exit code" in it })
+            assertNull(build.build(workspace, "fails", listOf("sh", "-c", "echo no such package >&2; exit 3"), testRootDisposable, window))
+            val ended = shown()
+            assertTrue(ended.toString(), "message:ERROR:cargo ended with the exit code 3" in ended && "output:no such package" in ended)
+            assertTrue(ended.toString(), ended.last().startsWith("finish:Failure"))
             val began = System.currentTimeMillis()
-            assertNull(build.build(workspace, "stopped", listOf("sh", "-c", "sleep 60"), testRootDisposable) { true })
+            assertNull(build.build(workspace, "stopped", listOf("sh", "-c", "sleep 60"), testRootDisposable, window) { true })
             assertTrue(System.currentTimeMillis() - began < 30000)
+            val stopped = shown()
+            assertEquals(stopped.toString(), "finish:Cancelled", stopped.last())
+            // what the build is for is over before it began: nothing is started, and nothing shown
+            val over = com.intellij.openapi.util.Disposer.newDisposable()
+            com.intellij.openapi.util.Disposer.dispose(over)
+            assertNull(build.build(workspace, "over", listOf("sh", "-c", "touch ${workspace.root.resolve("started-all-the-same")}"), over, window))
+            assertFalse(java.nio.file.Files.exists(workspace.root.resolve("started-all-the-same")))
+            assertEquals(emptyList<String>(), shown())
             try {
-                build.build(workspace, "not there", listOf("no-such-program-of-chelper"), testRootDisposable)
+                build.build(workspace, "not there", listOf("no-such-program-of-chelper"), testRootDisposable, window)
                 fail("a program that is not there was started")
             } catch (e: com.intellij.execution.ExecutionException) {
-                // as it should be
+                // as it should be, and the Build window says so too
+                val not = shown()
+                assertTrue(not.toString(), "message:ERROR:cargo could not be started" in not && not.last().startsWith("finish:Failure"))
             }
         }
     }

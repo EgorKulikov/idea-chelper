@@ -109,6 +109,7 @@ class CppTaskTest : JavaCodeInsightFixtureTestCase() {
         val configuration = RustSupport.configuration(project, "a_sum", false).configuration as RustTaskConfiguration
         // the build before a run is of a Rust task: the run of this one is not that runner's
         assertFalse(net.egork.chelper.rust.RustBuildRunner().canRun("Run", configuration))
+        assertFalse(com.intellij.execution.runners.ProgramRunner.getRunner("Run", configuration) is net.egork.chelper.rust.RustBuildRunner)
         assertEquals(listOf("cmake", "-DTASK=a_sum", "-DACTION=run", "-DCONFIG=Debug", "-P", "tools/chelper.cmake"),
             configuration.cargoCommand(workspace, true))
         RustTaskSettings.setRelease(workspace, "a_sum", true)

@@ -493,12 +493,19 @@ there in RustRover and in IDEA with that plugin installed.
   - `CHELPER_STRESS`: generate tests from the stress part until one fails, and keep that one as
     `tests/_<n>.in` (and `.ans`), `n` being the first number not taken. The plugin sets neither of the two
     above then.
-  - `CHELPER_BUILT`: the plugin has built the task itself, with the arguments the tester gives to cargo, and
-    shown that build in the Build window (Rust only): the tester asks cargo for the programs without
-    showing what cargo says, the warnings among it. If there is something to build after all, it is built
-    without a word when it can be, its warnings not shown anywhere; when it cannot, the tester builds
-    once more in the open. A tester that does not know the variable shows the warnings a second time, in
-    the console of the run.
+  - `CHELPER_PROGRAMS` (Rust only): the plugin has built the task itself, with the arguments the tester
+    gives to cargo, shown that build in the Build window, and names the programs it left:
+    `<name>=<file>` separated by commas, a name being the name of a program of the task (`a_sum`,
+    `a_sum_checker`). If the solution is among them and every file is there, the tester runs them as they
+    are and builds nothing. That is a build saved and not only a line: every build of a task has something
+    to do, its build script writes the submission anew. Programs whose names or files have a comma in
+    them are not named, and the tester builds.
+  - `CHELPER_BUILT` (Rust only), set with the above: the build was shown already. A tester that has to
+    build after all builds without showing what cargo says; if that build fails, it builds once more in the
+    open. The plugin builds first only in a project whose tester knows `CHELPER_PROGRAMS` (its source is
+    looked at); a project with an older tester, or with a tester that is a library, is run as it always
+    was, and builds in the console of the run. Copy `tester/src` of a new project to get the build into
+    the Build window.
   - `RUST_BACKTRACE=1` is set as well, so that a panic comes with its stack trace.
 
   The plugin shows a diff for a failed test that is reported as a `comparisonFailure` with `expected` and

@@ -6,6 +6,7 @@ import com.intellij.build.BuildViewManager
 import com.intellij.build.DefaultBuildDescriptor
 import com.intellij.build.FilePosition
 import com.intellij.build.events.MessageEvent
+import com.intellij.build.progress.BuildProgress
 import com.intellij.build.progress.BuildProgressDescriptor
 import com.intellij.execution.ExecutionException
 import com.intellij.execution.configurations.RunProfile
@@ -19,6 +20,7 @@ import com.intellij.execution.process.ProcessListener
 import com.intellij.execution.process.ProcessOutputTypes
 import com.intellij.execution.runners.AsyncProgramRunner
 import com.intellij.execution.runners.ExecutionEnvironment
+import com.intellij.execution.runners.ExecutionUtil
 import com.intellij.execution.runners.RunContentBuilder
 import com.intellij.execution.ui.RunContentDescriptor
 import com.intellij.execution.wsl.WslPath
@@ -29,6 +31,7 @@ import com.intellij.openapi.actionSystem.AnActionEvent
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.ModalityState
+import com.intellij.openapi.progress.ProcessCanceledException
 import com.intellij.openapi.progress.ProgressIndicator
 import com.intellij.openapi.progress.Task
 import com.intellij.openapi.util.Disposer
@@ -38,7 +41,10 @@ import com.intellij.openapi.util.io.FileUtil
 import org.jetbrains.concurrency.AsyncPromise
 import org.jetbrains.concurrency.Promise
 import org.jetbrains.concurrency.resolvedPromise
+import java.nio.file.Files
 import java.nio.file.Path
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -106,7 +112,9 @@ object RustBuild {
             return Line.Silent
         }
         val message = json.get("message") as? JsonObject ?: return Line.Silent
-        fun number(of: JsonObject, name: String): Int = (of.get(name)?.takeIf { it.isJsonPrimitive }?.asInt ?: 1).coerceAtLeast(1) - 1
+        // a number that is none is the first line: the message is one of the compiler all the same
+        fun number(of: JsonObject, name: String): Int =
+            (of.get(name)?.takeIf { it.isJsonPrimitive }?.let { runCatching { it.asInt }.getOrNull() } ?: 1).coerceAtLeast(1) - 1
         val level = text(message, "level") ?: ""
         val title = text(message, "message") ?: ""
         val spans = message.get("spans")?.takeIf { it.isJsonArray }?.asJsonArray?.mapNotNull { it as? JsonObject } ?: emptyList()
@@ -141,7 +149,9 @@ object RustBuild {
     private val SUMMARY = Regex("^(aborting due to|\\d+ warnings? emitted)")
 
     /** Whether cargo names the file from the root of the disk: it is none of the workspace then. */
-    private fun foreign(file: String): Boolean = file.startsWith("/") || file.startsWith("\\") || Regex("^[A-Za-z]:").containsMatchIn(file)
+    private fun foreign(file: String): Boolean = file.startsWith("/") || file.startsWith("\\") || DRIVE.containsMatchIn(file)
+
+    private val DRIVE = Regex("^[A-Za-z]:")
 
     /**
      * Puts the pieces the output of a process comes in together to lines, for each of its two streams by
@@ -193,61 +203,124 @@ object RustBuild {
     /** The command that builds what `cargo build` with these arguments builds, and says it to tools. */
     fun command(build: List<String>): List<String> = build + "--message-format=json-diagnostic-rendered-ansi"
 
+    /** Where a build is shown. Told from the threads of the build, one at a time. */
+    interface Window {
+        /** A build begins; [stop] is what its Stop button does, enabled while [running]. */
+        fun start(title: String, directory: String, stop: () -> Unit, running: () -> Boolean)
+
+        fun output(text: String)
+
+        /** A warning or an error, at its place in the code if it has one. */
+        fun message(title: String, text: String, kind: MessageEvent.Kind, place: FilePosition?)
+
+        fun finish()
+
+        fun cancel()
+
+        fun fail()
+    }
+
+    /** The Build window of the IDE. */
+    class BuildWindow(private val project: com.intellij.openapi.project.Project) : Window {
+        private var progress: BuildProgress<BuildProgressDescriptor>? = null
+
+        override fun start(title: String, directory: String, stop: () -> Unit, running: () -> Boolean) {
+            val action = object : AnAction("Stop", "Stop the build", AllIcons.Actions.Suspend) {
+                override fun actionPerformed(event: AnActionEvent) {
+                    stop()
+                }
+
+                override fun update(event: AnActionEvent) {
+                    event.presentation.isEnabled = running()
+                }
+
+                override fun getActionUpdateThread(): ActionUpdateThread = ActionUpdateThread.BGT
+            }
+            val descriptor = DefaultBuildDescriptor(Any(), title, directory, System.currentTimeMillis()).withAction(action)
+            progress = BuildViewManager.createBuildProgress(project).also {
+                it.start(object : BuildProgressDescriptor {
+                    override fun getTitle(): String = title
+
+                    override fun getBuildDescriptor(): com.intellij.build.BuildDescriptor = descriptor
+                })
+            }
+        }
+
+        override fun output(text: String) {
+            progress?.output(text, true)
+        }
+
+        override fun message(title: String, text: String, kind: MessageEvent.Kind, place: FilePosition?) {
+            if (place != null) progress?.fileMessage(title, text, kind, place) else progress?.message(title, text, kind, null)
+        }
+
+        override fun finish() {
+            progress?.finish()
+        }
+
+        override fun cancel() {
+            progress?.cancel()
+        }
+
+        override fun fail() {
+            progress?.fail()
+        }
+    }
+
+    /** What the build is given as the run is: cargo builds anew what was built with other settings. */
+    val ENVIRONMENT: Map<String, String> = mapOf("CARGO_TERM_COLOR" to "always", "RUST_BACKTRACE" to "1")
+
     /**
      * Builds, showing the build in the Build window, and waits for it. Not for the UI thread. The build is
-     * stopped by its Stop button, by [stopped] becoming true, and when [lifetime] ends.
+     * stopped by its Stop button, by [stopped] becoming true, and when [lifetime] ends. What cargo wrote to
+     * its two streams is shown in the order it was read in, which between the two is not the order it was
+     * written in.
      *
      * @param build the cargo command, `cargo build` with its arguments
+     * @param window where the build is shown: the Build window, unless a test looks at it
      * @return the programs that were built, each by its name and where cargo says it is, if everything was
      * built; null if not, and for a build that was stopped too
-     * @throws ExecutionException if cargo could not be started
+     * @throws ExecutionException if cargo could not be started; the Build window says so as well
      */
     @Throws(ExecutionException::class)
     fun build(workspace: RustWorkspace, title: String, build: List<String>, lifetime: Disposable,
-              stopped: () -> Boolean = { false }): Map<String, String>? {
-        val project = workspace.project
-        val id = Any()
-        // only what cargo takes for a reason to build anew is to be as it is for the run; the colours are
-        // asked for as the run asks for them all the same
-        val handler = OSProcessHandler(workspace.commandLine(command(build), mapOf("CARGO_TERM_COLOR" to "always")))
+              window: Window = BuildWindow(workspace.project), stopped: () -> Boolean = { false }): Map<String, String>? {
         val asked = AtomicBoolean()
-        val stop = {
+        val started = AtomicReference<OSProcessHandler?>()
+        val stop: () -> Unit = {
             asked.set(true)
-            handler.destroyProcess()
+            started.get()?.let { kill(it) }
         }
         val ended = Disposable { stop() }
         if (!Disposer.tryRegister(lifetime, ended)) {
-            stop()
+            // what the build is for is over already
             return null
         }
-        val action = object : AnAction("Stop", "Stop the build", AllIcons.Actions.Suspend) {
-            override fun actionPerformed(event: AnActionEvent) = stop()
-
-            override fun update(event: AnActionEvent) {
-                event.presentation.isEnabled = !handler.isProcessTerminated
-            }
-
-            override fun getActionUpdateThread(): ActionUpdateThread = ActionUpdateThread.BGT
-        }
-        val descriptor = DefaultBuildDescriptor(id, title, workspace.rootPath, System.currentTimeMillis()).withAction(action)
-        val progress = BuildViewManager.createBuildProgress(project)
+        // whether the window has a build that was not ended yet
         var shown = false
+        val progress = window
         try {
-            progress.start(object : BuildProgressDescriptor {
-                override fun getTitle(): String = title
-
-                override fun getBuildDescriptor(): com.intellij.build.BuildDescriptor = descriptor
-            })
+            progress.start(title, workspace.rootPath, stop) { started.get()?.isProcessTerminated == false }
             shown = true
             var errors = 0
             val programs = LinkedHashMap<String, String>()
+            // what cargo itself said last: why it ended, if the compiler never came to say anything
+            val said = ArrayDeque<String>()
             val lines = Lines { line, standardOutput ->
                 when (val read = if (standardOutput) parse(line) else Line.Text(line)) {
-                    is Line.Text -> progress.output(read.text + "\n", true)
+                    is Line.Text -> {
+                        progress.output(read.text + "\n")
+                        if (read.text.isNotBlank()) {
+                            said.addLast(plain(read.text))
+                            if (said.size > 20) {
+                                said.removeFirst()
+                            }
+                        }
+                    }
                     is Line.Compiler -> {
                         val message = read.message
                         if (message.rendered.isNotEmpty()) {
-                            progress.output(message.rendered, true)
+                            progress.output(message.rendered)
                         }
                         if (message.kind == MessageEvent.Kind.ERROR) {
                             errors++
@@ -255,7 +328,7 @@ object RustBuild {
                         val place = message.file?.let { location(workspace, it) }
                         val told = plain(message.rendered).ifEmpty { message.title }
                         if (message.kind != null && place != null) {
-                            progress.fileMessage(message.title, told, message.kind,
+                            progress.message(message.title, told, message.kind,
                                 FilePosition(place, message.line, message.column, message.endLine, message.endColumn))
                         } else if (message.kind != null) {
                             // an error of the linker, say: it has no place in the code
@@ -266,6 +339,14 @@ object RustBuild {
                     Line.Silent -> Unit
                 }
             }
+            val handler = try {
+                OSProcessHandler(workspace.commandLine(command(build), ENVIRONMENT))
+            } catch (e: ExecutionException) {
+                progress.message("cargo could not be started", "${command(build).joinToString(" ")}\nin ${workspace.rootPath}\n${e.message}",
+                    MessageEvent.Kind.ERROR, null)
+                throw e
+            }
+            started.set(handler)
             // the output comes in pieces that end where they end, each stream on a thread of its own
             handler.addProcessListener(object : ProcessListener {
                 override fun onTextAvailable(event: ProcessEvent, outputType: Key<*>) {
@@ -275,6 +356,10 @@ object RustBuild {
                 }
             })
             handler.startNotify()
+            if (asked.get()) {
+                // asked to stop while there was nothing to stop yet
+                kill(handler)
+            }
             while (!handler.waitFor(100)) {
                 if (stopped()) {
                     stop()
@@ -284,7 +369,6 @@ object RustBuild {
                 lines.end()
                 handler.exitCode == 0 && !asked.get() && !stopped()
             }
-            shown = false
             if (built) {
                 progress.finish()
             } else if (asked.get() || stopped()) {
@@ -292,18 +376,32 @@ object RustBuild {
             } else {
                 if (synchronized(lines) { errors } == 0) {
                     // nothing of the compiler says why: cargo could not get as far as it
-                    progress.output("cargo ended with the exit code ${handler.exitCode}\n", true)
+                    val why = "cargo ended with the exit code ${handler.exitCode}"
+                    progress.output(why + "\n")
+                    progress.message(why, synchronized(lines) { said.joinToString("\n") }.ifEmpty { why }, MessageEvent.Kind.ERROR, null)
                 }
                 progress.fail()
             }
+            shown = false
             return if (built) synchronized(lines) { LinkedHashMap(programs) } else null
         } finally {
             if (shown) {
                 // something went wrong here, and not in the build: the build is not left as one that is going on
-                handler.destroyProcess()
                 runCatching { progress.fail() }
             }
+            started.get()?.let { if (!it.isProcessTerminated) kill(it) }
             Disposer.dispose(ended)
+        }
+    }
+
+    /**
+     * Ends the process. A handler that was not told to start yet only takes note of being asked to end it,
+     * so the process itself is ended as well.
+     */
+    private fun kill(handler: OSProcessHandler) {
+        handler.destroyProcess()
+        if (!handler.isStartNotified) {
+            runCatching { handler.process.destroyForcibly() }
         }
     }
 
@@ -316,20 +414,25 @@ object RustBuild {
 /**
  * Runs a Rust task: builds it first, in the Build window, and starts its tests only if it was built. The
  * tests that failed, run once more, are a run of the task too. A task is built for one run at a time.
+ *
+ * The tester is told where the programs are that the build left, and builds nothing. A tester that takes
+ * no such word, of a project made before there was one, would build everything once more, as every build
+ * of a task has something to do: such a project is run as it always was, building in the console of the run.
  */
-class RustBuildRunner : AsyncProgramRunner<RunnerSettings>() {
+open class RustBuildRunner : AsyncProgramRunner<RunnerSettings>() {
     override fun getRunnerId(): String = "CHelperRustBuild"
 
     override fun canRun(executorId: String, profile: RunProfile): Boolean =
         executorId == DefaultRunExecutor.EXECUTOR_ID && profile is RustTaskConfiguration &&
             RustWorkspace.of(profile.project)?.language == Language.RUST
 
-    override fun execute(environment: ExecutionEnvironment, state: RunProfileState): Promise<RunContentDescriptor?> {
+    public override fun execute(environment: ExecutionEnvironment, state: RunProfileState): Promise<RunContentDescriptor?> {
         // the tests that failed are run once more by the runner of the run they failed in, whatever it can
         // run: the profile is one that stands for the configuration then
         val configuration = configuration(environment.runProfile)
         val workspace = configuration?.let { RustWorkspace.of(it.project) }
         if (configuration == null || workspace == null || workspace.language != Language.RUST || state !is RustTaskConfiguration.PreBuilt) {
+            // not a run this runner was chosen for by what it says it can run: run as any other runner would
             return resolvedPromise(show(environment, state))
         }
         val task = configuration.taskName
@@ -343,49 +446,98 @@ class RustBuildRunner : AsyncProgramRunner<RunnerSettings>() {
             throw ExecutionException("$task is being built for a run already: see the Build window")
         }
         val promise = AsyncPromise<RunContentDescriptor?>()
+        val over = AtomicBoolean()
         val lifetime = Disposer.newDisposable("the build of $task")
         // however this ends, by the project being closed too, the run is not left as one that is starting
-        val done = Disposable {
+        Disposer.register(lifetime) {
+            over.set(true)
             BUILDING.remove(key)
             promise.setResult(null)
         }
-        Disposer.register(lifetime, done)
-        if (!Disposer.tryRegister(project.getService(RustWorkspace.Holder::class.java), lifetime)) {
-            Disposer.dispose(lifetime)
-            return promise
-        }
-        object : Task.Backgroundable(project, "Building $task", true) {
-            override fun run(indicator: ProgressIndicator) {
-                val launch: RustTaskConfiguration.Launch
-                val programs = try {
-                    launch = configuration.launch(workspace)
-                    RustBuild.build(workspace, "Build $task", launch.build, lifetime) { indicator.isCanceled }
-                } catch (e: Throwable) {
-                    promise.setError(e)
-                    Disposer.dispose(lifetime)
-                    return
-                }
-                if (programs == null) {
-                    Disposer.dispose(lifetime)
-                    return
-                }
-                ApplicationManager.getApplication().invokeLater({
+        try {
+            if (!Disposer.tryRegister(project.getService(RustWorkspace.Holder::class.java), lifetime)) {
+                Disposer.dispose(lifetime)
+                return promise
+            }
+            object : Task.Backgroundable(project, "Building $task", true) {
+                override fun run(indicator: ProgressIndicator) {
+                    // null for a project whose tester builds for itself, and shows that in its console
+                    var built: RustTaskConfiguration.Built? = null
                     try {
-                        state.built = RustTaskConfiguration.Built(launch.run, programs)
-                        promise.setResult(show(environment, state))
+                        if (takesPrograms(workspace)) {
+                            val launch = configuration.launch(workspace)
+                            // one build of the project at a time: the submission a build writes is read by
+                            // the one that asked for it
+                            indicator.text = "Waiting for another build"
+                            while (!workspace.buildLock.tryLock(200, TimeUnit.MILLISECONDS)) {
+                                if (indicator.isCanceled || over.get()) {
+                                    Disposer.dispose(lifetime)
+                                    return
+                                }
+                            }
+                            val programs = try {
+                                indicator.text = "Building $task"
+                                builder(workspace, "Build $task", launch.build, lifetime) { indicator.isCanceled || over.get() }
+                            } finally {
+                                workspace.buildLock.unlock()
+                            }
+                            if (programs == null) {
+                                Disposer.dispose(lifetime)
+                                return
+                            }
+                            built = RustTaskConfiguration.Built(launch.task, launch.run, programs)
+                        }
+                    } catch (e: ProcessCanceledException) {
+                        Disposer.dispose(lifetime)
+                        throw e
+                    } catch (e: ExecutionException) {
+                        // cargo is not there, say: told as what keeps any run from starting is told
+                        ApplicationManager.getApplication().invokeLater({
+                            if (!over.get()) {
+                                failed(environment, e)
+                            }
+                            Disposer.dispose(lifetime)
+                        }, ModalityState.nonModal(), project.disposed)
+                        return
                     } catch (e: Throwable) {
                         promise.setError(e)
-                    } finally {
                         Disposer.dispose(lifetime)
+                        return
                     }
-                }, ModalityState.nonModal())
-            }
-        }.queue()
+                    ApplicationManager.getApplication().invokeLater({
+                        try {
+                            // over: the project was closed since, and the run with it
+                            if (!over.get()) {
+                                state.built = built
+                                promise.setResult(show(environment, state))
+                            }
+                        } catch (e: Throwable) {
+                            promise.setError(e)
+                        } finally {
+                            Disposer.dispose(lifetime)
+                        }
+                    }, ModalityState.nonModal(), project.disposed)
+                }
+            }.queue()
+        } catch (e: Throwable) {
+            Disposer.dispose(lifetime)
+            throw e
+        }
         return promise
     }
 
-    private fun show(environment: ExecutionEnvironment, state: RunProfileState): RunContentDescriptor? =
+    /** Starts the tests and shows them. */
+    protected open fun show(environment: ExecutionEnvironment, state: RunProfileState): RunContentDescriptor? =
         state.execute(environment.executor, this)?.let { RunContentBuilder(it, environment).showRunContent(environment.contentToReuse) }
+
+    /** What builds; a test has another. */
+    protected open val builder: (RustWorkspace, String, List<String>, Disposable, () -> Boolean) -> Map<String, String>?
+        get() = { workspace, title, build, lifetime, stopped -> RustBuild.build(workspace, title, build, lifetime, stopped = stopped) }
+
+    /** Says why the run did not start, as the IDE says it of any run. */
+    protected open fun failed(environment: ExecutionEnvironment, why: ExecutionException) {
+        ExecutionUtil.handleExecutionError(environment, why)
+    }
 
     companion object {
         /** The tasks that are being built for a run, each with its project. */
@@ -395,5 +547,19 @@ class RustBuildRunner : AsyncProgramRunner<RunnerSettings>() {
         fun configuration(profile: RunProfile): RustTaskConfiguration? =
             profile as? RustTaskConfiguration
                 ?: (profile as? WrappingRunConfiguration<*>)?.peer as? RustTaskConfiguration
+
+        /**
+         * Whether the tester of the project is a program that runs the programs it is told of, see
+         * `CHELPER_PROGRAMS`: its source says so. Reads files: not for the UI thread of a project inside WSL.
+         */
+        fun takesPrograms(workspace: RustWorkspace): Boolean {
+            if (!workspace.processTester) {
+                return false
+            }
+            val source = workspace.root.resolve("tester").resolve("src")
+            return listOf("cargo.rs", "main.rs").any { name ->
+                runCatching { Files.readString(source.resolve(name)).contains("CHELPER_PROGRAMS") }.getOrDefault(false)
+            }
+        }
     }
 }

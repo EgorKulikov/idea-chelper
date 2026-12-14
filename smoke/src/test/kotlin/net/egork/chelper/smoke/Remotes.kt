@@ -51,6 +51,7 @@ const val SM_RUNNER = "com.intellij.platform.testRunner/intellij.platform.smRunn
 @Remote("com.intellij.execution.testframework.sm.runner.ui.SMTRunnerConsoleView", plugin = SM_RUNNER)
 interface ConsoleRef {
     fun getResultsViewer(): ResultsRef
+    fun getConsole(): TextConsoleRef
 }
 
 @Remote("com.intellij.execution.testframework.sm.runner.ui.SMTestRunnerResultsForm", plugin = SM_RUNNER)

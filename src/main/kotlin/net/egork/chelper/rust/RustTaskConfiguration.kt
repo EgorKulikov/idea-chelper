@@ -255,15 +255,20 @@ class RustTaskConfiguration(project: Project, factory: ConfigurationFactory, nam
      * A build and the run it is for, of the settings of the task as they were read once: what is changed
      * between the two changes neither.
      */
-    class Launch(val build: List<String>, val run: List<String>)
+    class Launch(val task: String, val build: List<String>, val run: List<String>)
 
     fun launch(workspace: RustWorkspace): Launch {
-        val settings = RustTaskSettings.read(workspace, taskName)
-        return Launch(buildCommand(workspace, settings), cargoCommand(workspace, true, settings))
+        val task = taskName
+        val settings = RustTaskSettings.read(workspace, task)
+        val launch = Launch(task, buildCommand(workspace, settings), cargoCommand(workspace, true, settings))
+        if (taskName != task) {
+            throw ExecutionException("The run configuration was given another task while $task was being started")
+        }
+        return launch
     }
 
     /** A build that was done and shown: the run it was done for, and the programs it left, by their names. */
-    class Built(val run: List<String>, val programs: Map<String, String>)
+    class Built(val task: String, val run: List<String>, val programs: Map<String, String>)
 
     /** The state of a run that may be told of the build that was done for it. */
     interface PreBuilt {
@@ -323,6 +328,9 @@ class RustTaskConfiguration(project: Project, factory: ConfigurationFactory, nam
                 throw ExecutionException("The project has no $PYTHON_SCRIPT, the tool that runs a task")
             }
             val built = built
+            if (built != null && built.task != taskName) {
+                throw ExecutionException("The run configuration was given another task while ${built.task} was being built")
+            }
             val variables = LinkedHashMap(testerEnvironment(workspace, tests, stress, built?.programs))
             if (workspace.language == Language.PYTHON) {
                 // what Python prints is seen as it is printed, and not when its buffer is full

@@ -96,6 +96,8 @@ class RustStarterTest : JavaCodeInsightFixtureTestCase() {
         RustTaskSettings.setRelease(workspace, "a_sum", false)
         workspace.settings.cargoArguments = ""
 
+        runner(workspace, runs)
+
         // a task that would have the name of a part of another gets a name of its own
         val namesake = RustTasks.create(workspace, RustTasks.parse(task.replace("A. Sum", "X checker").replace("problem/A", "problem/X")))
         assertEquals("x_checker_2", namesake.task)
@@ -209,6 +211,7 @@ class RustStarterTest : JavaCodeInsightFixtureTestCase() {
             // cargo says the warning again whenever it is asked for the same: the tester by itself shows it
             val (_, alone) = cargo(tester = true)
             assertTrue(alone, alone.contains("never_used") && alone.contains("tests passed"))
+            assertTrue(alone, alone.contains("Finished `"))
             // told that the build was shown and where its programs are, as the IDE tells it, it builds nothing
             // and shows the tests only: the program is the one the build of the IDE left
             fun programs(of: String) = of.lines().map { net.egork.chelper.rust.RustBuild.parse(it) }
@@ -227,6 +230,7 @@ class RustStarterTest : JavaCodeInsightFixtureTestCase() {
             // told of programs that are not there, or of the build only, it builds without a word
             val (gone, rebuilt) = cargo("CHELPER_BUILT" to "1", "CHELPER_PROGRAMS" to "a_sum=" + File(root, "no-such-program").path, tester = true)
             assertEquals(rebuilt, 0, gone)
+            assertTrue("a tester that builds leaves a program that is new", program.lastModified() != written)
             assertTrue(rebuilt, rebuilt.contains("tests passed") && !rebuilt.contains("never_used"))
             val (told, quiet) = cargo("CHELPER_BUILT" to "1", tester = true)
             assertEquals(quiet, 0, told)
@@ -250,7 +254,128 @@ class RustStarterTest : JavaCodeInsightFixtureTestCase() {
         val builder = ProcessBuilder(net.egork.chelper.rust.RustSupport.configuration(project, "a_sum", false).configuration
             .let { it as net.egork.chelper.rust.RustTaskConfiguration }.buildCommand(workspace)).directory(root).inheritIO()
         builder.environment()["CARGO_TARGET_DIR"] = Tools.cargoTarget!!
-        assertEquals(0, builder.start().waitFor())
+        val process = builder.start()
+        if (!process.waitFor(20, TimeUnit.MINUTES)) {
+            process.destroyForcibly()
+        }
+        // said, and not asserted: this is in the way out of what may have failed already
+        if (process.isAlive || process.exitValue() != 0) {
+            System.err.println("${javaClass.simpleName}: the task was not built again after the solution was put back")
+        }
+    }
+
+    /**
+     * The runner of a Rust run, with a build that is this test's: the tests are started after a build that
+     * passed, told of the programs it left, and are not started after one that did not.
+     */
+    private fun runner(workspace: RustWorkspace, configuration: net.egork.chelper.rust.RustTaskConfiguration) {
+        assertTrue(net.egork.chelper.rust.RustBuildRunner.takesPrograms(workspace))
+        val settings = net.egork.chelper.rust.RustSupport.configuration(project, "a_sum", false)
+        val executor = com.intellij.execution.executors.DefaultRunExecutor.getRunExecutorInstance()
+        assertTrue(com.intellij.execution.runners.ProgramRunner.getRunner(executor.id, configuration) is net.egork.chelper.rust.RustBuildRunner)
+        val shown = ArrayList<net.egork.chelper.rust.RustTaskConfiguration.Built?>()
+        val builds = ArrayList<List<String>>()
+        val told = ArrayList<String>()
+        var build: (List<String>) -> Map<String, String>? = { null }
+        val runner = object : net.egork.chelper.rust.RustBuildRunner() {
+            override fun show(environment: com.intellij.execution.runners.ExecutionEnvironment,
+                              state: com.intellij.execution.configurations.RunProfileState): com.intellij.execution.ui.RunContentDescriptor? {
+                shown.add((state as net.egork.chelper.rust.RustTaskConfiguration.PreBuilt).built)
+                return null
+            }
+
+            override fun failed(environment: com.intellij.execution.runners.ExecutionEnvironment, why: com.intellij.execution.ExecutionException) {
+                told.add(why.message ?: "")
+            }
+
+            override val builder: (RustWorkspace, String, List<String>, com.intellij.openapi.Disposable, () -> Boolean) -> Map<String, String>?
+                get() = { _, title, command, _, _ ->
+                    assertEquals("Build a_sum", title)
+                    builds.add(command)
+                    build(command)
+                }
+        }
+        fun start(profile: com.intellij.execution.configurations.RunProfile = configuration): org.jetbrains.concurrency.Promise<com.intellij.execution.ui.RunContentDescriptor?> {
+            val environment = com.intellij.execution.runners.ExecutionEnvironmentBuilder.create(executor, settings).build()
+            val state = profile.getState(executor, environment)!!
+            val promise = runner.execute(environment, state)
+            val until = System.currentTimeMillis() + 30000
+            while (promise.state == org.jetbrains.concurrency.Promise.State.PENDING && System.currentTimeMillis() < until) {
+                com.intellij.testFramework.PlatformTestUtil.dispatchAllEventsInIdeEventQueue()
+                Thread.sleep(10)
+            }
+            return promise
+        }
+        // a build that passed: the tests are started, told of the run and the programs of that build
+        build = { mapOf("a_sum" to "/t/a_sum") }
+        assertEquals(org.jetbrains.concurrency.Promise.State.SUCCEEDED, start().state)
+        assertEquals(listOf(listOf("cargo", "build", "--package", "a_sum", "--bins")), builds)
+        assertEquals(1, shown.size)
+        assertEquals("a_sum", shown[0]!!.task)
+        assertEquals(mapOf("a_sum" to "/t/a_sum"), shown[0]!!.programs)
+        assertEquals(configuration.cargoCommand(workspace, true), shown[0]!!.run)
+        // one that did not, or was stopped: no tests, and the run is one that did not start
+        build = { null }
+        assertEquals(org.jetbrains.concurrency.Promise.State.SUCCEEDED, start().state)
+        assertEquals(1, shown.size)
+        // cargo that is not there: the run did not start, and the IDE says why as it does of any run
+        build = { throw com.intellij.execution.ExecutionException("no cargo") }
+        assertEquals(org.jetbrains.concurrency.Promise.State.SUCCEEDED, start().state)
+        assertEquals(1, shown.size)
+        assertEquals(listOf("no cargo"), told)
+        // a second run of the task while it is being built is refused, and the task is free afterwards
+        var second = ""
+        build = {
+            second = try {
+                runner.execute(com.intellij.execution.runners.ExecutionEnvironmentBuilder.create(executor, settings).build(),
+                    configuration.getState(executor, com.intellij.execution.runners.ExecutionEnvironmentBuilder.create(executor, settings).build())!!)
+                "started"
+            } catch (e: com.intellij.execution.ExecutionException) {
+                e.message ?: ""
+            }
+            mapOf("a_sum" to "/t/a_sum")
+        }
+        assertEquals(org.jetbrains.concurrency.Promise.State.SUCCEEDED, start().state)
+        assertEquals("a_sum is being built for a run already: see the Build window", second)
+        assertEquals(2, shown.size)
+        build = { mapOf("a_sum" to "/t/a_sum") }
+        assertEquals(org.jetbrains.concurrency.Promise.State.SUCCEEDED, start().state)
+        assertEquals(3, shown.size)
+        // the tests that failed, run once more, are a run of the profile that stands for the task: built too
+        val standsFor = object : com.intellij.execution.configurations.RunProfile,
+            com.intellij.execution.configurations.WrappingRunConfiguration<net.egork.chelper.rust.RustTaskConfiguration> {
+            override fun getPeer() = configuration
+            override fun getState(executor: com.intellij.execution.Executor, environment: com.intellij.execution.runners.ExecutionEnvironment) =
+                configuration.createState(environment, "1")
+            override fun getName(): String = "failed"
+            override fun getIcon(): javax.swing.Icon? = null
+        }
+        builds.clear()
+        assertEquals(org.jetbrains.concurrency.Promise.State.SUCCEEDED, start(standsFor).state)
+        assertEquals(1, builds.size)
+        assertEquals(4, shown.size)
+        assertNotNull(shown[3])
+        // a tester that knows of no programs given to it builds for itself: the run is started as it always was
+        val cargo = File(root, "tester/src/cargo.rs")
+        val source = cargo.readText()
+        try {
+            cargo.writeText(source.replace("CHELPER_PROGRAMS", "CHELPER_OTHER"))
+            val main = File(root, "tester/src/main.rs").readText()
+            File(root, "tester/src/main.rs").writeText(main.replace("CHELPER_PROGRAMS", "CHELPER_OTHER"))
+            try {
+                assertFalse(net.egork.chelper.rust.RustBuildRunner.takesPrograms(workspace))
+                builds.clear()
+                assertEquals(org.jetbrains.concurrency.Promise.State.SUCCEEDED, start().state)
+                assertEquals(emptyList<List<String>>(), builds)
+                assertEquals(5, shown.size)
+                assertNull(shown[4])
+            } finally {
+                File(root, "tester/src/main.rs").writeText(main)
+            }
+        } finally {
+            cargo.writeText(source)
+        }
+        assertTrue(net.egork.chelper.rust.RustBuildRunner.takesPrograms(workspace))
     }
 
     private fun refused(what: String, action: () -> Unit): String = try {

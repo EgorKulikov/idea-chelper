@@ -2089,7 +2089,10 @@ test('a run that has ended with all it started is not signalled again', { skip: 
         return real.call(process, to, signal);
     }) as typeof process.kill;
     try {
-        const child = cp.spawn('sh', ['-c', 'echo ready; sleep 60'], { detached: true, stdio: ['ignore', 'pipe', 'ignore'] });
+        // it says it is ready once what it started is running: a program that is being started while its
+        // group is signalled may be missed by the signal (macOS does that), is then still there when the
+        // period is over, and is killed, as it should be
+        const child = cp.spawn('sh', ['-c', 'sleep 60 & sleep 0.3; echo ready; wait'], { detached: true, stdio: ['ignore', 'pipe', 'ignore'] });
         await new Promise<void>(resolve => child.stdout!.once('data', () => resolve()));
         const exited = new Promise<void>(resolve => child.once('exit', () => resolve()));
         // what the shell started is ended with it, and is not gone at once on every system
@@ -2097,11 +2100,7 @@ test('a run that has ended with all it started is not signalled again', { skip: 
         await exited;
         // the grace period is long over: the number of the group may be another's by now
         await new Promise(resolve => setTimeout(resolve, 2500));
-        // (macOS is not asked: there a group whose programs have ended is, for a while that has no bound,
-        // one that may not be signalled, which is how a group of another user looks, and it is killed)
-        if (process.platform !== 'darwin') {
-            assert.deepEqual(sent.filter(one => one.signal !== 0), [{ to: -child.pid!, signal: 'SIGTERM' }]);
-        }
+        assert.deepEqual(sent.filter(one => one.signal !== 0), [{ to: -child.pid!, signal: 'SIGTERM' }]);
         // and one that does not listen is still killed when the period is over
         const deaf = cp.spawn('sh', ['-c', 'trap "" TERM; echo ready; while :; do sleep 1; done'], { detached: true, stdio: ['ignore', 'pipe', 'ignore'] });
         await new Promise<void>(resolve => deaf.stdout!.once('data', () => resolve()));

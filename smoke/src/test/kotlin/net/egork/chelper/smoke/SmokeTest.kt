@@ -358,6 +358,25 @@ class SmokeTest {
             assertTrue(leaves.isNotEmpty() && leaves.all { it.isPassed() }, "every test passed: $report")
             assertEquals(scenario.output, out.readText(), "${language.tests}/1.out")
             ok("Run passed in the test runner ($report) and 1.out is the expected output")
+            if (language.main.endsWith(".rs")) {
+                // the task was built before its tests were started, and that build is in the Build window
+                val builds = try {
+                    driver.withContext(OnDispatcher.EDT) {
+                        driver.utility<ToolWindowManagerRef>().getInstance(project).getToolWindow("Build")
+                            ?.getContentManager()?.getContents()?.map { "${it.getTabName()}/${it.getDisplayName()}" }
+                    }
+                } catch (e: Exception) {
+                    finding("Run: the Build window could not be asked: ${e.message}")
+                    return
+                }
+                println("[smoke] the Build window has: $builds")
+                // (the window has the tab of what cargo told the IDE of the project too, which is no build)
+                if (builds == null || builds.none { !it.startsWith("Sync") }) {
+                    finding("Run: the Build window shows no build of the task; it has $builds")
+                } else {
+                    ok("Run built the task in the Build window ($builds)")
+                }
+            }
         }
 
         /** 5: Debug on the configuration of the task stops at a breakpoint in the solution. */

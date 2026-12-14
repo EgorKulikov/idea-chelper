@@ -493,6 +493,11 @@ there in RustRover and in IDEA with that plugin installed.
   - `CHELPER_STRESS`: generate tests from the stress part until one fails, and keep that one as
     `tests/_<n>.in` (and `.ans`), `n` being the first number not taken. The plugin sets neither of the two
     above then.
+  - `CHELPER_BUILT`: the plugin has built the task itself, with the arguments the tester gives to cargo, and
+    shown that build in the Build window (Rust only): the tester asks cargo for the programs without
+    showing what cargo says, the warnings among it. If there is something to build after all and it fails,
+    the tester builds once more in the open. A tester that does not know the variable shows the warnings
+    a second time, in the console of the run.
   - `RUST_BACKTRACE=1` is set as well, so that a panic comes with its stack trace.
 
   The plugin shows a diff for a failed test that is reported as a `comparisonFailure` with `expected` and

@@ -80,6 +80,7 @@
 //     CHELPER_TESTS       the names of the tests to run, comma separated; all without it
 //     CHELPER_SKIP_TESTS  the names of the tests that are switched off
 //     CHELPER_STRESS      generate tests until one fails, and keep that one as a test
+//     CHELPER_BUILT       the IDE has built the task and shown the build: it is not shown here again
 //
 // It needs nothing but the standard library. This crate belongs to the project: change it as you
 // like.

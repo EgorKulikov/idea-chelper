@@ -137,3 +137,25 @@ interface CMakeWorkspaceRef {
 interface CMakeTargetRef {
     fun getName(): String
 }
+
+@Remote("com.intellij.openapi.wm.ToolWindowManager")
+interface ToolWindowManagerRef {
+    fun getInstance(project: Project): ToolWindowManagerRef
+    fun getToolWindow(id: String): ToolWindowRef?
+}
+
+@Remote("com.intellij.openapi.wm.ToolWindow")
+interface ToolWindowRef {
+    fun getContentManager(): ContentManagerRef
+}
+
+@Remote("com.intellij.ui.content.ContentManager")
+interface ContentManagerRef {
+    fun getContents(): Array<ContentRef>
+}
+
+@Remote("com.intellij.ui.content.Content")
+interface ContentRef {
+    fun getDisplayName(): String?
+    fun getTabName(): String?
+}

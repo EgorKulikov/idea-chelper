@@ -229,6 +229,23 @@ class RustTaskConfiguration(project: Project, factory: ConfigurationFactory, nam
     }
 
     /**
+     * What `cargo build` is to build for the run of the task to find nothing left to build: the arguments
+     * the tester gives to cargo, or the ones of `cargo run` in a project whose tester is no program.
+     */
+    fun buildCommand(workspace: RustWorkspace): List<String> {
+        val settings = RustTaskSettings.read(workspace, taskName)
+        val extra = com.intellij.util.execution.ParametersListUtil.parse(workspace.settings.cargoArguments + " " + settings.cargoArguments)
+            .filter { it != "--release" && it != "-r" }
+        val profile = extra.any { it == "--profile" || it.startsWith("--profile=") }
+        val release = if (settings.release && !profile) listOf("--release") else emptyList()
+        return if (workspace.processTester) {
+            listOf("cargo", "build", "--package", taskName, "--bins") + release + extra
+        } else {
+            listOf("cargo", "build") + release + extra + listOf("--package", taskName, "--bin", taskName)
+        }
+    }
+
+    /**
      * What the tester of the task is told through its environment: to report to the IDE, and then either
      * that this is a stress run, or which tests to run, or which tests are switched off.
      */
@@ -266,6 +283,10 @@ class RustTaskConfiguration(project: Project, factory: ConfigurationFactory, nam
                 throw ExecutionException("The project has no $PYTHON_SCRIPT, the tool that runs a task")
             }
             val variables = LinkedHashMap(testerEnvironment(workspace, tests, stress))
+            if (environment.getUserData(RustBuild.BUILT) == true) {
+                // the build was shown in the Build window: the tester does not show it once more
+                variables["CHELPER_BUILT"] = "1"
+            }
             if (workspace.language == Language.PYTHON) {
                 // what Python prints is seen as it is printed, and not when its buffer is full
                 variables["PYTHONUNBUFFERED"] = "1"

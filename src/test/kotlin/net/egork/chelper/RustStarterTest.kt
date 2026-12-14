@@ -72,6 +72,10 @@ class RustStarterTest : JavaCodeInsightFixtureTestCase() {
         assertEquals(listOf("cargo", "run", "--quiet", "--package", "tester", "--", "run", "a_sum", "--release"),
             (net.egork.chelper.rust.RustSupport.configuration(project, "a_sum", false).configuration as net.egork.chelper.rust.RustTaskConfiguration).testerCommand(true))
 
+        // what the IDE builds before the run is what the tester gives to cargo
+        assertEquals(listOf("cargo", "build", "--package", "a_sum", "--bins"),
+            (net.egork.chelper.rust.RustSupport.configuration(project, "a_sum", false).configuration as net.egork.chelper.rust.RustTaskConfiguration).buildCommand(workspace))
+
         // a task that would have the name of a part of another gets a name of its own
         val namesake = RustTasks.create(workspace, RustTasks.parse(task.replace("A. Sum", "X checker").replace("problem/A", "problem/X")))
         assertEquals("x_checker_2", namesake.task)
@@ -124,6 +128,7 @@ class RustStarterTest : JavaCodeInsightFixtureTestCase() {
         assertFalse(output, output.contains("failed"))
         val submission = File(root, "main/src/main.rs").readText()
         assertTrue(submission, submission.contains("fn solve(") && submission.contains("pub struct Input"))
+        built(workspace, main)
         assertFalse(submission, submission.contains("tester") || submission.contains("feature"))
         assertEquals("7\n", run("cargo", "run", "--quiet", "--package", "main", input = "1\n3 4\n").takeLast(2))
 
@@ -148,6 +153,60 @@ class RustStarterTest : JavaCodeInsightFixtureTestCase() {
         val restored = RustTasks.restore(testing, File(root, "archive").walkTopDown().single { it.name == "a_sum.rs" }.toPath())
         assertEquals("a_sum", restored.task)
         assertTrue(File(root, "tasks/a_sum/src/bin/a_sum_stress.rs").isFile && !File(root, "tasks/a_sum/src/a_sum_stress.rs").exists())
+    }
+
+    /**
+     * The build the IDE does before a run: the warning of the compiler is read with its place, and a
+     * tester that is told of that build does not show it once more.
+     */
+    private fun built(workspace: RustWorkspace, main: File) {
+        val solution = main.readText()
+        main.writeText(solution.replaceFirst("    out.println(a + b);\n", "    let never_used = 5;\n    out.println(a + b);\n"))
+        assertTrue(main.readText() != solution)
+        try {
+            val configuration = net.egork.chelper.rust.RustSupport.configuration(project, "a_sum", false).configuration as net.egork.chelper.rust.RustTaskConfiguration
+            val command = net.egork.chelper.rust.RustBuild.command(configuration.buildCommand(workspace))
+            fun cargo(vararg extra: Pair<String, String>, tester: Boolean): Pair<Int, String> {
+                val builder = ProcessBuilder(if (tester) configuration.testerCommand(false) else command).directory(root)
+                builder.environment()["CARGO_TARGET_DIR"] = Tools.cargoTarget!!
+                extra.forEach { builder.environment()[it.first] = it.second }
+                if (tester) builder.redirectErrorStream(true) else builder.redirectError(ProcessBuilder.Redirect.DISCARD)
+                val process = builder.start()
+                process.outputStream.close()
+                val output = process.inputStream.readBytes().toString(Charsets.UTF_8)
+                assertTrue(output, process.waitFor(20, TimeUnit.MINUTES))
+                return process.exitValue() to output
+            }
+            val (code, said) = cargo(tester = false)
+            assertEquals(said, 0, code)
+            val warnings = said.lines().map { net.egork.chelper.rust.RustBuild.parse(it) }
+                .filterIsInstance<net.egork.chelper.rust.RustBuild.Line.Compiler>().map { it.message }
+                .filter { it.kind == com.intellij.build.events.MessageEvent.Kind.WARNING }
+            assertEquals(said, 1, warnings.size)
+            assertTrue(warnings[0].title, warnings[0].title.contains("never_used"))
+            assertEquals(main.toPath().toRealPath(), net.egork.chelper.rust.RustBuild.location(workspace, warnings[0].file!!)!!.toRealPath())
+            assertEquals(main.readLines().indexOfFirst { it.contains("never_used") }, warnings[0].line)
+            // cargo says the warning again whenever it is asked for the same: the tester by itself shows it
+            val (_, alone) = cargo(tester = true)
+            assertTrue(alone, alone.contains("never_used") && alone.contains("tests passed"))
+            // told that the build was shown, it shows the tests only
+            val (told, quiet) = cargo("CHELPER_BUILT" to "1", tester = true)
+            assertEquals(quiet, 0, told)
+            assertTrue(quiet, quiet.contains("tests passed"))
+            assertFalse(quiet, quiet.contains("never_used") || quiet.contains("warning") || quiet.contains("Finished"))
+            // told so of a build that is not there, of a solution that cannot be built, it shows why
+            main.writeText(main.readText().replaceFirst("let never_used = 5;", "let never_used = nothing_of_the_kind;"))
+            val (failed, loud) = cargo("CHELPER_BUILT" to "1", tester = true)
+            assertTrue(loud, failed != 0)
+            assertTrue(loud, loud.contains("nothing_of_the_kind") && loud.contains("could not be built"))
+        } finally {
+            main.writeText(solution)
+        }
+        // the submission is written by the build: it is the one of the solution as it was again
+        val builder = ProcessBuilder(net.egork.chelper.rust.RustSupport.configuration(project, "a_sum", false).configuration
+            .let { it as net.egork.chelper.rust.RustTaskConfiguration }.buildCommand(workspace)).directory(root).inheritIO()
+        builder.environment()["CARGO_TARGET_DIR"] = Tools.cargoTarget!!
+        assertEquals(0, builder.start().waitFor())
     }
 
     private fun refused(what: String, action: () -> Unit): String = try {

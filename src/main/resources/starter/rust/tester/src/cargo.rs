@@ -13,11 +13,30 @@ use std::path::{Path, PathBuf};
 /// progress and the errors of the compiler, goes to the console as always; what it says to tools
 /// is read here. Returns the executables of that kind ("bin" or "example") by the name of their
 /// target, or nothing if the build failed.
+///
+/// An IDE that has built the same already, and shown that build in a window of its own, says so with
+/// CHELPER_BUILT: cargo finds nothing to do then, and what it would say once more, the warnings among
+/// it, is left out. Should there be something to build after all and should it fail, the build is
+/// done again in the open.
 pub fn build(root: &Path, arguments: &[OsString], kind: &str) -> Option<HashMap<String, PathBuf>> {
+    if std::env::var_os("CHELPER_BUILT").is_some() {
+        if let Some(built) = build_saying(root, arguments, kind, false) {
+            return Some(built);
+        }
+    }
+    build_saying(root, arguments, kind, true)
+}
+
+fn build_saying(root: &Path, arguments: &[OsString], kind: &str, aloud: bool) -> Option<HashMap<String, PathBuf>> {
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| OsString::from("cargo"));
     let mut all: Vec<&OsStr> = vec![OsStr::new("build")];
     all.extend(arguments.iter().map(|argument| argument.as_os_str()));
-    all.push(OsStr::new("--message-format=json-render-diagnostics"));
+    if aloud {
+        all.push(OsStr::new("--message-format=json-render-diagnostics"));
+    } else {
+        all.push(OsStr::new("--message-format=json"));
+        all.push(OsStr::new("--quiet"));
+    }
     // started as every program of the tester is: a tester that is stopped stops it too
     let mut child = Process::start_cargo(root, Path::new(&cargo), &all);
     if let Some(error) = &child.not_started {
@@ -30,7 +49,9 @@ pub fn build(root: &Path, arguments: &[OsString], kind: &str) -> Option<HashMap<
         let line = String::from_utf8_lossy(&line);
         let Some(message) = Json::parse(&line) else {
             // not a message for tools: for you, then
-            say(line.trim_end());
+            if aloud {
+                say(line.trim_end());
+            }
             continue;
         };
         if message.get("reason").and_then(Json::as_str) != Some("compiler-artifact") {

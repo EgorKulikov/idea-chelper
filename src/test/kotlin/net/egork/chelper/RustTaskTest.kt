@@ -479,6 +479,44 @@ class RustTaskTest : JavaCodeInsightFixtureTestCase() {
         assertEquals(File(root, "main/src/main.rs").toPath(), defaults.submissionFile)
     }
 
+    fun testWhatCargoSaysOfABuildIsReadForTheBuildWindow() {
+        val build = net.egork.chelper.rust.RustBuild
+        // what is not for tools is shown as it is
+        assertEquals("   Compiling a v0.1.0", (build.parse("   Compiling a v0.1.0") as net.egork.chelper.rust.RustBuild.Line.Text).text)
+        assertEquals("{not json", (build.parse("{not json") as net.egork.chelper.rust.RustBuild.Line.Text).text)
+        // what was built and that the build ended is for tools only
+        assertSame(net.egork.chelper.rust.RustBuild.Line.Silent, build.parse("""{"reason":"compiler-artifact","executable":"/t/a"}"""))
+        assertSame(net.egork.chelper.rust.RustBuild.Line.Silent, build.parse("""{"reason":"build-finished","success":true}"""))
+        // a warning has its place, counted from 0 here
+        val warning = (build.parse("""{"reason":"compiler-message","message":{"rendered":"\u001b[33mwarning\u001b[0m: unused variable: `x`\n --> tasks/a/src/main.rs:7:9\n","level":"warning","message":"unused variable: `x`","spans":[{"file_name":"other.rs","is_primary":false,"line_start":1,"line_end":1,"column_start":1,"column_end":2},{"file_name":"tasks/a/src/main.rs","is_primary":true,"line_start":7,"line_end":7,"column_start":9,"column_end":10}]}}""")
+            as net.egork.chelper.rust.RustBuild.Line.Compiler).message
+        assertEquals(com.intellij.build.events.MessageEvent.Kind.WARNING, warning.kind)
+        assertEquals("unused variable: `x`", warning.title)
+        assertEquals("tasks/a/src/main.rs", warning.file)
+        assertEquals(listOf(6, 8, 6, 9), listOf(warning.line, warning.column, warning.endLine, warning.endColumn))
+        assertEquals("warning: unused variable: `x`\n --> tasks/a/src/main.rs:7:9\n", build.plain(warning.rendered))
+        val error = (build.parse("""{"reason":"compiler-message","message":{"rendered":"error[E0425]: no x\n","level":"error","message":"no x","spans":[{"file_name":"/home/u/.cargo/registry/src/lib.rs","is_primary":true,"line_start":1,"line_end":2,"column_start":1,"column_end":3}]}}""")
+            as net.egork.chelper.rust.RustBuild.Line.Compiler).message
+        assertEquals(com.intellij.build.events.MessageEvent.Kind.ERROR, error.kind)
+        // the count of the warnings has no place: it is shown, and is no warning of its own
+        val count = (build.parse("""{"reason":"compiler-message","message":{"rendered":"warning: 1 warning emitted\n","level":"warning","message":"1 warning emitted","spans":[]}}""")
+            as net.egork.chelper.rust.RustBuild.Line.Compiler).message
+        assertNull(count.kind)
+        assertEquals("warning: 1 warning emitted\n", count.rendered)
+        // a file of the workspace is named from its root, another from the root of the disk
+        val workspace = RustWorkspace.of(project)!!
+        assertEquals(workspace.root.resolve("tasks/a/src/main.rs"), build.location(workspace, "tasks/a/src/main.rs"))
+        if (!com.intellij.openapi.util.SystemInfo.isWindows) {
+            assertEquals(java.nio.file.Path.of("/home/u/lib.rs"), build.location(workspace, "/home/u/lib.rs"))
+        }
+        assertEquals(listOf("cargo", "build", "--message-format=json-diagnostic-rendered-ansi"), build.command(listOf("cargo", "build")))
+        // the run of a Rust task is this runner's, which builds first; the debug run is not
+        val configuration = net.egork.chelper.rust.RustTaskConfigurationType.instance().configurationFactories[0]
+            .createTemplateConfiguration(project) as RustTaskConfiguration
+        assertTrue(net.egork.chelper.rust.RustBuildRunner().canRun("Run", configuration))
+        assertFalse(net.egork.chelper.rust.RustBuildRunner().canRun("Debug", configuration))
+    }
+
     fun testDebugHandsTheTaskToTheRustPlugin() {
         val workspace = RustWorkspace.of(project)!!
         RustTasks.create(workspace, RustTasks.parse(json("B. Second")))
@@ -505,6 +543,9 @@ class RustTaskTest : JavaCodeInsightFixtureTestCase() {
         // arguments are split as a shell splits them; which build it is is not theirs to say
         assertEquals(listOf("cargo", "run", "--release", "--locked", "--features", "x", "--config", "a b", "--package", "b_second", "--bin", "b_second"),
             configuration.cargoCommand(workspace, true))
+        // and what is built before the run is what the run would build
+        assertEquals(listOf("cargo", "build", "--release", "--locked", "--features", "x", "--config", "a b", "--package", "b_second", "--bin", "b_second"),
+            configuration.buildCommand(workspace))
         // debugging takes the debug build
         assertEquals(listOf("cargo", "run", "--locked", "--features", "x", "--config", "a b", "--package", "b_second", "--bin", "b_second"),
             configuration.cargoCommand(workspace, false))

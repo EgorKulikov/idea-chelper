@@ -195,7 +195,8 @@ class RustStarterTest : JavaCodeInsightFixtureTestCase() {
                 if (tester) builder.redirectErrorStream(true) else builder.redirectError(ProcessBuilder.Redirect.DISCARD)
                 val process = builder.start()
                 process.outputStream.close()
-                val output = process.inputStream.readBytes().toString(Charsets.UTF_8)
+                // without its colours: cargo colours what it says where it is told to, as it is where the tests of the project are run
+                val output = net.egork.chelper.rust.RustBuild.plain(process.inputStream.readBytes().toString(Charsets.UTF_8))
                 assertTrue(output, process.waitFor(20, TimeUnit.MINUTES))
                 return process.exitValue() to output
             }

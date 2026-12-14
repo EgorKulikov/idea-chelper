@@ -7,6 +7,8 @@ use crate::process::{Process, Stream};
 use crate::task::{read_file, run_classic, Interaction, Kind, Task, Verdict};
 use std::ffi::OsStr;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Mutex;
 use std::time::Instant;
 
 /// What is asked of a run, see the environment variables in main.rs.
@@ -184,7 +186,24 @@ fn produce(program: &Path, arguments: &[&OsStr], input: Stream, output: &Path, l
     process.description.clone()
 }
 
+/// How many generated tests of a stress run are run at the same time, unless CHELPER_STRESS_WORKERS
+/// says another number: each takes a few programs that are started and are over at once, which is
+/// work for more than one core and little for any of them.
+const STRESS_WORKERS: usize = 10;
+
+/// How a generated test failed.
+enum Failed {
+    /// A program that makes the test did, the generator or the brute: there is no test to keep.
+    Made(String),
+    /// The solution did, with that verdict and what it printed.
+    Run(Verdict, Option<String>),
+}
+
 /// Generated tests, until one fails: that one is kept as a test of the task. Returns false then.
+///
+/// Several are run at the same time, each by a worker with files of its own: worker k of n runs
+/// the tests k, k + n, k + 2n and so on. The first failure any of them comes to ends the run; it
+/// need not be the one with the smallest number.
 fn run_stress(task: &mut Task) -> bool {
     let set = "Stress";
     say(format!("{LINE}\n{BLUE}Test set: {set}{DEF}"));
@@ -195,35 +214,63 @@ fn run_stress(task: &mut Task) -> bool {
         ide_message("testFinished", &[("name", set)]);
         false
     };
-    let Some(stress) = task.stress.clone() else {
+    if task.stress.is_none() {
         return fail(format!("The task has no {}, the program that prints a test", task.part_file("stress")));
-    };
+    }
     if needs_interactor(task) {
         return fail("An interactive task needs an interactor to be stress tested".to_string());
     }
-    let input = task.scratch.join("stress.in");
-    let answer = task.scratch.join("stress.ans");
-    let output = task.scratch.join("stress.out");
     task.quiet = true;
     // Nobody watches a single generated test: a solution that does not end on one is stopped, a
     // Time Limit, and that test is kept as any other that failed.
     task.stopping = true;
+    let count = std::env::var("CHELPER_STRESS_WORKERS")
+        .ok()
+        .and_then(|count| count.parse::<usize>().ok())
+        .filter(|count| (1..=32).contains(count))
+        .unwrap_or(STRESS_WORKERS);
+    let mut workers: Vec<Task> = (0..count).map(|number| task.worker(number)).collect();
     let started = Instant::now();
-    let mut reported = started;
-    for number in 1u64.. {
-        let _ = std::fs::remove_file(&answer);
-        let problem = produce(&stress, &[number.to_string().as_ref()], Stream::Null, &input, 60000);
-        if !problem.is_empty() {
-            return fail(format!("The generator failed on test {number}: {problem}"));
+    // the first failure, with the worker it is of and the number of its test; the rest stop for it
+    let found: Mutex<Option<(usize, u64, Failed)>> = Mutex::new(None);
+    let stop = AtomicBool::new(false);
+    let passed = AtomicU64::new(0);
+    // the second of the run that was last told of
+    let reported = AtomicU64::new(0);
+    std::thread::scope(|scope| {
+        for (index, worker) in workers.iter_mut().enumerate() {
+            let (found, stop, passed, reported) = (&found, &stop, &passed, &reported);
+            scope.spawn(move || {
+                let mut number = index as u64 + 1;
+                while !stop.load(Ordering::SeqCst) {
+                    if let Some(failed) = stress_test(worker, number) {
+                        // a test another worker has failed already is the one of the run; this one,
+                        // which may only have been stopped with the tester, is not looked at
+                        let mut found = found.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                        if found.is_none() && !stop.swap(true, Ordering::SeqCst) {
+                            *found = Some((index, number, failed));
+                        }
+                        break;
+                    }
+                    let total = passed.fetch_add(1, Ordering::SeqCst) + 1;
+                    let second = started.elapsed().as_secs();
+                    if second > reported.load(Ordering::SeqCst) && reported.swap(second, Ordering::SeqCst) < second {
+                        say(format!("{total} tests passed in {second} s."));
+                    }
+                    number += count as u64;
+                }
+            });
         }
-        if let Some(brute) = &task.brute {
-            let problem = produce(brute, &[], Stream::File(input.clone()), &answer, 600000);
-            if !problem.is_empty() {
-                return fail(format!("{} failed on test {number}: {problem}", task.part_file("brute")));
-            }
-        }
-        let (verdict, printed) = run_test(task, &input, &answer, &output, false);
-        if !verdict.passed() {
+    });
+    let found = found.into_inner().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let Some((index, number, failed)) = found else {
+        return true;
+    };
+    let worker = &workers[index];
+    match failed {
+        Failed::Made(problem) => fail(problem),
+        Failed::Run(verdict, printed) => {
+            let (input, answer) = (worker.scratch.join("stress.in"), worker.scratch.join("stress.ans"));
             // kept as a test of the task: _1, _2, ...
             let taken = task.test_names();
             let free = (1..).find(|free| !taken.contains(&format!("_{free}"))).unwrap_or(1);
@@ -234,15 +281,32 @@ fn run_stress(task: &mut Task) -> bool {
                 let _ = std::fs::copy(&answer, task.answer_file(&kept));
             }
             print_test(&number.to_string(), read_file(&input), read_file(&answer).as_deref());
-            print_verdict(task, &verdict, printed.as_deref());
-            return fail(format!("Generated test {number} failed and is now test {kept}: {verdict}"));
-        }
-        if reported.elapsed().as_secs() >= 1 {
-            reported = Instant::now();
-            say(format!("{number} tests passed in {} s.", started.elapsed().as_secs()));
+            print_verdict(worker, &verdict, printed.as_deref());
+            fail(format!("Generated test {number} failed and is now test {kept}: {verdict}"))
         }
     }
-    true
+}
+
+/// Makes the generated test of that number in the directory of the worker and runs the solution on
+/// it. Returns how it failed, if it did.
+fn stress_test(worker: &mut Task, number: u64) -> Option<Failed> {
+    let stress = worker.stress.clone()?;
+    let input = worker.scratch.join("stress.in");
+    let answer = worker.scratch.join("stress.ans");
+    let output = worker.scratch.join("stress.out");
+    let _ = std::fs::remove_file(&answer);
+    let problem = produce(&stress, &[number.to_string().as_ref()], Stream::Null, &input, 60000);
+    if !problem.is_empty() {
+        return Some(Failed::Made(format!("The generator failed on test {number}: {problem}")));
+    }
+    if let Some(brute) = worker.brute.clone() {
+        let problem = produce(&brute, &[], Stream::File(input.clone()), &answer, 600000);
+        if !problem.is_empty() {
+            return Some(Failed::Made(format!("{} failed on test {number}: {problem}", worker.part_file("brute"))));
+        }
+    }
+    let (verdict, printed) = run_test(worker, &input, &answer, &output, false);
+    (!verdict.passed()).then_some(Failed::Run(verdict, printed))
 }
 
 /// The tests the extra_tests part of the task prints, each run once. Returns whether all passed.

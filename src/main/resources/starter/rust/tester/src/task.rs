@@ -54,6 +54,7 @@ impl std::fmt::Display for Verdict {
 }
 
 /// How the solution of a task is given a test, see the header of main.rs: the first that applies.
+#[derive(Clone)]
 pub enum Interaction {
     /// `externalInteractor` of task.json with `{solution}` in it: a program that starts the
     /// solution itself. The command, split into its arguments.
@@ -265,6 +266,39 @@ impl Task {
         let empty = self.scratch.join("no.ans");
         let _ = std::fs::write(&empty, "");
         empty
+    }
+}
+
+impl Task {
+    /// The task once more, for one of several that run its generated tests at the same time: with
+    /// a directory of its own for the files of its runs, inside the one of the task and gone with
+    /// it.
+    pub fn worker(&self, number: usize) -> Task {
+        let scratch = self.scratch.join(format!("worker{number}"));
+        let _ = std::fs::create_dir_all(&scratch);
+        Task {
+            name: self.name.clone(),
+            directory: self.directory.clone(),
+            tests: self.tests.clone(),
+            time_limit: self.time_limit,
+            interaction: self.interaction.clone(),
+            disabled: self.disabled.clone(),
+            interactor_unused: self.interactor_unused,
+            solution: self.solution.clone(),
+            checker: self.checker.clone(),
+            stress: self.stress.clone(),
+            extra_tests: self.extra_tests.clone(),
+            brute: self.brute.clone(),
+            scratch,
+            scratch_made: false,
+            quiet: self.quiet,
+            memory_limit: self.memory_limit,
+            kept: self.kept,
+            stopping: self.stopping,
+            located: self.located,
+            input_extension: self.input_extension.clone(),
+            answer_extension: self.answer_extension.clone(),
+        }
     }
 }
 

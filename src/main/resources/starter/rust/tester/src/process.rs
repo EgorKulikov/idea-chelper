@@ -391,8 +391,9 @@ mod signals {
     /// What is running, as kill(2) names it: the number of a program, the negative of the number
     /// of a group; 0 is a free place. A place is set back to 0 when its program has ended, see
     /// `ended`: the number is not its own then. The tester runs a few programs at a time (the
-    /// solution, an interactor, a checker); one that finds no place is not written down.
-    static RUNNING: [AtomicI32; 16] = [const { AtomicI32::new(0) }; 16];
+    /// solution, an interactor, a checker), and a stress run that many for each of its workers;
+    /// one that finds no place is not written down.
+    static RUNNING: [AtomicI32; 128] = [const { AtomicI32::new(0) }; 128];
     /// How many programs are being started and are not in `RUNNING` yet: a signal that comes now
     /// is kept in `PENDING` and acted on when they are written down, see `started`. So the tester
     /// is never stopped with a program it has started and does not know.

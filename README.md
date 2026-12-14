@@ -496,6 +496,11 @@ there in RustRover and in IDEA with that plugin installed.
   - `CHELPER_STRESS`: generate tests from the stress part until one fails, and keep that one as
     `tests/_<n>.in` (and `.ans`), `n` being the first number not taken. The plugin sets neither of the two
     above then.
+    The tester of a Rust project runs ten generated tests at a time (`CHELPER_STRESS_WORKERS` says
+    another number, 1 to 32), each by a worker with files of its own: worker k of n runs the tests k,
+    k + n, k + 2n, .... The first failure any of them comes to ends the run and is the test that is
+    kept; it need not be the one with the smallest number. The other workers end the test they are at
+    first.
   - `CHELPER_PROGRAMS` (Rust only): the plugin has built the task itself, with the arguments the tester
     gives to cargo, shown that build in the Build window, and names the programs it left:
     `<name>=<file>` separated by commas, a name being the name of a program of the task (`a_sum`,

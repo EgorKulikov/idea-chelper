@@ -18,6 +18,12 @@ import { defaultPython } from '../../src/commands';
  */
 const REQUIRE_TOOLS = (process.env.CHELPER_REQUIRE_TOOLS ?? '') !== '';
 const CACHE = path.join(os.homedir(), '.cache', 'chelper-vscode-test');
+/**
+ * The directory for temporary files by its real name: on macOS it is reached through a link, and on Windows
+ * it may be given with a short name in it, and a debugger looks for a breakpoint by the name of the file
+ * that the compiler wrote down, which is the real one.
+ */
+const TEMPORARY = fs.realpathSync.native(os.tmpdir());
 fs.mkdirSync(CACHE, { recursive: true });
 const SOLUTION = 'print(sum(map(int, input().split())))';
 
@@ -80,7 +86,7 @@ async function main(): Promise<void> {
     }
     const extension = path.resolve(__dirname, '..', '..', '..');
     const executable = await downloadAndUnzipVSCode({ cachePath: CACHE });
-    const work = fs.mkdtempSync(path.join(os.tmpdir(), 'chelper-vscode-smoke-'));
+    const work = fs.mkdtempSync(path.join(TEMPORARY, 'chelper-vscode-smoke-'));
     const root = path.join(work, 'project');
     fs.mkdirSync(path.join(root, '.vscode'), { recursive: true });
     // a port of its own, and an editor that leaves what is typed as it is typed

@@ -270,8 +270,9 @@ class CppTaskTest : JavaCodeInsightFixtureTestCase() {
             "    std::cin >> t >> a >> b;\n    std::cout << (a == 5 ? 0 : a + b) << \"\\n\";\n}\n")
         val stressed = run(mapOf("CHELPER_STRESS" to "1"), false)
         assertTrue(stressed, stressed.contains("Generated test 5 failed and is now test _1"))
-        assertEquals("1\n5 1\n", File(root, "tasks/a_sum/tests/_1.in").readText())
-        assertEquals("0\n", File(root, "tasks/a_sum/tests/_1.ans").readText())
+        // the files are what the programs wrote: on Windows their lines end with a carriage return too
+        assertEquals("1\n5 1\n", File(root, "tasks/a_sum/tests/_1.in").readText().replace("\r\n", "\n"))
+        assertEquals("0\n", File(root, "tasks/a_sum/tests/_1.ans").readText().replace("\r\n", "\n"))
         File(root, "tasks/a_sum/tests/_1.in").delete()
         File(root, "tasks/a_sum/tests/_1.ans").delete()
         File(root, "tasks/a_sum/brute.cpp").delete()

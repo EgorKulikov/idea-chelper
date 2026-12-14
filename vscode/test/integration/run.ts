@@ -19,6 +19,12 @@ import { defaultPython } from '../../src/commands';
  * C/C++ extension, in an editor that has no CodeLLDB, which is what the extension takes when it is there.
  */
 const CACHE = path.join(os.homedir(), '.cache', 'chelper-vscode-test');
+/**
+ * The directory for temporary files by its real name: on macOS it is reached through a link, and on Windows
+ * it may be given with a short name in it, and a debugger looks for a breakpoint by the name of the file
+ * that the compiler wrote down, which is the real one.
+ */
+const TEMPORARY = fs.realpathSync.native(os.tmpdir());
 fs.mkdirSync(CACHE, { recursive: true });
 const LANGUAGES = ['python', 'cpp', 'rust'];
 const REQUIRE_TOOLS = (process.env.CHELPER_REQUIRE_TOOLS ?? '') !== '';
@@ -97,7 +103,7 @@ async function main(): Promise<void> {
         if (problem !== null) {
             console.log(`[chelper e2e] ${problem}`);
         }
-        const work = fs.mkdtempSync(path.join(os.tmpdir(), `chelper-vscode-it-${language}-`));
+        const work = fs.mkdtempSync(path.join(TEMPORARY, `chelper-vscode-it-${language}-`));
         const root = path.join(work, 'project');
         const result = path.join(work, 'result.json');
         fs.mkdirSync(path.join(root, '.vscode'), { recursive: true });

@@ -24,6 +24,8 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
+    # a run takes 20 to 35 minutes; one that hangs is not left for the six hours it would be given
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       # the Kotlin library KotlinInlinerTest inlines sample tasks against
@@ -64,6 +66,8 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
+    # a run takes 20 to 35 minutes; one that hangs is not left for the six hours it would be given
+    timeout-minutes: 60
     defaults:
       run:
         working-directory: vscode

@@ -86,7 +86,7 @@ async function main(): Promise<void> {
     }
     const extension = path.resolve(__dirname, '..', '..', '..');
     const executable = await downloadAndUnzipVSCode({ cachePath: CACHE });
-    const work = fs.mkdtempSync(path.join(TEMPORARY, 'chelper-vscode-smoke-'));
+    const work = fs.mkdtempSync(path.join(TEMPORARY, 'ch-smoke-'));
     const root = path.join(work, 'project');
     fs.mkdirSync(path.join(root, '.vscode'), { recursive: true });
     // a port of its own, and an editor that leaves what is typed as it is typed
@@ -189,7 +189,11 @@ async function main(): Promise<void> {
     } finally {
         await app.close().catch(() => undefined);
     }
-    fs.rmSync(work, { recursive: true, force: true });
+    try {
+        fs.rmSync(work, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 });
+    } catch (error) {
+        console.log(`[chelper smoke] ${work} was not removed: ${error}`);
+    }
 }
 
 main().catch(error => {

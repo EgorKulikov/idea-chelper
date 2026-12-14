@@ -2044,7 +2044,9 @@ test('a run that is stopped is asked to end, and killed if it does not', { skip:
         }
     };
     // one that cleans up when it is asked to end does, and is not killed: its own children it ends itself
-    const polite = start('trap \'echo asked > "$0"; kill $child; exit 7\' TERM; sleep 60 & child=$!; echo ready; wait');
+    // (it says it is ready once its child is the program it runs: until then the child is a copy of the shell,
+    // which takes the signal the way the shell does and goes on to run the program)
+    const polite = start('trap \'echo asked > "$0"; kill $child; exit 7\' TERM; sleep 60 & child=$!; sleep 0.3; echo ready; wait');
     await polite.ready;
     let began = Date.now();
     kill(polite.child, 30000);

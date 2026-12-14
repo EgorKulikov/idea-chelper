@@ -103,7 +103,8 @@ async function main(): Promise<void> {
         if (problem !== null) {
             console.log(`[chelper e2e] ${problem}`);
         }
-        const work = fs.mkdtempSync(path.join(TEMPORARY, `chelper-vscode-it-${language}-`));
+        // a short name: the window listens on a socket inside, and the path of one may be 103 characters at most
+        const work = fs.mkdtempSync(path.join(TEMPORARY, `ch-it-${language}-`));
         const root = path.join(work, 'project');
         const result = path.join(work, 'result.json');
         fs.mkdirSync(path.join(root, '.vscode'), { recursive: true });
@@ -150,7 +151,12 @@ async function main(): Promise<void> {
         }
         results.set(language, steps);
         if (!steps.some(step => step.status === 'failed')) {
-            fs.rmSync(work, { recursive: true, force: true });
+            try {
+                fs.rmSync(work, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 });
+            } catch (error) {
+                // Windows keeps what a window that has just closed wrote for a while: what is left is not a failure
+                console.log(`[chelper e2e] ${language}: ${work} was not removed: ${error}`);
+            }
         } else {
             console.log(`[chelper e2e] ${language} failed: its project is left in ${root}`);
         }

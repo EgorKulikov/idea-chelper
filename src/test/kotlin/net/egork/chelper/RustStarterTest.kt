@@ -151,6 +151,7 @@ class RustStarterTest : JavaCodeInsightFixtureTestCase() {
         val submission = File(root, "main/src/main.rs").readText()
         assertTrue(submission, submission.contains("fn solve(") && submission.contains("pub struct Input"))
         built(workspace, main)
+        stressed(main, target)
         assertFalse(submission, submission.contains("tester") || submission.contains("feature"))
         assertEquals("7\n", run("cargo", "run", "--quiet", "--package", "main", input = "1\n3 4\n").takeLast(2))
 
@@ -175,6 +176,57 @@ class RustStarterTest : JavaCodeInsightFixtureTestCase() {
         val restored = RustTasks.restore(testing, File(root, "archive").walkTopDown().single { it.name == "a_sum.rs" }.toPath())
         assertEquals("a_sum", restored.task)
         assertTrue(File(root, "tasks/a_sum/src/bin/a_sum_stress.rs").isFile && !File(root, "tasks/a_sum/src/a_sum_stress.rs").exists())
+    }
+
+    /**
+     * A stress run asks the programs of a task for one test after another instead of starting them for
+     * every test: a test that fails is run once more by programs started for it, and that run is the one
+     * told of; a solution that fails only because of what it kept from the tests before is said to be that.
+     */
+    private fun stressed(main: File, target: String) {
+        val solution = main.readText()
+        val stress = File(root, "tasks/a_sum/src/bin/a_sum_stress.rs")
+        val generator = stress.readText()
+        assertTrue(solution, solution.contains("CHELPER_SERVE"))
+        assertTrue(generator, generator.contains("CHELPER_SERVE") && generator.contains("    // out.println(n);\n"))
+        stress.writeText(generator.replace("    // out.println(n);\n",
+            "    let a: i64 = random.random_range(1..=20);\n    out.println(format!(\"1\\n{a} 5\"));\n"))
+        fun stress(body: String, serve: Boolean = true): String {
+            main.writeText(solution.replace("    out.println(a + b);\n", body))
+            assertTrue(body, main.readText().contains(body))
+            File(root, "tasks/a_sum/tests").listFiles { file -> file.name.startsWith("_") }?.forEach { it.delete() }
+            val builder = ProcessBuilder("cargo", "run", "--quiet", "--package", "tester", "--", "run", "a_sum")
+                .directory(root).redirectErrorStream(true)
+            builder.environment()["CARGO_TARGET_DIR"] = target
+            builder.environment()["CHELPER_STRESS"] = "1"
+            if (!serve) {
+                builder.environment()["CHELPER_STRESS_SERVE"] = "0"
+            }
+            val process = builder.start()
+            process.outputStream.close()
+            val output = net.egork.chelper.rust.RustBuild.plain(process.inputStream.readBytes().toString(Charsets.UTF_8))
+            assertTrue(output, process.waitFor(20, TimeUnit.MINUTES))
+            assertEquals(output, 1, process.exitValue())
+            assertTrue(output, File(root, "tasks/a_sum/tests/_1.in").isFile)
+            return output
+        }
+        try {
+            // a test the solution fails on is found, and told of as a test that was run alone is
+            val crashed = stress("    if a == 7 { panic!(\"seven\"); }\n    out.println(a + b);\n")
+            assertTrue(crashed, Regex("Generated test \\d+ failed and is now test _1: Runtime Error \\(exit code 101, a panic\\)").containsMatchIn(crashed))
+            assertTrue(crashed, crashed.contains("seven") && crashed.contains("Input:\n1\n7 5"))
+            assertEquals("1\n7 5\n", File(root, "tasks/a_sum/tests/_1.in").readText())
+            // one that fails for what it kept from the tests before, which is no failure of that test
+            val kept = "    static CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);\n" +
+                "    if CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 300 { panic!(\"again\"); }\n    out.println(a + b);\n"
+            val together = stress(kept)
+            assertTrue(together, together.contains("Runtime Error (it ended, only when it is run after other tests in one process: " +
+                "started for this test alone it passes"))
+        } finally {
+            main.writeText(solution)
+            stress.writeText(generator)
+            File(root, "tasks/a_sum/tests").listFiles { file -> file.name.startsWith("_") }?.forEach { it.delete() }
+        }
     }
 
     /**

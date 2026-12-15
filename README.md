@@ -501,6 +501,22 @@ there in RustRover and in IDEA with that plugin installed.
     k + n, k + 2n, .... The first failure any of them comes to ends the run and is the test that is
     kept; it need not be the one with the smallest number. The other workers end the test they are at
     first.
+    A worker of a Rust project does not start the programs of the task for every test: the solution,
+    the stress set, the brute and the checker are each started once, with `CHELPER_SERVE` set, and
+    asked for one test after another, which is some twenty times as many small tests a second. A
+    program is asked this way if its source has the text `CHELPER_SERVE`, as the ones made from the
+    templates have (`templates/main.rs`, `templates/parts/stress.rs`, `brute.rs`, `checker.rs`); a
+    task made before that, or a part written without it, is started for every test as before, each
+    program by itself. A request is a line of the program's standard input with tabs between its
+    fields (the stress set: the number of the test and the file to print it to; the solution and the
+    brute: the file of the test and the file to print to; the checker: the test, what the solution
+    printed and the answer), and the program answers with the line `##chelper ok`, or a checker that
+    does not accept with `##chelper wrong <reason>`; `tester/src/serve.rs` has all of it. A test that
+    fails this way, or whose program ends or takes too long, is run once more by programs started for
+    it alone, and that run is the one that is shown and kept. A program that is asked keeps what it
+    keeps between tests, a static say, which it does not on the judge: a test that fails among the
+    others and passes alone is reported as such. `CHELPER_STRESS_SERVE=0` has every program started
+    for every test.
   - `CHELPER_PROGRAMS` (Rust only): the plugin has built the task itself, with the arguments the tester
     gives to cargo, shown that build in the Build window, and names the programs it left:
     `<name>=<file>` separated by commas, a name being the name of a program of the task (`a_sum`,

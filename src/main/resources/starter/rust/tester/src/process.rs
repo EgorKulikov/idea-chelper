@@ -23,6 +23,11 @@ pub enum Stream {
     ToOutput,
 }
 
+thread_local! {
+    /// Set while this thread starts a program that is to serve, see `start_served`.
+    static SERVED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 pub struct Process {
     child: Option<Child>,
     finished: bool,
@@ -72,6 +77,16 @@ impl Process {
     pub fn start_cargo(directory: &Path, program: &Path, arguments: &[&OsStr], aloud: bool) -> Process {
         let errors = if aloud { Stream::Inherit } else { Stream::Null };
         Self::launch(Some(directory), false, cfg!(unix), program, arguments, Stream::Null, Stream::Pipe, errors)
+    }
+
+    /// Starts a program of the task that is asked for the tests of a whole run, see serve.rs: it is
+    /// told so by CHELPER_SERVE, is asked through one pipe and answers through another. What it
+    /// says to you is not shown: a test that fails is run again the usual way, and shown then.
+    pub fn start_served(program: &Path) -> Process {
+        SERVED.with(|served| served.set(true));
+        let process = Self::launch(None, false, false, program, &[], Stream::Pipe, Stream::Pipe, Stream::Null);
+        SERVED.with(|served| served.set(false));
+        process
     }
 
     /// `foreign` is whether the program is not of the project, `grouped` whether it is stopped
@@ -153,6 +168,9 @@ impl Process {
         }
         if grouped {
             Group::prepare(&mut command);
+        }
+        if SERVED.with(|served| served.get()) {
+            command.env("CHELPER_SERVE", "1");
         }
         #[cfg(target_os = "linux")]
         die_with_tester(&mut command);
@@ -431,10 +449,22 @@ mod signals {
     }
 
     /// A program is about to be started: from here to `started` a signal that stops the tester
-    /// waits.
+    /// waits. If one is waiting already nothing more is started, and this does not return: with
+    /// several threads that start programs one after another, as a stress run has, there may be no
+    /// moment at which none of them is starting one, and the tester would not be stopped for as
+    /// long as they go on.
     pub fn starting() {
         watch();
         STARTING.fetch_add(1, Ordering::SeqCst);
+        let number = PENDING.load(Ordering::SeqCst);
+        if number != 0 {
+            if STARTING.fetch_sub(1, Ordering::SeqCst) == 1 {
+                stop(number);
+            }
+            loop {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
     }
 
     /// The program was started, and that is what kill(2) is to be told to stop it, or it could not

@@ -81,6 +81,8 @@
 //     CHELPER_SKIP_TESTS  the names of the tests that are switched off
 //     CHELPER_STRESS      generate tests until one fails, and keep that one as a test
 //     CHELPER_STRESS_WORKERS  how many generated tests are run at the same time: 10 without it
+//     CHELPER_STRESS_SERVE    0: every program is started for every generated test, also those
+//                         that can be asked for one test after another, see serve.rs
 //     CHELPER_PROGRAMS    the programs of the task the IDE has built, <name>=<file> separated by
 //                         commas: they are run as they are, and nothing is built
 //     CHELPER_BUILT       the IDE has built the task and shown the build: a build here, if there
@@ -94,6 +96,7 @@ mod interactive;
 mod json;
 mod print;
 mod process;
+mod serve;
 mod settings;
 mod task;
 mod test_set;

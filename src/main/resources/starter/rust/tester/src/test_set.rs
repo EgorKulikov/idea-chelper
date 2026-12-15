@@ -4,7 +4,8 @@
 use crate::interactive::run_interactive;
 use crate::print::{first_lines, ide_message, names_from, say, seconds, trimmed, BLUE, DEF, GREEN, LINE, RED};
 use crate::process::{Process, Stream};
-use crate::task::{read_file, run_classic, Interaction, Kind, Task, Verdict};
+use crate::serve::{sendable, Gone, Server, Watch};
+use crate::task::{check, read_file, run_classic, used_too_much, Interaction, Kind, Task, Verdict, PRINTED_LIMIT, PRINTED_TOO_MUCH};
 use std::ffi::OsStr;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -231,6 +232,8 @@ fn run_stress(task: &mut Task) -> bool {
         .unwrap_or(STRESS_WORKERS);
     let mut workers: Vec<Task> = (0..count).map(|number| task.worker(number)).collect();
     let started = Instant::now();
+    // the programs that are asked for one test after another, see serve.rs, are watched by this
+    let watch = Watch::default();
     // the first failure, with the worker it is of and the number of its test; the rest stop for it
     let found: Mutex<Option<(usize, u64, Failed)>> = Mutex::new(None);
     let stop = AtomicBool::new(false);
@@ -238,12 +241,15 @@ fn run_stress(task: &mut Task) -> bool {
     // the second of the run that was last told of
     let reported = AtomicU64::new(0);
     std::thread::scope(|scope| {
+        scope.spawn(|| watch.run());
+        let mut running = Vec::new();
         for (index, worker) in workers.iter_mut().enumerate() {
-            let (found, stop, passed, reported) = (&found, &stop, &passed, &reported);
-            scope.spawn(move || {
+            let (found, stop, passed, reported, watch) = (&found, &stop, &passed, &reported, &watch);
+            running.push(scope.spawn(move || {
+                let mut served = Served::new(watch);
                 let mut number = index as u64 + 1;
                 while !stop.load(Ordering::SeqCst) {
-                    if let Some(failed) = stress_test(worker, number) {
+                    if let Some(failed) = served_test(worker, &mut served, number) {
                         // a test another worker has failed already is the one of the run; this one,
                         // which may only have been stopped with the tester, is not looked at
                         let mut found = found.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -259,8 +265,12 @@ fn run_stress(task: &mut Task) -> bool {
                     }
                     number += count as u64;
                 }
-            });
+            }));
         }
+        for worker in running {
+            let _ = worker.join();
+        }
+        watch.end();
     });
     let found = found.into_inner().unwrap_or_else(|poisoned| poisoned.into_inner());
     let Some((index, number, failed)) = found else {
@@ -285,6 +295,158 @@ fn run_stress(task: &mut Task) -> bool {
             fail(format!("Generated test {number} failed and is now test {kept}: {verdict}"))
         }
     }
+}
+
+/// The programs of a worker that were started to be asked for one test after another, see
+/// serve.rs: each is started when it is first asked, and anew after one it did not answer.
+struct Served<'w> {
+    watch: &'w Watch,
+    stress: Option<Server<'w>>,
+    brute: Option<Server<'w>>,
+    solution: Option<Server<'w>>,
+    checker: Option<Server<'w>>,
+}
+
+impl<'w> Served<'w> {
+    fn new(watch: &'w Watch) -> Served<'w> {
+        Served { watch, stress: None, brute: None, solution: None, checker: None }
+    }
+}
+
+/// Asks the program of that place, started if it is not there; one that did not answer is gone.
+fn ask<'w>(
+    watch: &'w Watch,
+    place: &mut Option<Server<'w>>,
+    program: &Path,
+    fields: &[&str],
+    limit: u64,
+    printed: Option<(&Path, u64)>,
+) -> Result<String, Gone> {
+    if place.is_none() {
+        *place = Server::start(watch, program, PRINTED_LIMIT, printed.map_or(0, |(_, memory)| memory));
+    }
+    let Some(server) = place else {
+        return Err(Gone::Ended);
+    };
+    let answer = server.ask(fields, limit, printed.map(|(file, _)| file));
+    if answer.is_err() {
+        *place = None;
+    }
+    answer
+}
+
+/// What is said of a test that fails among the others and not alone.
+const ONLY_TOGETHER: &str = "only when it is run after other tests in one process: started for this test alone it passes, \
+    so something is kept from one test to the next, which the judge, who starts it for every test, does not have";
+
+/// What `stress_test` does, with the programs that can be asked, see serve.rs, asked instead of
+/// started: a classic task whose programs were made from the templates has thousands of small
+/// tests run in the time it takes to start a few programs. A test that fails this way is run once
+/// more the other way, and it is that run that is told of.
+fn served_test<'w>(worker: &mut Task, served: &mut Served<'w>, number: u64) -> Option<Failed> {
+    let serves = worker.serves;
+    let classic = matches!(worker.interaction, Interaction::Classic);
+    if !(serves.stress || serves.brute || (classic && serves.solution)) {
+        return stress_test(worker, number);
+    }
+    let Some(stress) = worker.stress.clone() else {
+        return stress_test(worker, number);
+    };
+    let input = worker.scratch.join("stress.in");
+    let answer = worker.scratch.join("stress.ans");
+    let output = worker.scratch.join("stress.out");
+    // the names are sent in a line each, its fields separated by tabs
+    let (Some(input_name), Some(answer_name), Some(output_name)) = (input.to_str(), answer.to_str(), output.to_str()) else {
+        return stress_test(worker, number);
+    };
+    if ![input_name, answer_name, output_name].into_iter().all(sendable) {
+        return stress_test(worker, number);
+    }
+    // a brute writes the answer anew; without one there is none, and one that was left is not it
+    if worker.brute.is_none() {
+        let _ = std::fs::remove_file(&answer);
+    }
+    if serves.stress {
+        if ask(served.watch, &mut served.stress, &stress, &[&number.to_string(), input_name], 60000, None).is_err() {
+            // made anew by a generator started for it, and run: what that says is what is known
+            return Some(stress_test(worker, number).unwrap_or_else(|| {
+                Failed::Made(format!("The generator failed on test {number} {ONLY_TOGETHER}"))
+            }));
+        }
+    } else {
+        let problem = produce(&stress, &[number.to_string().as_ref()], Stream::Null, &input, 60000);
+        if !problem.is_empty() {
+            return Some(Failed::Made(format!("The generator failed on test {number}: {problem}")));
+        }
+    }
+    if let Some(brute) = worker.brute.clone() {
+        let asked = serves.brute && ask(served.watch, &mut served.brute, &brute, &[input_name, answer_name], 600000, None).is_ok();
+        if !asked {
+            let problem = produce(&brute, &[], Stream::File(input.clone()), &answer, 600000);
+            if !problem.is_empty() {
+                return Some(Failed::Made(format!("{} failed on test {number}: {problem}", worker.part_file("brute"))));
+            }
+            if serves.brute {
+                return Some(Failed::Made(format!("{} failed on test {number} {ONLY_TOGETHER}", worker.part_file("brute"))));
+            }
+        }
+    }
+    if !(classic && serves.solution) {
+        let (verdict, printed) = run_test(worker, &input, &answer, &output, false);
+        return (!verdict.passed()).then_some(Failed::Run(verdict, printed));
+    }
+    // the solution writes its output anew: the file is not removed first, which takes as long
+    let started = Instant::now();
+    let solution = worker.solution.clone();
+    let ran = ask(
+        served.watch,
+        &mut served.solution,
+        &solution,
+        &[input_name, output_name],
+        worker.kill_limit(),
+        Some((&output, worker.memory_limit)),
+    );
+    let milliseconds = started.elapsed().as_millis() as u64;
+    let failed = match ran {
+        Err(Gone::Time) => Some(Verdict::new(Kind::TimeLimit, "")),
+        Err(Gone::Memory) => Some(Verdict::new(Kind::RuntimeError, used_too_much(worker))),
+        Err(Gone::Printed) => Some(Verdict::new(Kind::RuntimeError, PRINTED_TOO_MUCH)),
+        Err(Gone::Ended) => Some(Verdict::new(Kind::RuntimeError, "it ended")),
+        Ok(_) if milliseconds > worker.time_limit => Some(Verdict::new(Kind::TimeLimit, "")),
+        Ok(_) if std::fs::metadata(&output).is_ok_and(|file| file.len() > PRINTED_LIMIT) => {
+            Some(Verdict::new(Kind::RuntimeError, PRINTED_TOO_MUCH))
+        }
+        Ok(_) => {
+            let verdict = match worker.checker.clone().filter(|_| serves.checker) {
+                Some(checker) => {
+                    let given = worker.answer_given(&answer);
+                    match given.to_str().filter(|given| sendable(given)) {
+                        Some(given) => match ask(served.watch, &mut served.checker, &checker, &[input_name, output_name, given], 60000, None) {
+                            Ok(said) if said == "ok" => Verdict::ok(),
+                            Ok(said) => Verdict::new(Kind::WrongAnswer, said.strip_prefix("wrong").unwrap_or(&said).trim()),
+                            Err(_) => Verdict::new(Kind::WrongAnswer, "the checker did not answer"),
+                        },
+                        None => check(worker, &input, &answer, &output),
+                    }
+                }
+                None => check(worker, &input, &answer, &output),
+            };
+            (!verdict.passed()).then_some(verdict)
+        }
+    };
+    let failed = failed?;
+    // once more, each program started for this test alone: that is the run that is told of
+    let (verdict, printed) = run_test(worker, &input, &answer, &output, false);
+    if !verdict.passed() {
+        return Some(Failed::Run(verdict, printed));
+    }
+    // The time and the memory of a program that has run thousands of tests, among others that
+    // do, are not those of one that is started for a test: alone it was in time, and that counts.
+    if failed.kind == Kind::TimeLimit || matches!(ran, Err(Gone::Memory)) {
+        return None;
+    }
+    let what = if failed.message.is_empty() { String::new() } else { format!("{}, ", failed.message) };
+    Some(Failed::Run(Verdict::new(failed.kind, format!("{what}{ONLY_TOGETHER}")), printed))
 }
 
 /// Makes the generated test of that number in the directory of the worker and runs the solution on

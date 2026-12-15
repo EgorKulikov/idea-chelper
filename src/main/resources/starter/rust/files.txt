@@ -28,6 +28,7 @@ tester/src/json.rs
 tester/src/main.rs
 tester/src/print.rs
 tester/src/process.rs
+tester/src/serve.rs
 tester/src/settings.rs
 tester/src/task.rs
 tester/src/test_set.rs

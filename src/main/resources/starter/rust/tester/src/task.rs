@@ -75,6 +75,34 @@ pub enum Interaction {
     Classic,
 }
 
+/// Which programs of a task can be started once and asked for one test after another, see
+/// serve.rs: those whose source says so.
+#[derive(Clone, Copy, Default)]
+pub struct Serves {
+    pub solution: bool,
+    pub stress: bool,
+    pub brute: bool,
+    pub checker: bool,
+}
+
+impl Serves {
+    /// Read from the sources of the task: `src/main.rs` is the solution, `src/bin/<task>_<part>.rs`
+    /// a part. None does if CHELPER_STRESS_SERVE is 0: every program is then started for every test.
+    fn of(name: &str, directory: &Path) -> Serves {
+        if std::env::var_os("CHELPER_STRESS_SERVE").is_some_and(|value| value == "0") {
+            return Serves::default();
+        }
+        let says = |file: PathBuf| read_file(&file).is_some_and(|source| source.contains("CHELPER_SERVE"));
+        let part = |part: &str| says(directory.join("src").join("bin").join(format!("{name}_{part}.rs")));
+        Serves {
+            solution: says(directory.join("src").join("main.rs")),
+            stress: part("stress"),
+            brute: part("brute"),
+            checker: part("checker"),
+        }
+    }
+}
+
 pub struct Task {
     pub name: String,
     /// Where its task.json is; the programs of the problem setters are started there.
@@ -93,6 +121,8 @@ pub struct Task {
     pub stress: Option<PathBuf>,
     pub extra_tests: Option<PathBuf>,
     pub brute: Option<PathBuf>,
+    /// Which of its programs can be asked for the tests of a whole stress run, see serve.rs.
+    pub serves: Serves,
     /// A directory for the files of a run, gone when the task is.
     pub scratch: PathBuf,
     /// The tester made that directory itself, see `make_scratch`: only then is it its to remove.
@@ -133,6 +163,7 @@ impl Task {
             stress: part("stress"),
             extra_tests: part("extra_tests"),
             brute: part("brute"),
+            serves: Serves::of(name, directory),
             scratch: PathBuf::new(),
             scratch_made: false,
             quiet: false,
@@ -289,6 +320,7 @@ impl Task {
             stress: self.stress.clone(),
             extra_tests: self.extra_tests.clone(),
             brute: self.brute.clone(),
+            serves: self.serves,
             scratch,
             scratch_made: false,
             quiet: self.quiet,

@@ -17,6 +17,12 @@ and creates what a new project needs: the templates tasks are made from and the 
 and a small input/output library). Nothing that is there already is written over, and all of it is yours to
 change. You need the toolchain of the language: `cargo`, or `cmake` with a compiler, or `python3` (`python` on Windows).
 
+A project keeps the tester and the templates it was set up with: a newer version of the extension does not
+change them by itself. **CHelper: Update Project Files (Tester, Templates)** replaces those of them that
+nobody changed since (it knows every version it ever gave) and adds the new ones; a file that was changed in
+the project stays, with the other files of its crate or of `tools`, and *Show Differences* opens each next
+to the one a new project is given. The same is offered when a folder is opened whose files are older.
+
 `chelper.properties` says where things are (`defaultDirectory`, `templatesDirectory`, `archiveDirectory`,
 `outputFile`), and holds the arguments of the build (`cargoArguments`, `cmakeArguments`) or the command that
 runs Python (`pythonCommand`, for instance `pypy3`). `memoryLimit` is how much memory a solution may use when it is run

@@ -958,6 +958,76 @@ export interface Api {
     tests(): string[];
 }
 
+/** Where it is kept which starter the update of the project files was last offered for. */
+const OFFERED = 'chelper.starter.offered';
+
+/**
+ * Update Project Files: what the project was given when it was set up, its tester and its templates, is
+ * compared with what a project is given today, see `starter.outdated`. The files nobody changed can be
+ * replaced; the ones that were changed stay, and can be looked at next to those of today.
+ *
+ * @param asked whether somebody asked for it. Otherwise it is the look taken when the folder is opened: it
+ * says nothing if there is nothing to do, and offers the same starter once.
+ */
+async function updateProjectFiles(context: vscode.ExtensionContext, asked: boolean): Promise<void> {
+    const workspace = asked ? requireProject() : project();
+    if (workspace === null) {
+        return;
+    }
+    const settings = workspace.settings;
+    try {
+        const version = starter.version(starterDirectory, settings.language);
+        if (!asked && context.workspaceState.get(OFFERED) === version) {
+            return;
+        }
+        const found = starter.outdated(starterDirectory, workspace.root, settings);
+        const updates = [...found.stale, ...found.added];
+        if (updates.length === 0 && found.changed.length === 0) {
+            if (asked) {
+                vscode.window.showInformationMessage('The tester and the templates of the project are the ones this version of CHelper gives a new project.');
+            }
+            return;
+        }
+        const names = (items: starter.Item[]) => items.slice(0, 6).map(item => item.file).join(', ') +
+            (items.length > 6 ? ` and ${items.length - 6} more` : '');
+        let message = 'This version of CHelper gives a new project another tester or other templates than this project has.';
+        if (updates.length > 0) {
+            message += ` Can be updated, not changed since the project was given them, or new: ${names(updates)}.`;
+        }
+        if (found.changed.length > 0) {
+            message += ` Changed in the project, or with a file that was, and left as ${found.changed.length === 1 ? 'it is' : 'they are'}: ${names(found.changed)}.`;
+        }
+        const update = `Update ${updates.length} ${updates.length === 1 ? 'File' : 'Files'}`;
+        const differences = 'Show Differences';
+        const later = 'Not Now';
+        const choice = await vscode.window.showInformationMessage(message,
+            ...(updates.length > 0 ? [update] : []), ...(found.changed.length > 0 ? [differences] : []), later);
+        if (choice === undefined) {
+            return;
+        }
+        await context.workspaceState.update(OFFERED, version);
+        if (choice === update) {
+            const written = starter.update(starterDirectory, workspace.root, settings);
+            vscode.window.showInformationMessage(written.length === 0 ? 'Nothing was updated: the files are not what they were.'
+                : `Updated ${written.join(', ')}. Tasks that are there already stay as they are.`);
+        } else if (choice === differences) {
+            for (const item of found.changed) {
+                if (!fs.existsSync(item.target) || fs.statSync(item.target).isDirectory()) {
+                    continue;
+                }
+                // what a new project is given, as the extension has it, on the left; the project's own on the right
+                await vscode.commands.executeCommand('vscode.diff',
+                    vscode.Uri.file(path.join(starterDirectory, settings.language.id, item.file)), vscode.Uri.file(item.target),
+                    `${item.file}: CHelper ↔ this project`, { preview: false });
+            }
+        }
+    } catch (error) {
+        if (asked) {
+            report(error, 'Could not compare the project with what CHelper gives a new one');
+        }
+    }
+}
+
 export async function activate(context: vscode.ExtensionContext): Promise<Api> {
     starterDirectory = path.join(context.extensionPath, 'starter');
     output = vscode.window.createOutputChannel('CHelper');
@@ -975,6 +1045,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<Api> {
     testing = new Testing(project, (task, test) => debug(task, test));
     const commands: Record<string, (...given: unknown[]) => unknown> = {
         'chelper.setup': setup,
+        'chelper.updateProjectFiles': () => updateProjectFiles(context, true),
         'chelper.newTask': newTask,
         'chelper.run': () => run(false),
         'chelper.stress': () => run(true),
@@ -1010,6 +1081,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<Api> {
             }
         }));
     await projectChanged();
+    // a project set up by an earlier version keeps the tester and the templates of that version
+    void updateProjectFiles(context, false);
     return {
         failedTests: () => [...(testing?.lastFailed ?? [])],
         passedTests: () => [...(testing?.lastPassed ?? [])],

@@ -1,3 +1,4 @@
+import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 import { Language, Settings, isFile, readOrNull } from './workspace';
@@ -135,4 +136,154 @@ function cargoManifest(starter: string, root: string, language: Language): boole
     }
     fs.writeFileSync(file, lines.join('\n'));
     return false;
+}
+
+/** A file of the starter in a project: where it is there, and what it is today. */
+export interface Item {
+    file: string;
+    target: string;
+    text: string;
+}
+
+/**
+ * What of a project is not what a new project is given today, see `outdated`: `stale` are the files that
+ * are as an earlier version of the extension made them, `added` the files a new version has more, in a
+ * directory whose other files are as they were made, and `changed` the files somebody changed or wrote,
+ * with the ones that work only together with one of those, the others of their crate.
+ */
+export interface Outdated {
+    stale: Item[];
+    added: Item[];
+    changed: Item[];
+}
+
+/** The text as it is compared: with the line ends of the starter. */
+function plain(text: string): string {
+    return text.split('\r\n').join('\n');
+}
+
+function digest(text: string): string {
+    return crypto.createHash('sha256').update(plain(text), 'utf8').digest('hex');
+}
+
+/** Every version of every starter file a project was ever given, see starter/history.txt. */
+function history(starter: string): Map<string, Set<string>> {
+    const read = new Map<string, Set<string>>();
+    for (const line of (readOrNull(path.join(starter, 'history.txt')) ?? '').split(/\r?\n/)) {
+        const parts = line.trim().split(' ');
+        if (parts.length === 2 && !line.startsWith('#')) {
+            if (!read.has(parts[0])) {
+                read.set(parts[0], new Set());
+            }
+            read.get(parts[0])!.add(parts[1]);
+        }
+    }
+    return read;
+}
+
+/** Whether the text is a version of that starter file that a project was given once. */
+export function wasGiven(starter: string, language: Language, file: string, text: string): boolean {
+    return history(starter).get(`${language.id}/${file}`)?.has(digest(text)) === true;
+}
+
+/**
+ * The files that are updated together or not at all: a crate of a Rust project, the tools of another one
+ * with the CMakeLists.txt that uses them. A template, and any other file, is a group of its own.
+ */
+function group(language: Language, file: string): string {
+    const top = file.split('/')[0];
+    if (language.id === 'rust') {
+        return RUST_CRATES.includes(top) ? top : file;
+    }
+    return top === 'tools' || file === 'CMakeLists.txt' ? 'tools' : file;
+}
+
+/**
+ * Compares the project with what a new project is given today. A project keeps what it was given, and
+ * its owner may have changed any of it: only a file that is still, to the letter (line ends aside), a
+ * version the extension once gave is taken for one that can be replaced.
+ *
+ * The workspace manifest of a Rust project, .gitignore and the file the submission is written to are not
+ * looked at: they are the project's.
+ *
+ * @param given says whether a text is an earlier version of a starter file; the tests have their own
+ */
+export function outdated(starter: string, root: string, settings: Settings,
+                         given?: (file: string, text: string) => boolean): Outdated {
+    const language = settings.language;
+    const rust = language.id === 'rust';
+    const known = history(starter);
+    const was = given ?? ((file: string, text: string) => known.get(`${language.id}/${file}`)?.has(digest(text)) === true);
+    // 0 as today, 1 stale, 2 missing, 3 changed
+    const seen: { item: Item; state: number }[] = [];
+    for (const file of files(starter, language)) {
+        if (file === 'files.txt' || file === 'gitignore' || (rust && (file === 'Cargo.toml' || file === 'main/src/main.rs'))) {
+            continue;
+        }
+        const target = file.startsWith('templates/')
+            ? path.join(root, settings.templatesDirectory, file.slice('templates/'.length))
+            : path.join(root, file);
+        const today = plain(resource(starter, language, file));
+        // the build script of a task names the templates directory, see `create`
+        const moved = rust && file === 'templates/build.rs' && settings.templatesDirectory !== 'templates';
+        const written = moved ? today.split('../../templates/').join(`../../${settings.templatesDirectory}/`) : today;
+        const item = { file, target, text: written };
+        const there = isFile(target) ? readOrNull(target) : null;
+        if (there === null) {
+            seen.push({ item, state: fs.existsSync(target) ? 3 : 2 });
+            continue;
+        }
+        const text = plain(there);
+        const original = moved ? text.split(`../../${settings.templatesDirectory}/`).join('../../templates/') : text;
+        seen.push({ item, state: text === written ? 0 : was(file, original) ? 1 : 3 });
+    }
+    const result: Outdated = { stale: [], added: [], changed: [] };
+    const groups = new Map<string, { item: Item; state: number }[]>();
+    for (const one of seen) {
+        const name = group(language, one.item.file);
+        groups.set(name, [...(groups.get(name) ?? []), one]);
+    }
+    for (const members of groups.values()) {
+        // nothing of it is there: it is not of this project, or `create` makes it
+        if (members.every(member => member.state === 2)) {
+            continue;
+        }
+        const touched = members.some(member => member.state === 3);
+        for (const member of members) {
+            if (member.state === 3) {
+                result.changed.push(member.item);
+            } else if (touched) {
+                // what is with a changed file is to fit that one, not the one of today
+                if (member.state === 1) {
+                    result.changed.push(member.item);
+                }
+            } else if (member.state === 1) {
+                result.stale.push(member.item);
+            } else if (member.state === 2) {
+                result.added.push(member.item);
+            }
+        }
+    }
+    return result;
+}
+
+/**
+ * Replaces the files that nobody changed and adds the new ones, see `outdated`. Returns the files that
+ * were written, as the starter names them.
+ */
+export function update(starter: string, root: string, settings: Settings,
+                       given?: (file: string, text: string) => boolean): string[] {
+    const found = outdated(starter, root, settings, given);
+    const written: string[] = [];
+    for (const item of [...found.stale, ...found.added]) {
+        fs.mkdirSync(path.dirname(item.target), { recursive: true });
+        fs.writeFileSync(item.target, item.text);
+        written.push(item.file);
+    }
+    return written;
+}
+
+/** What stands for the starter of a language as it is today: another one means there is something new to offer. */
+export function version(starter: string, language: Language): string {
+    return digest(files(starter, language).map(file => `${file} ${digest(resource(starter, language, file))}`).join('\n'));
 }

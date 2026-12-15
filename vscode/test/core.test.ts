@@ -220,6 +220,99 @@ for (const known of LANGUAGES) {
     });
 }
 
+// ---- Update Project Files ----
+
+test('every file a project is given today is written down in the history of the starter', () => {
+    const missing: string[] = [];
+    for (const known of LANGUAGES) {
+        for (const file of starter.files(STARTER, known)) {
+            const text = fs.readFileSync(path.join(STARTER, known.id, file), 'utf8');
+            if (!starter.wasGiven(STARTER, known, file, text)) {
+                missing.push(`${known.id}/${file}`);
+            }
+        }
+    }
+    assert.deepEqual(missing, [], 'a starter file was changed: StarterUpdateTest of the plugin says what to add to history.txt');
+});
+
+test('a project that was set up just now has nothing to update', () => {
+    for (const known of LANGUAGES) {
+        for (const templates of ['templates', 'my/own']) {
+            const root = temporary();
+            const settings = new Settings(known);
+            settings.templatesDirectory = templates;
+            starter.create(STARTER, root, settings);
+            assert.deepEqual(starter.outdated(STARTER, root, settings), { stale: [], added: [], changed: [] }, `${known.id} ${templates}`);
+            assert.deepEqual(starter.update(STARTER, root, settings), []);
+        }
+    }
+    assert.notEqual(starter.version(STARTER, language('rust')!), starter.version(STARTER, language('cpp')!));
+});
+
+test('files nobody changed are replaced, new ones added, and the others stay', () => {
+    const root = temporary();
+    const settings = new Settings(language('rust')!);
+    starter.create(STARTER, root, settings);
+    const given = (_: string, text: string) => text === '// old\n' || text === '// older\n';
+    const today = (file: string) => fs.readFileSync(path.join(STARTER, 'rust', file), 'utf8');
+    const names = (items: starter.Item[]) => items.map(item => item.file).sort();
+    const at = (file: string) => path.join(root, file);
+    fs.writeFileSync(at('tester/src/test_set.rs'), '// old\r\n');
+    fs.rmSync(at('tester/src/serve.rs'));
+    fs.writeFileSync(at('templates/parts/stress.rs'), '// older\n');
+    fs.appendFileSync(at('templates/main.rs'), '// mine\n');
+    // the file the submission is written to, and the manifest, are the project's
+    fs.writeFileSync(at('main/src/main.rs'), 'fn main() { /* a submission */ }\n');
+    fs.appendFileSync(at('Cargo.toml'), '# mine\n');
+    fs.appendFileSync(at('.gitignore'), 'mine\n');
+    let found = starter.outdated(STARTER, root, settings, given);
+    assert.deepEqual(names(found.stale), ['templates/parts/stress.rs', 'tester/src/test_set.rs']);
+    assert.deepEqual(names(found.added), ['tester/src/serve.rs']);
+    assert.deepEqual(names(found.changed), ['templates/main.rs']);
+    assert.equal(found.changed[0].target, at('templates/main.rs'));
+
+    assert.deepEqual(starter.update(STARTER, root, settings, given).sort(),
+        ['templates/parts/stress.rs', 'tester/src/serve.rs', 'tester/src/test_set.rs']);
+    for (const file of ['tester/src/test_set.rs', 'tester/src/serve.rs', 'templates/parts/stress.rs']) {
+        assert.equal(fs.readFileSync(at(file), 'utf8'), today(file));
+    }
+    assert.ok(fs.readFileSync(at('templates/main.rs'), 'utf8').endsWith('// mine\n'));
+    assert.equal(fs.readFileSync(at('main/src/main.rs'), 'utf8'), 'fn main() { /* a submission */ }\n');
+    found = starter.outdated(STARTER, root, settings, given);
+    assert.deepEqual([names(found.stale), names(found.added), names(found.changed)], [[], [], ['templates/main.rs']]);
+
+    // a crate one file of which was changed is not updated in part
+    fs.appendFileSync(at('tester/src/task.rs'), '// mine\n');
+    fs.writeFileSync(at('tester/src/test_set.rs'), '// old\n');
+    fs.rmSync(at('tester/src/serve.rs'));
+    found = starter.outdated(STARTER, root, settings, given);
+    assert.deepEqual([names(found.stale), names(found.added)], [[], []]);
+    assert.deepEqual(names(found.changed), ['templates/main.rs', 'tester/src/task.rs', 'tester/src/test_set.rs']);
+    assert.deepEqual(starter.update(STARTER, root, settings, given), []);
+    assert.ok(!fs.existsSync(at('tester/src/serve.rs')));
+
+    // a crate the project does not have is not the business of an update
+    fs.rmSync(at('algo_lib'), { recursive: true });
+    assert.ok(starter.outdated(STARTER, root, settings, given).added.every(item => !item.file.startsWith('algo_lib/')));
+
+    // the line ends of a file that is as it is given today are not a change
+    fs.writeFileSync(at('templates/main.rs'), today('templates/main.rs').split('\n').join('\r\n'));
+    assert.deepEqual(names(starter.outdated(STARTER, root, settings, given).changed), ['tester/src/task.rs', 'tester/src/test_set.rs']);
+});
+
+test('the tools of a C++ project and the CMakeLists.txt that uses them are updated together', () => {
+    const root = temporary();
+    const settings = new Settings(language('cpp')!);
+    starter.create(STARTER, root, settings);
+    const given = (_: string, text: string) => text === '// old\n';
+    fs.writeFileSync(path.join(root, 'tools', 'tester.cpp'), '// old\n');
+    assert.deepEqual(starter.outdated(STARTER, root, settings, given).stale.map(item => item.file), ['tools/tester.cpp']);
+    fs.appendFileSync(path.join(root, 'CMakeLists.txt'), '# mine\n');
+    const found = starter.outdated(STARTER, root, settings, given);
+    assert.deepEqual([found.stale, found.added], [[], []]);
+    assert.deepEqual(found.changed.map(item => item.file).sort(), ['CMakeLists.txt', 'tools/tester.cpp']);
+});
+
 test('Rust: the manifest of a package becomes one of a workspace, and tasks are its members', () => {
     const root = temporary();
     fs.writeFileSync(path.join(root, 'Cargo.toml'), '[package]\nname = "mine"\n');

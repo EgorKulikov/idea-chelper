@@ -31,6 +31,7 @@
   "contributes": {
     "commands": [
       { "command": "chelper.setup", "title": "Set Up Project", "category": "CHelper" },
+      { "command": "chelper.updateProjectFiles", "title": "Update Project Files (Tester, Templates)", "category": "CHelper" },
       { "command": "chelper.newTask", "title": "New Task", "category": "CHelper", "icon": "$(add)" },
       { "command": "chelper.run", "title": "Run Task", "category": "CHelper", "icon": "$(play)" },
       { "command": "chelper.runInTerminal", "title": "Run Task in Terminal", "category": "CHelper" },
@@ -55,6 +56,7 @@
         { "command": "chelper.submit", "when": "chelper.inTask", "group": "navigation@3" }
       ],
       "commandPalette": [
+        { "command": "chelper.updateProjectFiles", "when": "chelper.project" },
         { "command": "chelper.newTask", "when": "chelper.project" },
         { "command": "chelper.run", "when": "chelper.project" },
         { "command": "chelper.runInTerminal", "when": "chelper.project" },

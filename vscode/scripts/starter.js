@@ -14,3 +14,5 @@ for (const language of ['rust', 'cpp', 'python']) {
         fs.copyFileSync(path.join(from, language, file), target);
     }
 }
+// every version of every one of them a project was ever given, see starter.ts: what Update Project Files goes by
+fs.copyFileSync(path.join(from, 'history.txt'), path.join(to, 'history.txt'));

@@ -28,6 +28,10 @@ object RustSupport {
             return
         }
         Switcher(project).install(service)
+        // a project set up by an earlier version keeps the tester and the templates of that version
+        if (!ApplicationManager.getApplication().isUnitTestMode) {
+            RustActions.updateFiles(project, false)
+        }
         TaskListener.of(project).install { body ->
             // Competitive Companion puts a line saying "json" before the task
             val start = body.indexOf('{')

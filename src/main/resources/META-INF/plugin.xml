@@ -93,6 +93,8 @@
         <action id="chelperListener" class="net.egork.chelper.ToggleListenerAction" text="Tasks from Browser"
                 description="Switches taking tasks sent by the browser on and off"/>
 
+        <action id="updateProjectFiles" class="net.egork.chelper.UpdateProjectFilesAction" text="Update Project Files"
+                description="Replace the tester and the templates of the project that were not changed by what this version of CHelper gives a new project"/>
         <group id="CHelper.Group" text="CHelper" popup="false">
             <separator/>
             <reference ref="newTask"/>
@@ -114,6 +116,7 @@
 
         <group id="CHelper.Menu" text="CHelper" popup="true">
             <reference ref="CHelper.Group"/>
+            <reference ref="updateProjectFiles"/>
             <add-to-group group-id="ToolsMenu" anchor="last"/>
         </group>
     </actions>

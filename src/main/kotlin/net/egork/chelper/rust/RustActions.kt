@@ -368,6 +368,120 @@ object RustActions {
         }
     }
 
+    /** Where it is kept which starter the update of the project files was last offered for, see [updateFiles]. */
+    private const val OFFERED = "chelper.starter.offered"
+
+    /**
+     * Update Project Files: what the project was given when it was set up, its tester and its templates,
+     * is compared with what a project is given today, see [RustStarter.outdated]. The files nobody changed
+     * can be replaced; the ones that were changed stay, and can be looked at next to those of today.
+     *
+     * @param asked whether somebody asked for it. Otherwise it is the look taken when a project is opened:
+     * it says nothing if there is nothing to do, and offers the same starter once.
+     */
+    fun updateFiles(project: Project, asked: Boolean) {
+        ApplicationManager.getApplication().executeOnPooledThread {
+            val workspace = RustWorkspace.of(project) ?: return@executeOnPooledThread
+            val settings = workspace.settings
+            val properties = com.intellij.ide.util.PropertiesComponent.getInstance(project)
+            val outdated = try {
+                val version = RustStarter.version(settings.language)
+                if (!asked && properties.getValue(OFFERED) == version) {
+                    return@executeOnPooledThread
+                }
+                RustStarter.outdated(workspace.root, settings)
+            } catch (e: Exception) {
+                if (asked) {
+                    Messenger.publishMessage("Could not compare the project with what CHelper gives a new one: ${Messenger.escape(e.message)}",
+                        NotificationType.ERROR)
+                }
+                return@executeOnPooledThread
+            }
+            if (outdated.isEmpty) {
+                if (asked) {
+                    Messenger.publishMessage("The tester and the templates of the project are the ones this version of CHelper gives a new project.",
+                        NotificationType.INFORMATION)
+                }
+                return@executeOnPooledThread
+            }
+            val remember = { properties.setValue(OFFERED, RustStarter.version(settings.language)) }
+            val names = { items: List<RustStarter.Item> ->
+                Messenger.escape(items.take(6).joinToString(", ") { it.file } + if (items.size > 6) " and ${items.size - 6} more" else "")
+            }
+            val text = StringBuilder("This version of CHelper gives a new project another tester or other templates than this project has.")
+            val updates = outdated.stale + outdated.added
+            if (updates.isNotEmpty()) {
+                text.append("<br>${updates.size} ${if (updates.size == 1) "file" else "files"} can be updated, ")
+                    .append("not changed since the project was given them, or new: ${names(updates)}.")
+            }
+            if (outdated.changed.isNotEmpty()) {
+                text.append("<br>${outdated.changed.size} ${if (outdated.changed.size == 1) "was" else "were"} changed in the project, or ")
+                    .append("${if (outdated.changed.size == 1) "goes" else "go"} with one that was, and ")
+                    .append("${if (outdated.changed.size == 1) "stays as it is" else "stay as they are"}: ${names(outdated.changed)}.")
+            }
+            val notification = com.intellij.notification.NotificationGroupManager.getInstance().getNotificationGroup("chelper")
+                .createNotification("CHelper project files", text.toString(), NotificationType.INFORMATION)
+            if (updates.isNotEmpty()) {
+                notification.addAction(com.intellij.notification.NotificationAction.createSimple("Update ${updates.size} ${if (updates.size == 1) "file" else "files"}") {
+                    notification.expire()
+                    remember()
+                    ApplicationManager.getApplication().executeOnPooledThread { applyUpdate(project) }
+                })
+            }
+            if (outdated.changed.isNotEmpty()) {
+                notification.addAction(com.intellij.notification.NotificationAction.createSimple("Show differences") {
+                    remember()
+                    showDifferences(project, outdated.changed)
+                })
+            }
+            notification.addAction(com.intellij.notification.NotificationAction.createSimple("Not now") {
+                notification.expire()
+                remember()
+            })
+            notification.notify(project)
+        }
+    }
+
+    /** Replaces and adds what [RustStarter.update] does, under the lock of the tasks. Not for the UI thread. */
+    private fun applyUpdate(project: Project) {
+        val workspace = RustWorkspace.of(project) ?: return
+        try {
+            val written = synchronized(project.getService(RustWorkspace.Holder::class.java).tasksLock) {
+                RustStarter.update(workspace.root, workspace.settings)
+            }
+            project.getService(RustWorkspace.Holder::class.java).forget()
+            Messenger.publishMessage(if (written.isEmpty()) "Nothing was updated: the files are not what they were." else
+                "Updated " + Messenger.escape(written.joinToString(", ")) + ". Tasks that are there already stay as they are.",
+                NotificationType.INFORMATION)
+        } catch (e: Exception) {
+            Messenger.publishMessage("Could not update the project files: ${Messenger.escape(e.message)}", NotificationType.ERROR)
+        }
+        com.intellij.openapi.vfs.LocalFileSystem.getInstance().refreshAndFindFileByNioFile(workspace.root)
+            ?.let { VfsUtil.markDirtyAndRefresh(true, true, true, it) }
+    }
+
+    /** Opens the files that were changed in the project next to what a new project is given, one after another. */
+    private fun showDifferences(project: Project, changed: List<RustStarter.Item>) {
+        ApplicationManager.getApplication().executeOnPooledThread {
+            val files = changed.mapNotNull { item ->
+                com.intellij.openapi.vfs.LocalFileSystem.getInstance().refreshAndFindFileByNioFile(item.target)
+                    ?.takeIf { !it.isDirectory }?.let { item to it }
+            }
+            ApplicationManager.getApplication().invokeLater({
+                val factory = com.intellij.diff.DiffContentFactory.getInstance()
+                val requests = files.map { (item, file) ->
+                    com.intellij.diff.requests.SimpleDiffRequest("${item.file}: what CHelper gives a new project, and this project's",
+                        factory.create(project, item.text, file.fileType), factory.create(project, file),
+                        "CHelper", "This project")
+                }
+                if (requests.isNotEmpty()) {
+                    com.intellij.diff.DiffManager.getInstance().showDiff(project,
+                        com.intellij.diff.chains.SimpleDiffRequestChain(requests), com.intellij.diff.DiffDialogHints.DEFAULT)
+                }
+            }, project.disposed)
+        }
+    }
+
     /**
      * The language the IDE is for: C++ in CLion and Python in PyCharm, whatever else they bundle (CLion
      * has the Rust plugin too). In another IDE, C++ if it knows CMake and not cargo, Python if it knows

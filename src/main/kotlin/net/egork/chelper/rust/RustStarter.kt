@@ -143,6 +143,146 @@ object RustStarter {
         return created
     }
 
+    /** A file of the starter in a project: where it is there, and what it is today. */
+    class Item(val file: String, val target: Path, val text: String)
+
+    /**
+     * What of a project is not what a new project is given today, see [outdated].
+     *
+     * @param stale the files that are as an earlier version of the plugin made them: nobody changed them
+     * @param added the files a new version has more, in a directory whose other files are as they were made
+     * @param changed the files that are neither what the plugin gives today nor what it ever gave: somebody
+     * changed them, or wrote them. With them are the files that could be replaced but work only together
+     * with one of these, the others of their crate.
+     */
+    class Outdated(val stale: List<Item>, val added: List<Item>, val changed: List<Item>) {
+        val isEmpty: Boolean get() = stale.isEmpty() && added.isEmpty() && changed.isEmpty()
+        val hasUpdates: Boolean get() = stale.isNotEmpty() || added.isNotEmpty()
+    }
+
+    /** The text as it is compared: with the line ends of the starter. */
+    private fun plain(text: String): String = text.replace("\r\n", "\n")
+
+    private fun digest(text: String): String =
+        java.security.MessageDigest.getInstance("SHA-256").digest(plain(text).toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+
+    /** Every version of every starter file a project was ever given, see starter/history.txt: `<language>/<file>` to digests. */
+    private val history: Map<String, Set<String>> by lazy {
+        val read = HashMap<String, MutableSet<String>>()
+        val text = RustStarter::class.java.getResourceAsStream("/starter/history.txt")?.use { String(it.readAllBytes(), Charsets.UTF_8) } ?: ""
+        for (line in text.lines()) {
+            val parts = line.trim().split(' ')
+            if (parts.size == 2 && !line.startsWith("#")) {
+                read.getOrPut(parts[0]) { HashSet() }.add(parts[1])
+            }
+        }
+        read
+    }
+
+    /** Whether the text is a version of that starter file that a project was given once. */
+    fun wasGiven(language: Language, file: String, text: String): Boolean =
+        history["${language.id}/$file"]?.contains(digest(text)) == true
+
+    /**
+     * The files that are updated together or not at all: a crate of a Rust project, the tools of another
+     * one with the CMakeLists.txt that uses them. A template, and any other file, is a group of its own.
+     */
+    private fun group(language: Language, file: String): String {
+        val top = file.substringBefore('/')
+        return when {
+            language == Language.RUST && top in CRATES -> top
+            language != Language.RUST && (top == "tools" || file == "CMakeLists.txt") -> "tools"
+            else -> file
+        }
+    }
+
+    /**
+     * Compares the project with what a new project is given today. A project keeps what it was given, and
+     * its owner may have changed any of it: only a file that is still, to the letter (line ends aside), a
+     * version the plugin once gave is taken for one that can be replaced.
+     *
+     * The workspace manifest of a Rust project, .gitignore and the file the submission is written to are not
+     * looked at: they are the project's.
+     *
+     * @param given says whether a text is an earlier version of a starter file; the tests have their own
+     */
+    fun outdated(root: Path, settings: RustSettings,
+                 given: (String, String) -> Boolean = { file, text -> wasGiven(settings.language, file, text) }): Outdated {
+        val language = settings.language
+        class Seen(val item: Item, val state: Int) // 0 as today, 1 stale, 2 missing, 3 changed
+        val seen = ArrayList<Seen>()
+        for (file in files(language)) {
+            val top = file.substringBefore('/')
+            // main/src/main.rs is where the submission of a task is written: it is never as it was made
+            if (file == "files.txt" || file == "gitignore" || (language == Language.RUST && (file == "Cargo.toml" || file == "main/src/main.rs"))) {
+                continue
+            }
+            val target = if (top == "templates") root.resolve(settings.templatesDirectory).resolve(file.substringAfter('/')) else root.resolve(file)
+            val today = plain(resource(language, file))
+            // the build script of a task names the templates directory, see `create`
+            val moved = language == Language.RUST && file == "templates/build.rs" && settings.templatesDirectory != "templates"
+            val written = if (moved) today.replace("../../templates/", "../../${settings.templatesDirectory}/") else today
+            val item = Item(file, target, written)
+            val there = if (Files.isRegularFile(target)) RustWorkspace.readOrNull(target) else null
+            if (there == null) {
+                seen.add(Seen(item, if (Files.exists(target)) 3 else 2))
+                continue
+            }
+            val text = plain(there)
+            val original = if (moved) text.replace("../../${settings.templatesDirectory}/", "../../templates/") else text
+            seen.add(Seen(item, when {
+                text == written -> 0
+                given(file, original) -> 1
+                else -> 3
+            }))
+        }
+        val stale = ArrayList<Item>()
+        val added = ArrayList<Item>()
+        val changed = ArrayList<Item>()
+        for ((_, members) in seen.groupBy { group(language, it.item.file) }) {
+            // nothing of it is there: it is not of this project, or `create` makes it
+            if (members.all { it.state == 2 }) {
+                continue
+            }
+            val touched = members.any { it.state == 3 }
+            for (member in members) {
+                when {
+                    member.state == 0 -> Unit
+                    member.state == 3 -> changed.add(member.item)
+                    // what is with a changed file is to fit that one, not the one of today
+                    touched -> if (member.state == 1) changed.add(member.item)
+                    member.state == 1 -> stale.add(member.item)
+                    else -> added.add(member.item)
+                }
+            }
+        }
+        return Outdated(stale, added, changed)
+    }
+
+    /**
+     * Replaces the files that nobody changed and adds the new ones, see [outdated]: each only if it is
+     * still what it was when it was looked at.
+     *
+     * @return the files that were written, as the starter names them
+     */
+    @Throws(IOException::class)
+    fun update(root: Path, settings: RustSettings,
+               given: (String, String) -> Boolean = { file, text -> wasGiven(settings.language, file, text) }): List<String> {
+        val outdated = outdated(root, settings, given)
+        val written = ArrayList<String>()
+        for (item in outdated.stale + outdated.added) {
+            Files.createDirectories(item.target.parent)
+            Files.writeString(item.target, item.text)
+            written.add(item.file)
+        }
+        return written
+    }
+
+    /** What stands for the starter of a language as it is today: another one means there is something new to offer. */
+    fun version(language: Language): String =
+        digest(files(language).joinToString("\n") { it + " " + digest(resource(language, it)) })
+
     /**
      * Makes the manifest of the project one of a workspace with the crates of the starter as members.
      *

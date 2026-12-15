@@ -21,6 +21,7 @@ class PluginTest : LightJavaCodeInsightFixtureTestCase() {
         for (id in listOf(
             "newTaskCustom", "editTests", "archiveTask", "deleteTask", "newTask", "copySource",
             "submitTask", "chelperListener", "stressTest", "editProjectProperties", "unarchiveTask", "editTask", "bulkAdd", "CHelper.Group",
+            "updateProjectFiles",
         )) {
             assertNotNull("action $id", actions.getAction(id))
         }

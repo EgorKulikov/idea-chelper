@@ -133,3 +133,20 @@ class EditTaskDispatch : DispatchAction("net.egork.chelper.actions.EditTask") {
 class StressTestDispatch : DispatchAction("net.egork.chelper.actions.StressTestAction") {
     override fun rust(workspace: RustWorkspace) = RustActions.stressTest(workspace)
 }
+
+/**
+ * Update Project Files: for a project of Rust, C++ or Python, whose tester and templates are files of the
+ * project that a newer plugin does not replace by itself.
+ */
+class UpdateProjectFilesAction : AnAction() {
+    override fun update(e: AnActionEvent) {
+        val project = e.project
+        e.presentation.isEnabledAndVisible = project != null && RustWorkspace.of(project) != null
+    }
+
+    override fun actionPerformed(e: AnActionEvent) {
+        RustActions.updateFiles(e.project ?: return, true)
+    }
+
+    override fun getActionUpdateThread(): ActionUpdateThread = ActionUpdateThread.BGT
+}

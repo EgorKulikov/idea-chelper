@@ -465,6 +465,25 @@ its standard input; with one that is a library, the task with its tester, on all
 going to the console as plain text. It needs the Rust plugin, so it is
 there in RustRover and in IDEA with that plugin installed.
 
+### Updating the files of a project
+
+The tester and the templates are files of the project: a project keeps the ones it was set up with, and a
+newer plugin does not change them by itself, so what a new version brings in them (a faster stress run, say)
+reaches a project only when they are updated. **Tools | CHelper | Update Project Files** compares them with
+what a new project is given today, for a Rust, C++ or Python project:
+
+- a file that is, to the letter, a version an earlier plugin gave (the plugin keeps the SHA-256 of every
+  version of every such file, `starter/history.txt` in its resources) was not changed by anybody, and is
+  replaced; line ends do not count;
+- a file a new version has more is added, in a crate (or among the tools) whose other files are there;
+- a file that was changed in the project stays as it is. So do the other files of its crate (for C++ and
+  Python: of `tools`, with `CMakeLists.txt`): they work together, and half a new tester is none. *Show
+  differences* opens each of them next to the one a new project is given, to carry over what is wanted.
+
+`Cargo.toml` of the workspace, `.gitignore`, the file the submission is written to and the tasks that are
+there already are not touched. When a project is opened whose files are not the ones of the plugin, the same
+is offered in a notification, once for a version of the plugin's files (*Not now* is remembered).
+
 ### What a workspace provides
 
 - **A submission of its own**: Submit and Copy Source read a file of their own, which the `build.rs` of the

@@ -936,6 +936,10 @@ public:
                 // thread of the tester may have held when this copy of it was made
                 if (std::strchr(arguments[0], '/') != nullptr) {
                     execv(arguments[0], arguments.data());
+                    if (errno == ENOEXEC) {
+                        // a script with no line that says what runs it: the shell does, as ever
+                        execvp(arguments[0], arguments.data());
+                    }
                 } else {
                     execvp(arguments[0], arguments.data());
                 }
@@ -3421,11 +3425,15 @@ public:
                 said.erase(0, MARK.size());
                 if (said.compare(0, 4, "pid ") == 0) {
                     copy = (pid_t) std::atol(said.c_str() + 4);
+                    know(copy);
                 } else if (said == "ok") {
+                    know(-1);
                     return OK;
                 } else if (said.compare(0, 5, "lost ") == 0) {
+                    know(-1);
                     return LOST;
                 } else {
+                    know(-1);
                     if (how != nullptr) {
                         *how = said.compare(0, 7, "failed ") == 0 ? said.substr(7) : said;
                     }
@@ -3472,16 +3480,39 @@ public:
     }
 
 private:
-    /// Stops the program with the copy that is running a test, and waits until both are gone: the
-    /// copy is not a program of the tester, and one that is still there for a moment after it was
-    /// killed could still write to the file of a test that is run next.
+    /// Stops the program with the copy that is running a test. The copy is a group of its own, with
+    /// what it has started, see tools/serve.cpp: it is stopped by that. What of it is still there
+    /// for a moment after writes to files no test that is run next has: they are made anew.
     void drop() {
-        pid_t group = program ? program->number() : -1;
+        know(-1, true);
         program.reset();
-        for (int attempt = 0; attempt < 500 && group > 0 && ::kill(-group, 0) == 0; attempt++) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+
+    /// The copy that is running a test is written down with the programs of the tester, to be
+    /// stopped with them should the tester be: -1 once it has ended, when its number may be that
+    /// of something else. `stopped` has it stopped as it is forgotten.
+    void know(pid_t copy, bool stopped = false) {
+        std::lock_guard<std::mutex> lock(running_mutex);
+        if (known > 0) {
+            if (stopped) {
+                ::kill(-known, SIGKILL);
+            }
+            auto written = std::find(running_programs.begin(), running_programs.end(), -known);
+            if (written != running_programs.end()) {
+                running_programs.erase(written);
+            }
+        }
+        known = copy;
+        if (copy > 0) {
+            running_programs.push_back(-copy);
         }
     }
+
+public:
+    ~Server() { drop(); }
+
+private:
+    pid_t known = -1;
 
     inline static const std::string MARK = "##chelper ";
     std::vector<std::string> command;
@@ -3556,6 +3587,8 @@ static std::optional<Failed> served_test(const Task& worker, Served& served, lon
     }
     // an answer that was left is not the one of this test
     fresh(answer);
+    // whether the answer is one a copy of the brute made
+    bool asked_brute = false;
     if (!worker.brute.empty()) {
         if (!served.brute) {
             served.brute = served.server({worker.brute});
@@ -3564,6 +3597,7 @@ static std::optional<Failed> served_test(const Task& worker, Served& served, lon
         if (ran == Server::STOPPED) {
             return std::nullopt;
         }
+        asked_brute = ran == Server::OK;
         if (ran != Server::OK) {
             fresh(answer);
             std::string problem = produce({worker.brute}, Stream::file(input), answer, 600000);
@@ -3618,13 +3652,16 @@ static std::optional<Failed> served_test(const Task& worker, Served& served, lon
                 {worker.checker, input.string(), output.string(), worker.answer_given(answer).string()});
         }
         fresh(said);
-        Server::Answer checked = served.checker->ask("", said.string(), "", 60000, 0, false);
+        std::string ended;
+        Server::Answer checked = served.checker->ask("", said.string(), "", 60000, 0, false, &ended);
         if (checked == Server::STOPPED) {
             return std::nullopt;
         }
         if (checked != Server::OK) {
+            // what it said, as it is told when the checker is started for the test, see check
+            std::string message = first_lines(read_file(said).value_or(""));
             found.kind = Verdict::WRONG_ANSWER;
-            found.message = "the checker did not accept it";
+            found.message = !message.empty() ? message : "checker: " + (ended.empty() ? "it did not answer" : ended);
             counts = checked == Server::FAILED;
         }
     }
@@ -3643,6 +3680,24 @@ static std::optional<Failed> served_test(const Task& worker, Served& served, lon
         fresh(output);
         Calm::Alone nothing_else(served.calm);
         alone = run_test(worker, input, answer, output);
+    }
+    if (alone.kind != Verdict::OK && asked_brute) {
+        // The answer is that of the brute as a copy: it is made once more by the brute started for
+        // the test. If it is another, it is the brute that does not do the same thing every time,
+        // and the solution is looked at against the answer made now, which is the one that is kept
+        std::optional<std::string> before = read_file(answer);
+        fresh(answer);
+        std::string problem = produce({worker.brute}, Stream::file(input), answer, 600000);
+        if (!problem.empty()) {
+            return Failed::not_made("brute.cpp failed on test " + test + ": " + problem);
+        }
+        if (read_file(answer) != before) {
+            fresh(output);
+            alone = run_test(worker, input, answer, output);
+            if (alone.kind == Verdict::OK) {
+                return Failed::not_made("brute.cpp printed another answer on test " + test + " " + NOT_AGAIN);
+            }
+        }
     }
     if (alone.kind != Verdict::OK) {
         return Failed::run(alone);
@@ -3716,6 +3771,10 @@ static bool run_stress(const Task& task) {
         if (asked != nullptr && std::strlen(asked) <= 2 && std::strspn(asked, "0123456789") == std::strlen(asked) &&
             std::atoi(asked) >= 1 && std::atoi(asked) <= 32) {
             count = std::atoi(asked);
+        } else if (asked != nullptr && asked[0] != 0) {
+            std::lock_guard<std::mutex> lock(print_mutex);
+            std::cout << BLUE << "CHELPER_STRESS_WORKERS is \"" << asked << "\", which is not a number from 1 to 32: "
+                      << count << " tests are run at a time" << DEF << std::endl;
         }
         copies.reserve((size_t) count);
         for (int number = 0; number < count; number++) {

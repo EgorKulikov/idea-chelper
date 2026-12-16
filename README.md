@@ -548,14 +548,17 @@ is offered in a notification, once for a version of the plugin's files (*Not now
     glibc or macOS; with another C library the programs are started for every test). For Python it
     is `python tools/chelper.py serve <part> <program>`, which also imports once and for all its
     copies the modules of the standard library that the program imports at its very top, before any
-    other statement. Some ten times as
+    other statement. A Python program that cannot be ended as a copy the way an interpreter ends it
+    (one with a `__del__`, or that leaves a thread running), or that has a module named as one of
+    Python's own, is started for every test instead. Some ten times as
     many small tests a second for C++, some fifty times for Python. A test that does not pass is run
     once more, each program started for it alone, and that run is shown and kept. It is the same
     test, what the generator printed (unless it is the generator that failed, which is then run
     anew). One the solution was too slow for is run again with the other workers waiting, so that
     the time is its own; it, one that took too much memory, and one that could not be run at all,
     are no failures if they pass then, while a program that ended badly as a copy and well alone is
-    reported as one that does not do the same thing every time. With `CHELPER_STRESS_SERVE=0`, and on Windows,
+    reported as one that does not do the same thing every time. The answer of a test that is kept is
+    one the brute made started for that test. With `CHELPER_STRESS_SERVE=0`, and on Windows,
     the workers start the programs for every test. A task with an interactor is run one test at a
     time by programs started for each.
   - `CHELPER_PROGRAMS` (Rust only): the plugin has built the task itself, with the arguments the tester

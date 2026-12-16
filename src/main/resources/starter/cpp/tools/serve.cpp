@@ -106,6 +106,8 @@ bool chelper_await(pid_t copy, int* status) {
     while (true) {
         pid_t ended = waitpid(copy, status, chelper_told[0] < 0 ? 0 : WNOHANG);
         if (ended == copy) {
+            // what it has started and left behind goes with it, see chelper_serve
+            kill(-copy, SIGKILL);
             return true;
         }
         if (ended < 0 && errno != EINTR) {
@@ -132,9 +134,12 @@ bool chelper_await(pid_t copy, int* status) {
                 // this by hand does. It is read once the copy has ended, which is waited for plainly
                 while ((ended = waitpid(copy, status, 0)) < 0 && errno == EINTR) {
                 }
+                kill(-copy, SIGKILL);
                 return ended == copy;
             }
-            kill(copy, SIGKILL);
+            kill(-copy, SIGKILL);
+            while (waitpid(copy, status, 0) < 0 && errno == EINTR) {
+            }
             _exit(0);
         }
     }
@@ -208,6 +213,12 @@ __attribute__((constructor(101))) void chelper_serve(int argc, char** argv) {
         if (copy != 0) {
             close(input);
             close(output);
+        }
+        // The copy is a group of its own, with what it starts: stopped as one, by the tester when
+        // the test takes too long or too much, and here once the copy has ended. Said by both: the
+        // one that comes first to it counts
+        if (copy >= 0) {
+            setpgid(copy, copy);
         }
         if (copy < 0) {
             chelper_say("##chelper lost no copy of the program could be made\n");

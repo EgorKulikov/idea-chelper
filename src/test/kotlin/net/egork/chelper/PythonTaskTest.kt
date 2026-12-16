@@ -615,45 +615,55 @@ class PythonTaskTest : JavaCodeInsightFixtureTestCase() {
             // there is no asking a program on Windows to end: it is ended, and the jobs see to the rest
             return
         }
-        // it never fails; and what the tool keeps while it runs is in a directory nobody else uses
+        // it never fails
         tested.write("stress", tested.lines("import sys", "print(sys.argv[1], 1)"))
-        val temporary = java.nio.file.Files.createTempDirectory("chelper-stop").toFile()
-        val builder = ProcessBuilder(tested.command).directory(root).redirectErrorStream(true)
-        builder.environment().putAll(mapOf("CHELPER_STRESS" to "1", "TMPDIR" to temporary.path))
-        val process = builder.start()
-        try {
-            process.outputStream.close()
-            val printed = Printed(process)
-            val began = System.nanoTime()
-            while (!printed.text().contains("tests passed in") && process.isAlive &&
-                TimeUnit.NANOSECONDS.toSeconds(System.nanoTime() - began) < 120) {
-                Thread.sleep(50)
+        // whether the programs are asked, each with a copy of its own to stop, or started for every test
+        for (way in listOf<Map<String, String>>(emptyMap(), tested.started)) {
+            // what the tool keeps while it runs is in a directory nobody else uses
+            val temporary = java.nio.file.Files.createTempDirectory("chelper-stop").toFile()
+            val builder = ProcessBuilder(tested.command).directory(root).redirectErrorStream(true)
+            builder.environment().putAll(mapOf("CHELPER_STRESS" to "1", "TMPDIR" to temporary.path) + way)
+            val process = builder.start()
+            try {
+                process.outputStream.close()
+                val printed = Printed(process)
+                val began = System.nanoTime()
+                while (!printed.text().contains("tests passed in") && process.isAlive &&
+                    TimeUnit.NANOSECONDS.toSeconds(System.nanoTime() - began) < 120) {
+                    Thread.sleep(50)
+                }
+                assertTrue(printed.text(), printed.text().contains("tests passed in") && process.isAlive)
+                fun scratch() = temporary.listFiles()!!.filter { it.name.startsWith("chelper_") }
+                assertEquals(printed.text(), 1, scratch().size)
+                // the programs that are asked, one of each for every worker, and whatever copies of them run
+                // now; or the programs that were started for the tests that are being run now
+                val started = process.descendants().collect(java.util.stream.Collectors.toList())
+                if (way.isEmpty()) {
+                    assertTrue("${started.size} programs", started.size >= 2)
+                }
+                // SIGTERM, to the tool itself: what the IDE sends a run that is cancelled
+                process.destroy()
+                val told = System.nanoTime()
+                while ((process.isAlive || !started.all { gone(it) }) && TimeUnit.NANOSECONDS.toSeconds(System.nanoTime() - told) < 20) {
+                    Thread.sleep(50)
+                }
+                assertFalse("the tool is still there", process.isAlive)
+                assertEquals("still there", emptyList<Long>(), started.filter { !gone(it) }.map { it.pid() })
+                assertTrue("ended with ${process.exitValue()}", process.exitValue() != 0)
+                assertEquals(emptyList<File>(), scratch())
+                // and no test: one that was cut short has not failed, and nothing says it has
+                val whole = printed.whole()
+                assertEquals(whole, emptyList<File>(), tested.kept())
+                assertFalse(whole, whole.contains("Generated test"))
+            } finally {
+                stop(process)
+                temporary.deleteRecursively()
             }
-            assertTrue(printed.text(), printed.text().contains("tests passed in") && process.isAlive)
-            fun scratch() = temporary.listFiles()!!.filter { it.name.startsWith("chelper_") }
-            assertEquals(printed.text(), 1, scratch().size)
-            // the programs that are asked, one of each for every worker, and whatever copies of them run now
-            val started = process.descendants().collect(java.util.stream.Collectors.toList())
-            assertTrue("${started.size} programs", started.size >= 2)
-            // SIGTERM, to the tool itself: what the IDE sends a run that is cancelled
-            process.destroy()
-            val told = System.nanoTime()
-            while ((process.isAlive || !started.all { gone(it) }) && TimeUnit.NANOSECONDS.toSeconds(System.nanoTime() - told) < 20) {
-                Thread.sleep(50)
-            }
-            assertFalse("the tool is still there", process.isAlive)
-            assertEquals("still there", emptyList<Long>(), started.filter { !gone(it) }.map { it.pid() })
-            assertTrue("ended with ${process.exitValue()}", process.exitValue() != 0)
-            assertEquals(emptyList<File>(), scratch())
-            assertEquals(printed.whole(), emptyList<File>(), tested.kept())
-        } finally {
-            stop(process)
-            temporary.deleteRecursively()
         }
     }
 
     /**
-     * CHELPER_STRESS_WORKERS is taken notice of: the generator takes three seconds to fail on test 2, and
+     * CHELPER_STRESS_WORKERS is taken notice of: the generator takes ten seconds to fail on test 2, and
      * fails at once on test 13, which is the test of another worker however many there are (11 is divided by
      * no number of them from 2 to 10). Several workers come to test 13 while one of them is at test 2; one
      * worker comes to test 2 first. Without the variable there are as many as the machine has processors, ten
@@ -661,7 +671,7 @@ class PythonTaskTest : JavaCodeInsightFixtureTestCase() {
      */
     fun testStressWorkers() {
         val tested = stressed() ?: return
-        tested.write("stress", tested.lines("import sys", "import time", "if sys.argv[1] == \"2\":", "    time.sleep(3)",
+        tested.write("stress", tested.lines("import sys", "import time", "if sys.argv[1] == \"2\":", "    time.sleep(10)",
             "    sys.exit(7)", "if sys.argv[1] == \"13\":", "    sys.exit(8)", "print(sys.argv[1], 1)"))
         val second = "The generator failed on test 2: exit code 7"
         val thirteenth = "The generator failed on test 13: exit code 8"
@@ -819,7 +829,11 @@ class PythonTaskTest : JavaCodeInsightFixtureTestCase() {
      * Programs that are not what a copy is made of without care are run right all the same: one whose module
      * of the project reads the test as it is imported, one whose module starts a thread as it is imported
      * (each copy imports the module itself), and one that leaves a thread running that prints the answer when
-     * the program has come to its end, which a copy waits for before it writes what was printed.
+     * the program has come to its end, which a copy waits for before it writes what was printed. One that
+     * goes back in the test it has read, which is a file for a copy as it is for a program that is started.
+     * And programs that do something as a Python lets go of what they have left, at its end, which a copy does
+     * not do: they are started for every test, and print their answer then (with `__del__`, which is seen in
+     * the program, and by a generator that is left inside a `try`, which is seen when a copy comes to its end).
      */
     fun testStressWithImportsAndThreads() {
         val tested = stressed() ?: return
@@ -832,9 +846,163 @@ class PythonTaskTest : JavaCodeInsightFixtureTestCase() {
             "print(a + b + said.get() - 1)")
         val late = tested.lines("import threading", "import time", "a, b = map(int, input().split())", "", "",
             "def late():", "    time.sleep(0.02)", "    print(a + b)", "", "", "threading.Thread(target=late).start()")
-        for (solution in listOf(reads, ticks, late)) {
+        val back = tested.lines("import sys", "first = sys.stdin.read()", "sys.stdin.seek(0)",
+            "a, b = map(int, sys.stdin.read().split())", "print(a + b if len(first) > 2 else -1)")
+        val last = tested.lines("a, b = map(int, input().split())", "", "", "class Last:", "    def __del__(self):",
+            "        print(a + b)", "", "", "last = Last()")
+        val left = tested.lines("a, b = map(int, input().split())", "", "", "def answer():", "    try:", "        yield",
+            "    finally:", "        print(a + b)", "", "", "left = answer()", "next(left)")
+        for (solution in listOf(reads, ticks, late, back, last, left)) {
             tested.write("main", solution)
             tested.assertGaveUp(tested.stress())
+        }
+    }
+
+    /**
+     * A solution that holds more memory than the project lets one is stopped for it, and that is what is told of
+     * the test, whether the solution was a copy of the program that is asked or was started for the test. One
+     * that holds that much as a copy only (see COPY) is stopped as a copy, has passed when it is started for the
+     * test, and the run goes on. By one worker, which comes to test 3 before it comes to anything after it.
+     */
+    fun testStressMemoryLimit() {
+        val tested = stressed() ?: return
+        val system = com.intellij.openapi.util.SystemInfo.isLinux || com.intellij.openapi.util.SystemInfo.isMac ||
+            com.intellij.openapi.util.SystemInfo.isWindows
+        if (!system) {
+            // the tool knows no way to ask such a system how much a program holds
+            return
+        }
+        File(root, "chelper.properties").appendText("\nmemoryLimit=64\n")
+        val asked = File(tested.directory, "asked")
+        val survived = File(tested.directory, "survived")
+        // It holds what it has taken for two seconds, which is seen where the system is asked four times a
+        // second only, and says so if it was let: a solution that is not stopped is in time for nothing here
+        fun holds(condition: String) = tested.lines("import os", "import sys", "import time",
+            "a, b = map(int, input().split())", "here = os.path.dirname(os.path.abspath(__file__))", "if $condition:",
+            "    open(os.path.join(here, \"asked\"), \"w\").close()", "    held = b\"x\" * (256 << 20)", "    time.sleep(2)",
+            "    open(os.path.join(here, \"survived\"), \"w\").close()", "print(a + b)")
+        tested.write("main", holds("a == 3"))
+        for (way in listOf(tested.oneWorker, tested.oneWorker + tested.started)) {
+            val stopped = tested.stress(way)
+            assertTrue(stopped, stopped.contains("Generated test 3 failed and is now test _1: Runtime Error (the solution used " +
+                "more than 64 MB of memory and was stopped)"))
+            assertFalse(stopped, stopped.contains("in the stress run only") || stopped.contains("The generator failed"))
+            assertEquals(listOf("_1.in"), tested.kept().map { it.name })
+            assertEquals("3 1\n", File(tested.directory, "tests/_1.in").readText().replace("\r\n", "\n"))
+            assertFalse("the solution was let run to its end", survived.exists())
+        }
+        asked.delete()
+        tested.write("main", holds("a == 3 and $COPY"))
+        tested.assertGaveUp(tested.stress(tested.oneWorker))
+        assertEquals("the solution was asked, and held too much as a copy", tested.asked, asked.isFile)
+        assertFalse("the copy was let run to its end", survived.exists())
+    }
+
+    /**
+     * The answer of a test that failed is one the slow solution gave when it was started for the test: a brute
+     * that is wrong as a copy of the program that is asked only (see COPY) has a solution that is right fail
+     * there, and is what is told of, with no test kept; with a solution that is wrong the test is kept, with
+     * the right answer. A brute that fails however it is run is told as that. Test 5 is the one, and the
+     * generator gives up far away: the workers that do not have test 5 do not come there before it is told of.
+     */
+    fun testStressWithABruteThatGoesWrong() {
+        val tested = stressed() ?: return
+        tested.write("stress", tested.generator.replace("20", "300"))
+        val farAway = Regex("The generator failed on test 3\\d\\d: exit code 7")
+        tested.write("brute", tested.lines("import sys", "a, b = map(int, input().split())",
+            "print(0 if a == 5 and $COPY else a + b)"))
+        val right = tested.stress()
+        if (tested.asked) {
+            assertTrue(right, right.contains("brute.py failed on test 5 (its answer there was not the one it gives when it is " +
+                "started for the test) in the stress run only: with every program started anew for this test alone it passed."))
+            assertFalse(right, right.contains("Generated test") || farAway.containsMatchIn(right))
+        } else {
+            assertTrue(right, farAway.containsMatchIn(right))
+        }
+        assertEquals(emptyList<File>(), tested.kept())
+        tested.write("main", tested.lines("a, b = map(int, input().split())", "print(a + b + (a == 5))"))
+        for (way in listOf<Map<String, String>>(emptyMap(), tested.started)) {
+            val wrong = tested.stress(way)
+            assertTrue(wrong, wrong.contains("Generated test 5 failed and is now test _1: Wrong Answer (token #1: expected '6', found '7')"))
+            assertFalse(wrong, wrong.contains("in the stress run only") || wrong.contains("brute.py failed"))
+            assertEquals("5 1\n", File(tested.directory, "tests/_1.in").readText().replace("\r\n", "\n"))
+            assertEquals("6\n", File(tested.directory, "tests/_1.ans").readText().replace("\r\n", "\n"))
+        }
+        // One that ends with an error on that test, as a copy and when it is started. And a number of workers
+        // that is none is said to be none, and is not taken for the usual one with nothing said
+        tested.write("main", tested.sum)
+        tested.write("brute", tested.lines("import sys", "a, b = map(int, input().split())", "if a == 5:", "    sys.exit(4)",
+            "print(a + b)"))
+        val many = mapOf("CHELPER_STRESS_WORKERS" to "many")
+        for (way in listOf(many, tested.started)) {
+            val failed = tested.stress(way)
+            assertTrue(failed, failed.contains("brute.py failed on test 5: exit code 4"))
+            assertFalse(failed, failed.contains("in the stress run only") || failed.contains("Generated test") ||
+                farAway.containsMatchIn(failed))
+            assertEquals(emptyList<File>(), tested.kept())
+            assertEquals(failed, way === many, failed.contains("CHELPER_STRESS_WORKERS is many, which is no number from 1 to 32: "))
+        }
+    }
+
+    /**
+     * A program finds its modules in a stress run where it finds them when it is started. A file of the project
+     * with the name of a module that the program that is asked needs for itself (ctypes, on Linux) is the
+     * module of the program, and is run by the program and by nothing else: what it finds out as it is imported
+     * is true of the program. And a module of Python that the program imports after one of the project is the
+     * one that is found then: the first has changed where modules are looked for, and with the real Fraction
+     * the solution is wrong on every test.
+     */
+    fun testStressFindsModulesAsTheProgramDoes() {
+        val tested = stressed() ?: return
+        tested.write("brute", tested.sum)
+        val ways = listOf<Map<String, String>>(emptyMap(), tested.started)
+        tested.write("ctypes", tested.lines("import os", "PID = os.getpid()"))
+        tested.write("main", tested.lines("import os", "from ctypes import PID", "a, b = map(int, input().split())",
+            "print(a + b + (PID != os.getpid()))"))
+        for (way in ways) {
+            tested.assertGaveUp(tested.stress(way))
+        }
+        File(tested.directory, "ctypes.py").delete()
+        File(root, "library/there.py").writeText(tested.lines("import os", "import sys",
+            "sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), \"side\"))"))
+        File(root, "library/side").mkdirs()
+        File(root, "library/side/fractions.py").writeText(tested.lines("def Fraction(a, b):", "    return a + b"))
+        tested.write("main", tested.lines("import library.there", "from fractions import Fraction",
+            "a, b = map(int, input().split())", "print(Fraction(a, b))"))
+        for (way in ways) {
+            tested.assertGaveUp(tested.stress(way))
+        }
+    }
+
+    /**
+     * The run that tells whether a solution takes too long has no other test beside it, and no other such
+     * run. That is seen by the solution itself: every run of it leaves a file in a directory for as long as it
+     * runs. The first run of each of the tests 1 to 3, the first tests of the three workers, takes too long,
+     * as a copy of the program that is asked or started among the others, so each of them is run once more;
+     * and that run looks, for as long as it takes, for the file of another run, and fails if it sees one. The
+     * other tests take long enough to be seen. With the three waiting for each other and for nobody else, the
+     * second and the third would be run at the same time; and with the rest not waiting for them, the worker
+     * that is done first would run its next tests beside them.
+     */
+    fun testStressTimeIsTakenAlone() {
+        val tested = stressed() ?: return
+        val running = File(tested.directory, "running")
+        tested.write("main", tested.lines("import os", "import sys", "import time", "a, b = map(int, input().split())",
+            "here = os.path.dirname(os.path.abspath(__file__))", "mine = os.path.join(here, \"running\", str(os.getpid()))",
+            "open(mine, \"w\").close()", "if a > 3:", "    time.sleep(0.03)", "elif not os.path.exists(os.path.join(here, \"first%d\" % a)):",
+            "    open(os.path.join(here, \"first%d\" % a), \"w\").close()", "    time.sleep(1.2)", "else:", "    for _ in range(30):",
+            "        if os.listdir(os.path.dirname(mine)) != [os.path.basename(mine)]:", "            sys.exit(9)",
+            "        time.sleep(0.01)", "    open(os.path.join(here, \"alone%d\" % a), \"w\").close()", "os.remove(mine)",
+            "print(a + b)"))
+        for (way in listOf(mapOf("CHELPER_STRESS_WORKERS" to "3"), mapOf("CHELPER_STRESS_WORKERS" to "3") + tested.started)) {
+            running.deleteRecursively()
+            running.mkdirs()
+            tested.directory.listFiles()!!.filter { it.name.startsWith("first") || it.name.startsWith("alone") }.forEach { it.delete() }
+            val alone = tested.stress(way)
+            tested.assertGaveUp(alone)
+            assertFalse(alone, alone.contains("exit code 9"))
+            assertTrue("a solution was run once more, with nothing beside it",
+                tested.directory.listFiles()!!.any { it.name.startsWith("alone") })
         }
     }
 

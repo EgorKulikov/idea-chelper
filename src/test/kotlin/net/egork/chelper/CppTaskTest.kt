@@ -368,13 +368,16 @@ class CppTaskTest : JavaCodeInsightFixtureTestCase() {
         write(File(root, "tasks/a_sum/brute.cpp"), "#include <iostream>\nint main() {\n    int t;\n    long long a, b;\n" +
             "    std::cin >> t >> a >> b;\n    std::cout << a + b << \"\\n\";\n}\n")
         val brute = File(root, "tasks/a_sum/brute.cpp").readText()
-        generator("    if (number == 300) {\n        return 7;\n    }\n")
+        // The end of the generator is far enough for a test that fails early to be found first, by
+        // however many workers; where every program is started for every test that would take long
+        val end = if (windows) 300 else 3000
+        generator("    if (number == $end) {\n        return 7;\n    }\n")
         write(main, "#include <cstdlib>\n#include <iostream>\nint main() {\n    int t;\n    long long a, b;\n" +
             "    std::cin >> t >> a >> b;\n" +
             "    std::cout << (std::getenv(\"CHELPER_SERVED\") != nullptr && a == 25 ? 0 : a + b) << \"\\n\";\n}\n")
         val once = stress()
         if (windows) {
-            assertTrue(once, once.contains("The generator failed on test 300: exit code 7"))
+            assertTrue(once, once.contains("The generator failed on test $end: exit code 7"))
         } else {
             assertTrue(once, once.contains("Generated test 25 failed and is now test _1: Wrong Answer (") &&
                 once.contains("once, and not when it was run again on the same test"))
@@ -383,7 +386,7 @@ class CppTaskTest : JavaCodeInsightFixtureTestCase() {
             File(root, "tasks/a_sum/tests/_1.ans").delete()
         }
         val never = stress(mapOf("CHELPER_STRESS_SERVE" to "0"))
-        assertTrue(never, never.contains("The generator failed on test 300: exit code 7"))
+        assertTrue(never, never.contains("The generator failed on test $end: exit code 7"))
         assertFalse(File(root, "tasks/a_sum/tests/_1.in").exists())
         // A test that was not run at all is no failure if it passes alone: the solution has the
         // program it is a copy of killed, and the run goes on with another
@@ -393,7 +396,7 @@ class CppTaskTest : JavaCodeInsightFixtureTestCase() {
             "        std::fclose(std::fopen(\"$seen\", \"w\"));\n        kill(getppid(), SIGKILL);\n    }\n#endif\n" +
             "    std::cout << a + b << \"\\n\";\n}\n")
         val lost = stress()
-        assertTrue(lost, lost.contains("The generator failed on test 300: exit code 7"))
+        assertTrue(lost, lost.contains("The generator failed on test $end: exit code 7"))
         assertFalse(File(root, "tasks/a_sum/tests/_1.in").exists())
         // it did come to that
         assertEquals(!windows, File(seen).delete())
@@ -405,10 +408,12 @@ class CppTaskTest : JavaCodeInsightFixtureTestCase() {
         slow("std::getenv(\"CHELPER_SERVED\") != nullptr && a == 25")
         // (by one worker: several would come to the end of the generator before the slow test is over)
         val late = stress(mapOf("CHELPER_STRESS_WORKERS" to "1"))
-        assertTrue(late, late.contains("The generator failed on test 300: exit code 7"))
+        assertTrue(late, late.contains("The generator failed on test $end: exit code 7"))
         assertFalse(File(root, "tasks/a_sum/tests/_1.in").exists())
-        // from here the generator does not give up: a test that takes its time to fail is the only end
-        generator("")
+        // from here the generator gives up very late: a test that takes its time to fail comes first,
+        // and a run that does not find it says so instead of going on for ever
+        val far = "    if (number == 100000) {\n        return 7;\n    }\n"
+        generator(far)
         slow("a == 25")
         for (asked in listOf(emptyMap(), mapOf("CHELPER_STRESS_SERVE" to "0"))) {
             val slowly = stress(asked)
@@ -437,7 +442,7 @@ class CppTaskTest : JavaCodeInsightFixtureTestCase() {
         // The test that is kept is the one that failed, as it was made then: the generator prints
         // another every time it is started, the solution writes down what it read where it is wrong,
         // as a copy and then started for the test, and all of it is the same
-        generator("    if (number == 300) {\n        return 7;\n    }\n" +
+        generator("    if (number == $end) {\n        return 7;\n    }\n" +
             "    std::cout << 1 << \"\\n\" << number << \" \" << " +
             "std::chrono::steady_clock::now().time_since_epoch().count() % 1000003 << \"\\n\";\n    return 0;\n")
         write(File(root, "tasks/a_sum/brute.cpp"), brute)
@@ -455,10 +460,10 @@ class CppTaskTest : JavaCodeInsightFixtureTestCase() {
         write(main, solved)
         // Two at a time that are to be run alone: each of three workers has a test the solution is too
         // slow for as a copy, its first, and all of them go on from it
-        generator("    if (number == 300) {\n        return 7;\n    }\n")
+        generator("    if (number == $end) {\n        return 7;\n    }\n")
         slow("std::getenv(\"CHELPER_SERVED\") != nullptr && a <= 3")
         val three = stress(mapOf("CHELPER_STRESS_WORKERS" to "3"))
-        assertTrue(three, three.contains("The generator failed on test 300: exit code 7"))
+        assertTrue(three, three.contains("The generator failed on test $end: exit code 7"))
         assertFalse(File(root, "tasks/a_sum/tests/_1.in").exists())
         write(main, solved)
         // The answer of a test that is kept is one the brute made started for the test. A brute that
@@ -469,7 +474,7 @@ class CppTaskTest : JavaCodeInsightFixtureTestCase() {
             "    std::cout << (std::getenv(\"CHELPER_SERVED\") != nullptr && a == 25 ? 0 : a + b) << \"\\n\";\n}\n")
         val another = stress()
         assertTrue(another, another.contains(
-            if (windows) "The generator failed on test 300: exit code 7"
+            if (windows) "The generator failed on test $end: exit code 7"
             else "brute.cpp printed another answer on test 25 once, and not when it was run again on the same test"))
         assertFalse(File(root, "tasks/a_sum/tests/_1.in").exists())
         write(main, "#include <iostream>\nint main() {\n    int t;\n    long long a, b;\n" +
@@ -495,13 +500,15 @@ class CppTaskTest : JavaCodeInsightFixtureTestCase() {
         properties.writeText((settings ?: "") + "\nmemoryLimit=64\n")
         fun hungry(condition: String) = write(main, "#include <chrono>\n#include <cstdlib>\n#include <iostream>\n#include <thread>\n#include <vector>\n" +
             "int main() {\n    int t;\n    long long a, b;\n    std::cin >> t >> a >> b;\n    if ($condition) {\n" +
-            "        std::vector<char> much(300 << 20, 'x');\n        std::this_thread::sleep_for(std::chrono::milliseconds(700));\n" +
-            "        b += much[12345] - 'x';\n    }\n    std::cout << a + b << \"\\n\";\n}\n")
+            "        std::vector<char> much(300 << 20, 'x');\n" +
+            // through a pointer the compiler knows nothing of, or it leaves the memory out altogether
+            "        char* volatile held = much.data();\n        std::this_thread::sleep_for(std::chrono::milliseconds(700));\n" +
+            "        b += held[12345] - 'x';\n    }\n    std::cout << a + b << \"\\n\";\n}\n")
         hungry("std::getenv(\"CHELPER_SERVED\") != nullptr && a == 25")
         val fits = stress(mapOf("CHELPER_STRESS_WORKERS" to "1"))
-        assertTrue(fits, fits.contains("The generator failed on test 300: exit code 7"))
+        assertTrue(fits, fits.contains("The generator failed on test $end: exit code 7"))
         assertFalse(File(root, "tasks/a_sum/tests/_1.in").exists())
-        generator("")
+        generator(far)
         hungry("a == 25")
         for (asked in listOf(emptyMap(), mapOf("CHELPER_STRESS_SERVE" to "0"))) {
             val over = stress(asked)
@@ -516,19 +523,19 @@ class CppTaskTest : JavaCodeInsightFixtureTestCase() {
         assertTrue(many, many.contains("CHELPER_STRESS_WORKERS is \"64\", which is not a number from 1 to 32"))
         // The generator and the brute are asked as the solution is: each fails as a copy only, and
         // is told of as one that failed once
-        generator("    if (number == 300) {\n        return 7;\n    }\n" +
+        generator("    if (number == $end) {\n        return 7;\n    }\n" +
             "    if (std::getenv(\"CHELPER_SERVED\") != nullptr && number == 25) {\n        return 9;\n    }\n")
         val generated = stress()
         assertTrue(generated, generated.contains(
-            if (windows) "The generator failed on test 300: exit code 7"
+            if (windows) "The generator failed on test $end: exit code 7"
             else "The generator failed on test 25 once, and not when it was run again on the same test"))
-        generator("    if (number == 300) {\n        return 7;\n    }\n")
+        generator("    if (number == $end) {\n        return 7;\n    }\n")
         write(File(root, "tasks/a_sum/brute.cpp"), "#include <cstdlib>\n#include <iostream>\nint main() {\n    int t;\n    long long a, b;\n" +
             "    std::cin >> t >> a >> b;\n    if (std::getenv(\"CHELPER_SERVED\") != nullptr && a == 25) {\n        return 9;\n    }\n" +
             "    std::cout << a + b << \"\\n\";\n}\n")
         val answered = stress()
         assertTrue(answered, answered.contains(
-            if (windows) "The generator failed on test 300: exit code 7"
+            if (windows) "The generator failed on test $end: exit code 7"
             else "brute.cpp failed on test 25 once, and not when it was run again on the same test"))
         write(File(root, "tasks/a_sum/brute.cpp"), brute)
         assertFalse(File(root, "tasks/a_sum/tests/_1.in").exists())
@@ -550,7 +557,7 @@ class CppTaskTest : JavaCodeInsightFixtureTestCase() {
         checker("std::getenv(\"CHELPER_SERVED\") != nullptr && sum == 26")
         val checked = stress()
         if (windows) {
-            assertTrue(checked, checked.contains("The generator failed on test 300: exit code 7"))
+            assertTrue(checked, checked.contains("The generator failed on test $end: exit code 7"))
         } else {
             // with what the checker said as a copy
             assertTrue(checked, checked.contains("Generated test 25 failed and is now test _1: Wrong Answer (not this one, once, and not"))
@@ -558,6 +565,64 @@ class CppTaskTest : JavaCodeInsightFixtureTestCase() {
             File(root, "tasks/a_sum/tests/_1.ans").delete()
         }
         File(root, "tasks/a_sum/checker.cpp").delete()
+        // A task whose solution is talked to is stress tested too, a test at a time and every program
+        // started for it: to the end of the generator, and to a test the interactor does not accept
+        File(root, "tasks/a_sum/brute.cpp").delete()
+        write(File(root, "tasks/a_sum/interactor.cpp"), "#include <fstream>\n#include <iostream>\nint main(int, char** argv) {\n" +
+            "    std::ifstream input(argv[1]);\n    int t;\n    long long a, b, sum = 0;\n    input >> t >> a >> b;\n" +
+            "    std::cout << 1 << \"\\n\" << a << \" \" << b << std::endl;\n    std::cin >> sum;\n" +
+            "    if (sum != a + b) {\n        std::cerr << \"not the sum\" << std::endl;\n        return 1;\n    }\n}\n")
+        generator("    if (number == 30) {\n        return 7;\n    }\n")
+        val talked = stress()
+        assertTrue(talked, talked.contains("The generator failed on test 30: exit code 7"))
+        assertFalse(File(root, "tasks/a_sum/tests/_1.in").exists())
+        write(main, "#include <iostream>\nint main() {\n    int t;\n    long long a, b;\n" +
+            "    std::cin >> t >> a >> b;\n    std::cout << (a == 25 ? 5 : a + b) << std::endl;\n}\n")
+        val refused = stress()
+        assertTrue(refused, refused.contains("Generated test 25 failed and is now test _1: Wrong Answer"))
+        assertTrue(refused, refused.contains("not the sum"))
+        assertEquals("1\n25 1\n", File(root, "tasks/a_sum/tests/_1.in").readText().replace("\r\n", "\n"))
+        kept()
+        File(root, "tasks/a_sum/interactor.cpp").delete()
+        write(File(root, "tasks/a_sum/brute.cpp"), brute)
+        write(main, solved)
+        if (!windows) {
+            // The run that tells whether a solution is in time has no other test beside it, and no
+            // other such run. The solution sees to it itself: every run of it leaves a file for as
+            // long as it runs. The first run of each of the tests 1 to 3, the first tests of three
+            // workers, takes too long; the run that follows looks for a while for the file of
+            // another run, and fails if there is one. The other tests take long enough to be seen
+            val watched = File(root, "watched")
+            val running = File(watched, "running")
+            val place = watched.path.replace('\\', '/')
+            write(main, "#include <chrono>\n#include <filesystem>\n#include <fstream>\n#include <iostream>\n#include <string>\n" +
+                "#include <thread>\n#include <unistd.h>\nnamespace fs = std::filesystem;\nint main() {\n    int t;\n    long long a, b;\n" +
+                "    std::cin >> t >> a >> b;\n    fs::path here = \"$place\";\n" +
+                "    fs::path mine = here / \"running\" / std::to_string(getpid());\n    std::ofstream(mine).close();\n" +
+                "    fs::path first = here / (\"first\" + std::to_string(a));\n    if (a > 3) {\n" +
+                "        std::this_thread::sleep_for(std::chrono::milliseconds(30));\n    } else if (!fs::exists(first)) {\n" +
+                "        std::ofstream(first).close();\n        std::this_thread::sleep_for(std::chrono::milliseconds(1700));\n    } else {\n" +
+                "        auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(300);\n" +
+                "        while (std::chrono::steady_clock::now() < until) {\n" +
+                "            for (const auto& other : fs::directory_iterator(here / \"running\")) {\n" +
+                "                if (other.path() != mine) {\n                    return 9;\n                }\n            }\n" +
+                "            std::this_thread::sleep_for(std::chrono::milliseconds(10));\n        }\n" +
+                "        std::ofstream(here / (\"alone\" + std::to_string(a))).close();\n    }\n" +
+                "    fs::remove(mine);\n    std::cout << a + b << \"\\n\";\n}\n")
+            generator("    if (number == 60) {\n        return 7;\n    }\n")
+            val threeWorkers = mapOf("CHELPER_STRESS_WORKERS" to "3")
+            for (asked in listOf(threeWorkers, threeWorkers + mapOf("CHELPER_STRESS_SERVE" to "0"))) {
+                watched.deleteRecursively()
+                assertTrue(running.mkdirs())
+                val waited = stress(asked)
+                assertTrue(waited, waited.contains("The generator failed on test 60: exit code 7"))
+                assertFalse(waited, waited.contains("exit code 9"))
+                assertFalse(File(root, "tasks/a_sum/tests/_1.in").exists())
+                assertEquals(waited, listOf("alone1", "alone2", "alone3"), watched.list().orEmpty().filter { it.startsWith("alone") }.sorted())
+            }
+            watched.deleteRecursively()
+            write(main, solved)
+        }
         // As many workers as were asked for: with several the thirteenth test fails while the second,
         // which fails too, is still being made; one worker comes to the second first
         generator("    if (number == 2) {\n        std::this_thread::sleep_for(std::chrono::seconds(10));\n        return 7;\n    }\n" +
@@ -590,8 +655,24 @@ class CppTaskTest : JavaCodeInsightFixtureTestCase() {
             // A run that is stopped takes along the programs it has started and the directory of its
             // files. It is the tester that is stopped, as the IDE stops it: the script that started
             // it does not pass a signal on.
-            generator("")
-            for (asked in listOf(emptyMap(), mapOf("CHELPER_STRESS_SERVE" to "0"))) {
+            // Stopped at any moment, and stopped while a program is in the middle of a test, with
+            // something it has started itself: the generator of the fortieth test starts a program
+            // that goes on, says so in a file and goes on as well. (It starts one as a copy only: a
+            // program that is started for a test is stopped by itself, without what it has started.)
+            val unserved = mapOf("CHELPER_STRESS_SERVE" to "0")
+            for ((asked, amid) in listOf(emptyMap<String, String>() to false, unserved to false, emptyMap<String, String>() to true, unserved to true)) {
+            File(seen).delete()
+            if (amid) {
+                write(File(root, "tasks/a_sum/stress.cpp"),
+                    "#include <chrono>\n#include <cstdlib>\n#include <fstream>\n#include <iostream>\n#include <thread>\n#include <unistd.h>\n" +
+                        "int main(int, char** argv) {\n    long long number = std::atoll(argv[1]);\n    if (number == 40) {\n" +
+                        "        if (std::getenv(\"CHELPER_SERVED\") != nullptr && fork() == 0) {\n            execlp(\"sleep\", \"sleep\", \"100\", (char*) nullptr);\n            _exit(1);\n        }\n" +
+                        "        std::ofstream(\"$seen\") << \"there\" << std::endl;\n" +
+                        "        std::this_thread::sleep_for(std::chrono::seconds(100));\n    }\n" +
+                        "    std::cout << 1 << \"\\n\" << number << \" 1\\n\";\n}\n")
+            } else {
+                generator("")
+            }
             val configuration = RustSupport.configuration(project, "a_sum", false).configuration as RustTaskConfiguration
             val builder = ProcessBuilder(configuration.cargoCommand(workspace, true)).directory(root).redirectErrorStream(true)
             builder.environment()["CHELPER_STRESS"] = "1"
@@ -602,8 +683,16 @@ class CppTaskTest : JavaCodeInsightFixtureTestCase() {
             val said = StringBuffer()
             // read by another thread: a tester that says nothing is not waited for for ever
             val reading = java.util.concurrent.CompletableFuture.runAsync {
-                while (!said.contains("tests passed in")) {
-                    said.append(lines.readLine() ?: break).append('\n')
+                if (amid) {
+                    // until the generator is where it stays, with what it started
+                    while (process.isAlive && !(File(seen).exists() && (asked.isNotEmpty() ||
+                            process.toHandle().descendants().anyMatch { it.info().command().orElse("").endsWith("sleep") }))) {
+                        Thread.sleep(50)
+                    }
+                } else {
+                    while (!said.contains("tests passed in")) {
+                        said.append(lines.readLine() ?: break).append('\n')
+                    }
                 }
             }
             try {
@@ -612,8 +701,14 @@ class CppTaskTest : JavaCodeInsightFixtureTestCase() {
                 process.toHandle().descendants().forEach { it.destroyForcibly() }
                 process.destroyForcibly()
             }
-            assertTrue(said.toString(), said.contains("tests passed in"))
             val started = process.toHandle().descendants().toList()
+            if (amid) {
+                assertTrue("$started", File(seen).exists())
+                assertTrue("what the generator started: $started",
+                    asked.isNotEmpty() || started.any { it.info().command().orElse("").endsWith("sleep") })
+            } else {
+                assertTrue(said.toString(), said.contains("tests passed in"))
+            }
             // (programs that are started for every test are there for a moment each)
             assertTrue("the tester and the programs of the task: $started", started.size >= (if (asked.isEmpty()) 3 else 1))
             val tester = started.filter { it.info().command().orElse("").contains("chelper_tester") }
@@ -636,6 +731,7 @@ class CppTaskTest : JavaCodeInsightFixtureTestCase() {
             assertFalse(said.toString() + rest, (said.toString() + rest).contains("Generated test"))
             assertFalse(File(root, "tasks/a_sum/tests/_1.in").exists())
             }
+            File(seen).delete()
         }
     }
 

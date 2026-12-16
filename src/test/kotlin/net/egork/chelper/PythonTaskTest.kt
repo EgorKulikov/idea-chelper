@@ -663,6 +663,76 @@ class PythonTaskTest : JavaCodeInsightFixtureTestCase() {
     }
 
     /**
+     * So does one that is cancelled while a program is in the middle of a test: the generator, or the solution,
+     * never ends on test 2, and leaves a file to say that it is there. Where the programs are asked it has
+     * started a program of its own by then, which is stopped with it: the copy that runs a test is stopped
+     * with everything it has started. A program that is started for the test is stopped alone, so that one
+     * starts nothing here. The task has a minute for a test: nothing is stopped for the time it takes.
+     */
+    fun testStressRunIsStoppedInTheMiddleOfATest() {
+        val tested = stressed(task.replace("\"timeLimit\": 1000", "\"timeLimit\": 60000")) ?: return
+        if (!tested.asked) {
+            return
+        }
+        val marker = File(tested.directory, "stuck")
+        for (program in listOf("stress", "main")) {
+            for (way in listOf<Map<String, String>>(emptyMap(), tested.started)) {
+                // what the file says is the program that is to be gone: the one that was started, or the one
+                // that is at the test itself
+                val there = if (way.isEmpty()) "subprocess.Popen([\"sleep\", \"100\"]).pid" else "os.getpid()"
+                fun stuck(condition: String) = tested.lines("if $condition:", "    import os", "    import subprocess",
+                    "    import time", "    here = os.path.dirname(os.path.abspath(__file__))",
+                    "    with open(os.path.join(here, \"stuck.new\"), \"w\") as file:", "        file.write(str($there))",
+                    "    os.replace(os.path.join(here, \"stuck.new\"), os.path.join(here, \"stuck\"))", "    time.sleep(100)")
+                // the generator never fails
+                tested.write("stress", "import sys\n" + (if (program == "stress") stuck("sys.argv[1] == \"2\"") else "") +
+                    "print(sys.argv[1], 1)\n")
+                tested.write("main", "a, b = map(int, input().split())\n" + (if (program == "main") stuck("a == 2") else "") +
+                    "print(a + b)\n")
+                marker.delete()
+                val temporary = java.nio.file.Files.createTempDirectory("chelper-stop").toFile()
+                val builder = ProcessBuilder(tested.command).directory(root).redirectErrorStream(true)
+                builder.environment().putAll(mapOf("CHELPER_STRESS" to "1", "TMPDIR" to temporary.path) + way)
+                val process = builder.start()
+                var started = emptyList<ProcessHandle>()
+                try {
+                    process.outputStream.close()
+                    val printed = Printed(process)
+                    val began = System.nanoTime()
+                    while (!marker.isFile && process.isAlive && TimeUnit.NANOSECONDS.toSeconds(System.nanoTime() - began) < 120) {
+                        Thread.sleep(50)
+                    }
+                    assertTrue("$program $way: ${printed.text()}", marker.isFile && process.isAlive)
+                    fun scratch() = temporary.listFiles()!!.filter { it.name.startsWith("chelper_") }
+                    assertEquals(printed.text(), 1, scratch().size)
+                    val waited = marker.readText().trim().toLong()
+                    started = process.descendants().collect(java.util.stream.Collectors.toList())
+                    assertTrue("$program $way: $waited is not among ${started.map { it.pid() }}", started.any { it.pid() == waited })
+                    // SIGTERM, to the tool itself: what the IDE sends a run that is cancelled
+                    process.destroy()
+                    val told = System.nanoTime()
+                    while ((process.isAlive || !started.all { gone(it) }) && TimeUnit.NANOSECONDS.toSeconds(System.nanoTime() - told) < 20) {
+                        Thread.sleep(50)
+                    }
+                    assertFalse("$program $way: the tool is still there", process.isAlive)
+                    assertEquals("$program $way: still there", emptyList<Long>(), started.filter { !gone(it) }.map { it.pid() })
+                    assertTrue("ended with ${process.exitValue()}", process.exitValue() != 0)
+                    assertEquals(emptyList<File>(), scratch())
+                    val whole = printed.whole()
+                    assertEquals(whole, emptyList<File>(), tested.kept())
+                    assertFalse(whole, whole.contains("Generated test"))
+                } finally {
+                    stop(process)
+                    // what the tool has left, if it has: it would be there for a hundred seconds
+                    started.forEach { it.destroyForcibly() }
+                    temporary.deleteRecursively()
+                    marker.delete()
+                }
+            }
+        }
+    }
+
+    /**
      * CHELPER_STRESS_WORKERS is taken notice of: the generator takes ten seconds to fail on test 2, and
      * fails at once on test 13, which is the test of another worker however many there are (11 is divided by
      * no number of them from 2 to 10). Several workers come to test 13 while one of them is at test 2; one
@@ -979,8 +1049,9 @@ class PythonTaskTest : JavaCodeInsightFixtureTestCase() {
      * run. That is seen by the solution itself: every run of it leaves a file in a directory for as long as it
      * runs. The first run of each of the tests 1 to 3, the first tests of the three workers, takes too long,
      * as a copy of the program that is asked or started among the others, so each of them is run once more;
-     * and that run looks, for as long as it takes, for the file of another run, and fails if it sees one. The
-     * other tests take long enough to be seen. With the three waiting for each other and for nobody else, the
+     * and that run looks, for as long as it takes, for the file of another run, and fails if it sees one. (It
+     * takes a third of a second by the clock, however long a sleep is where it is run: a count of short sleeps
+     * took more than the second the task has.) The other tests take long enough to be seen. With the three waiting for each other and for nobody else, the
      * second and the third would be run at the same time; and with the rest not waiting for them, the worker
      * that is done first would run its next tests beside them.
      */
@@ -990,7 +1061,8 @@ class PythonTaskTest : JavaCodeInsightFixtureTestCase() {
         tested.write("main", tested.lines("import os", "import sys", "import time", "a, b = map(int, input().split())",
             "here = os.path.dirname(os.path.abspath(__file__))", "mine = os.path.join(here, \"running\", str(os.getpid()))",
             "open(mine, \"w\").close()", "if a > 3:", "    time.sleep(0.03)", "elif not os.path.exists(os.path.join(here, \"first%d\" % a)):",
-            "    open(os.path.join(here, \"first%d\" % a), \"w\").close()", "    time.sleep(1.2)", "else:", "    for _ in range(30):",
+            "    open(os.path.join(here, \"first%d\" % a), \"w\").close()", "    time.sleep(1.2)", "else:", "    began = time.monotonic()",
+            "    while time.monotonic() - began < 0.3:",
             "        if os.listdir(os.path.dirname(mine)) != [os.path.basename(mine)]:", "            sys.exit(9)",
             "        time.sleep(0.01)", "    open(os.path.join(here, \"alone%d\" % a), \"w\").close()", "os.remove(mine)",
             "print(a + b)"))
@@ -1003,6 +1075,41 @@ class PythonTaskTest : JavaCodeInsightFixtureTestCase() {
             assertFalse(alone, alone.contains("exit code 9"))
             assertTrue("a solution was run once more, with nothing beside it",
                 tested.directory.listFiles()!!.any { it.name.startsWith("alone") })
+        }
+    }
+
+    /**
+     * A stress run of a task with an interactor: the tests are run one after another, whatever is said of
+     * workers, and the programs are started for every test, none of them asked (see COPY). The interactor
+     * sends the two numbers of the test one by one and wants the next number after the first and the sum
+     * after the second. A solution that is right comes to the test the generator gives up at; one that is
+     * wrong on test 7 has that test kept, with what the interactor said of it, and no answer: there is no
+     * brute. Without an interactor there is nobody to talk to the solution, and that is said.
+     */
+    fun testStressOfAnInteractiveTask() {
+        val tested = stressed(task.replace("\"interactive\": false", "\"interactive\": true")) ?: return
+        val three = mapOf("CHELPER_STRESS_WORKERS" to "3")
+        val none = tested.stress()
+        assertTrue(none, none.contains("An interactive task needs an interactor to be stress tested"))
+        tested.write("interactor", tested.lines("import sys", "a, b = map(int, open(sys.argv[1]).read().split())",
+            "print(a, flush=True)", "if int(input()) != a + 1:", "    sys.exit(\"not the next number\")",
+            "print(b, flush=True)", "if int(input()) != a + b:", "    sys.exit(\"not the sum\")"))
+        val right = tested.lines("import sys", "if $COPY:", "    sys.exit(9)", "a = int(input())", "print(a + 1, flush=True)",
+            "b = int(input())", "print(a + b, flush=True)")
+        tested.write("main", right)
+        for (way in listOf<Map<String, String>>(emptyMap(), three)) {
+            val passed = tested.stress(way)
+            tested.assertGaveUp(passed)
+            // one worker: it comes to every test in its turn
+            assertTrue(passed, passed.contains("The generator failed on test 20: exit code 7"))
+        }
+        tested.write("main", right.replace("print(a + b, flush=True)", "print(a + b + (a == 7), flush=True)"))
+        for (way in listOf<Map<String, String>>(emptyMap(), three)) {
+            val wrong = tested.stress(way)
+            assertTrue(wrong, wrong.contains("Generated test 7 failed and is now test _1: Wrong Answer (not the sum)"))
+            assertFalse(wrong, wrong.contains("in the stress run only") || wrong.contains("The generator failed"))
+            assertEquals(listOf("_1.in"), tested.kept().map { it.name })
+            assertEquals("7 1\n", File(tested.directory, "tests/_1.in").readText().replace("\r\n", "\n"))
         }
     }
 

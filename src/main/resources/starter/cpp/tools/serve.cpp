@@ -9,6 +9,8 @@
 // runs the test and ends as it would have. So every test is run by a program that has run no
 // other, from its first step: a generator of random numbers that is a global and takes its seed
 // from the clock has another seed in every test, and nothing is left in a global for the next one.
+// (A seed taken from an address, of a variable or of what was allocated, is the same in every copy
+// of one program: they are copies. The number of the test or the clock is a seed that differs.)
 // A copy has CHELPER_SERVED in its environment, should it ever need to know.
 //
 // The fields of a request are separated by tabs:

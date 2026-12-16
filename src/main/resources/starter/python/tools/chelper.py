@@ -1193,15 +1193,19 @@ def kill_tree(process, reaped=False):
     job = getattr(process, "job", None)
     known = process.returncode is not None
     its_copy = getattr(process, "copy", None)
-    if its_copy and not known and os.name != "nt":
+    if its_copy and process.returncode != 0 and os.name != "nt":
         # A program that is asked, with a copy at a test, see Server: the copy is in a group of its own
-        # and is stopped by the program when that is told to end, which it was if it could be. Here it
-        # did not: its copy is stopped by its number, which is the copy's for as long as the program
-        # has not taken notice of its end
+        # and is stopped by the program when that is told to end, which it was if it could be. One that
+        # has ended with 0 has done so, and has taken notice of the end of its copy: the number may be
+        # another program's by now. Here it did not, or has ended some other way, by itself or stopped
+        # by someone else: its copy is stopped by its number, which is the copy's for as long as the
+        # program has not taken notice of its end, and a program that is no more never does. Once: the
+        # copy is forgotten with that
         try:
             os.killpg(its_copy, signal.SIGKILL)
         except OSError:
             pass
+        process.copy = None
     try:
         if not apart:
             pass
@@ -2742,7 +2746,7 @@ class Worker:
         # what the copy said as it failed, see Server: the run alone, if it passes, says nothing of it
         kept = task.scratch / ("asked_" + role + ".err")
         said = first_lines(read_file(kept) or "").strip() if why == "failed" else ""
-        told = ".\nWhat it said there:\n" + said if said else ""
+        said_there = ".\nWhat it said there:\n" + said if said else ""
         if role == "stress":
             self.input, self.answer = self.again_alone[:2]
             if self.answer.exists():
@@ -2762,7 +2766,7 @@ class Worker:
             if why in BLAMELESS:
                 return self.alone(number, made=True)
             part = "The generator" if role == "stress" else "brute.py"
-            return "%s failed on test %d%s %s%s" % (part, number, ended_with(code), ONLY_ONCE, told)
+            return "%s failed on test %d%s %s%s" % (part, number, ended_with(code), ONLY_ONCE, said_there)
         # Beside the others, at once: a failure that is known is not kept back by a test of another
         # worker that takes minutes. Only where it is the time that is in question does it wait for
         # them, see solved
@@ -2778,19 +2782,19 @@ class Worker:
             # what a checker ends with, if not with 0, is its verdict
             kind, wrong = Verdict.WRONG_ANSWER, "checker.py did not accept the output" + ended_with(code)
         elif why == "wrong":
-            kind, wrong, told = Verdict.WRONG_ANSWER, "the output was not accepted", ""
+            kind, wrong, said_there = Verdict.WRONG_ANSWER, "the output was not accepted", ""
             if difference:
                 wrong += " (%s)" % difference
         elif why == "printed":
-            kind, wrong, told = Verdict.RUNTIME_ERROR, TOO_MUCH, ""
+            kind, wrong, said_there = Verdict.RUNTIME_ERROR, TOO_MUCH, ""
         else:
-            kind, wrong, told = Verdict.RUNTIME_ERROR, "the solution failed" + ended_with(code), ""
+            kind, wrong, said_there = Verdict.RUNTIME_ERROR, "the solution failed" + ended_with(code), ""
             # what it said as it died is shown with the verdict, as it is of a solution started alone
             try:
                 shutil.copyfile(kept, task.scratch / "solution.err")
             except OSError:
                 pass
-        return Verdict(kind, "%s %s%s" % (wrong, ONLY_ONCE, told), verdict.milliseconds), printed
+        return Verdict(kind, "%s %s%s" % (wrong, ONLY_ONCE, said_there), verdict.milliseconds), printed
 
     def confirmed(self, number, verdict, printed):
         """A test has failed with the solution started for it alone: what is told of it. Its answer may
@@ -3317,7 +3321,7 @@ def serve(role, program):
         return os.waitpid(pid, 0)[1] if status is None else status
 
     # as the program has it when it is started: a copy is given that back
-    told = _signal.signal(term, end)
+    as_started = _signal.signal(term, end)
     if death is not None:
         # A tool that was killed outright tells nobody: the system is asked to tell this program to end
         # then, as the tool would have. (Not to kill it: its copy would be left, or, killed with it
@@ -3385,7 +3389,7 @@ def serve(role, program):
                         pass
                     signal.set_wakeup_fd(-1)
                     _signal.signal(child, default)
-                    _signal.signal(term, default if told is None else told)
+                    _signal.signal(term, default if as_started is None else as_started)
                     _signal.pthread_sigmask(restore, held)
                     os.close(woken)
                     os.close(wake)

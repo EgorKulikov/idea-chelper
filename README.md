@@ -550,8 +550,10 @@ is offered in a notification, once for a version of the plugin's files (*Not now
     copies the modules of the standard library that the program imports at its very top, before any
     other statement. A Python program that cannot be ended as a copy the way an interpreter ends it
     (one with a `__del__`, or that leaves a thread running), or that has a module named as one of
-    Python's own, is started for every test instead. Some ten times as
-    many small tests a second for C++, some fifty times for Python. A test that does not pass is run
+    Python's own, is started for every test instead. Several times as many small tests are run in
+    a second that way, in both languages (four to six times with ten workers where it was
+    measured). A seed taken from an address is the same in every copy of one program, unlike one
+    taken from the clock or from the number of the test. A test that does not pass is run
     once more, each program started for it alone, and that run is shown and kept. It is the same
     test, what the generator printed (unless it is the generator that failed, which is then run
     anew). One the solution was too slow for is run again with the other workers waiting, so that
@@ -666,8 +668,9 @@ Visual Studio on Windows.
     interactor of the task is chosen in *New Task* and *Edit Task*, see
     [Interactive and "run twice" tasks](#interactive-and-run-twice-tasks).
   - `stress.cpp` prints a test, given its number; *Stress Test* runs the solution on such tests until one
-    fails and keeps that one as a test. Ten are run at a time, and where a program can be copied as it
-    runs the programs are not started for every test, see `CHELPER_STRESS` under
+    fails and keeps that one as a test. Ten are run at a time (fewer on a machine with fewer cores),
+    and where a program can be copied as it runs the programs are not started for every test, see
+    `CHELPER_STRESS` under
     [What a workspace provides](#what-a-workspace-provides).
   - `extra_tests.cpp` prints tests that are run after the ones in files every time, a maximal test for
     instance: started with no arguments it says how many it has, with a number it prints that one.

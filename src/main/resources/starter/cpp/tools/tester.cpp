@@ -650,6 +650,15 @@ static std::string made_scratch;
 
 extern char** environ;
 
+/// How a program that a signal ended is told of.
+static std::string signal_told(int number) {
+    const char* name = number == SIGSEGV ? " (segmentation fault)"
+                       : number == SIGABRT ? " (aborted)"
+                       : number == SIGFPE ? " (arithmetic error)"
+                       : number == SIGKILL ? " (killed)" : "";
+    return "signal " + std::to_string(number) + name;
+}
+
 /// The signals that stop the tester are blocked in every thread of it and taken by a thread that
 /// does nothing else, see main: that one can wait for a program that is being started to be
 /// written down, which a signal handler, run in whatever thread at whatever moment, cannot.
@@ -1059,11 +1068,7 @@ public:
                 forget();
                 if (WIFSIGNALED(status)) {
                     int number = WTERMSIG(status);
-                    const char* name = number == SIGSEGV ? " (segmentation fault)"
-                                       : number == SIGABRT ? " (aborted)"
-                                       : number == SIGFPE ? " (arithmetic error)"
-                                       : number == SIGKILL ? " (killed)" : "";
-                    description = "signal " + std::to_string(number) + name;
+                    description = signal_told(number);
                     exit_code = 128 + number;
                 } else {
                     exit_code = WEXITSTATUS(status);
@@ -1101,9 +1106,6 @@ public:
             ::kill(group ? -process : process, SIGKILL);
         }
     }
-
-    /// The number of the program, which is the number of its group if it is one.
-    pid_t number() const { return process; }
 
     bool started = false;
     bool finished = false;
@@ -3436,6 +3438,10 @@ public:
                     know(-1);
                     if (how != nullptr) {
                         *how = said.compare(0, 7, "failed ") == 0 ? said.substr(7) : said;
+                        if (how->compare(0, 7, "signal ") == 0 && std::atoi(how->c_str() + 7) > 0) {
+                            // named as that of a program started for the test is
+                            *how = signal_told(std::atoi(how->c_str() + 7));
+                        }
                     }
                     return FAILED;
                 }
@@ -3505,6 +3511,11 @@ private:
         known = copy;
         if (copy > 0) {
             running_programs.push_back(-copy);
+            if (halting) {
+                // the tester is being stopped, and has stopped what it knew of already: this one
+                // came after, and nobody would stop it
+                ::kill(-copy, SIGKILL);
+            }
         }
     }
 
@@ -3684,19 +3695,22 @@ static std::optional<Failed> served_test(const Task& worker, Served& served, lon
     if (alone.kind != Verdict::OK && asked_brute) {
         // The answer is that of the brute as a copy: it is made once more by the brute started for
         // the test. If it is another, it is the brute that does not do the same thing every time,
-        // and the solution is looked at against the answer made now, which is the one that is kept
+        // and what the solution printed is looked at against the answer made now, which is the one
+        // that is kept. The solution is not run for it once more: a run that failed otherwise has
+        // failed whatever the answer
         std::optional<std::string> before = read_file(answer);
         fresh(answer);
         std::string problem = produce({worker.brute}, Stream::file(input), answer, 600000);
         if (!problem.empty()) {
             return Failed::not_made("brute.cpp failed on test " + test + ": " + problem);
         }
-        if (read_file(answer) != before) {
-            fresh(output);
-            alone = run_test(worker, input, answer, output);
-            if (alone.kind == Verdict::OK) {
+        if (read_file(answer) != before && alone.kind == Verdict::WRONG_ANSWER) {
+            Verdict judged = check(worker, input, answer, output);
+            if (judged.kind == Verdict::OK) {
                 return Failed::not_made("brute.cpp printed another answer on test " + test + " " + NOT_AGAIN);
             }
+            alone.kind = judged.kind;
+            alone.message = judged.message;
         }
     }
     if (alone.kind != Verdict::OK) {

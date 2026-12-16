@@ -536,6 +536,19 @@ is offered in a notification, once for a version of the plugin's files (*Not now
     keeps between tests, a static say, which it does not on the judge: a test that fails among the
     others and passes alone is reported as such. `CHELPER_STRESS_SERVE=0` has every program started
     for every test.
+    The testers of C++ and Python projects take the same two variables and run ten tests at a time
+    as well, but never keep a program from one test to the next: where the system can copy a running
+    program (fork: Linux, macOS, WSL), each program of the task is started once and makes a copy of
+    itself for every test, and the copy runs the test and ends. Nothing in a task or a template has
+    to be written for it. For C++ that is `tools/serve.cpp`, which the build links into every
+    program of a task (never into a submission) and which does nothing unless `CHELPER_SERVE` is
+    set; for Python it is `python tools/chelper.py serve <part> <program>`, which also imports what
+    the program imports at its top once and for all its copies. Some ten times as many small tests a
+    second for C++, some fifty times for Python. A test that does not pass is run once more, the
+    same test, each program started for it alone, and that run is shown and kept; one that failed
+    for its time or memory among the others and passes alone is no failure. A task with an
+    interactor is run one test at a time by programs started for each, and so is every Python task
+    on Windows; a C++ task on Windows is run by ten workers that start the programs for every test.
   - `CHELPER_PROGRAMS` (Rust only): the plugin has built the task itself, with the arguments the tester
     gives to cargo, shown that build in the Build window, and names the programs it left:
     `<name>=<file>` separated by commas, a name being the name of a program of the task (`a_sum`,
@@ -641,7 +654,9 @@ Visual Studio on Windows.
     interactor of the task is chosen in *New Task* and *Edit Task*, see
     [Interactive and "run twice" tasks](#interactive-and-run-twice-tasks).
   - `stress.cpp` prints a test, given its number; *Stress Test* runs the solution on such tests until one
-    fails and keeps that one as a test.
+    fails and keeps that one as a test. Ten are run at a time, and where a program can be copied as it
+    runs the programs are not started for every test, see `CHELPER_STRESS` under
+    [What a workspace provides](#what-a-workspace-provides).
   - `extra_tests.cpp` prints tests that are run after the ones in files every time, a maximal test for
     instance: started with no arguments it says how many it has, with a number it prints that one.
   - `brute.cpp`, a slow solution that is right, gives the answers of the tests the two above print.

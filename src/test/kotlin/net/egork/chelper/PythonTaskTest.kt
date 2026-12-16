@@ -301,6 +301,22 @@ class PythonTaskTest : JavaCodeInsightFixtureTestCase() {
         assertEquals("0\n", File(root, "tasks/a_sum/tests/_1.ans").readText().replace("\r\n", "\n"))
         File(root, "tasks/a_sum/tests/_1.in").delete()
         File(root, "tasks/a_sum/tests/_1.ans").delete()
+        // the same whether the programs are started once and asked for test after test, which is what
+        // was done above where the system can, by one worker, or started for every test
+        for (asked in listOf(mapOf("CHELPER_STRESS_WORKERS" to "1"), mapOf("CHELPER_STRESS_SERVE" to "0"))) {
+            val again = run(mapOf("CHELPER_STRESS" to "1") + asked, false)
+            assertTrue(again, again.contains("Generated test 5 failed and is now test _1: Wrong Answer"))
+            assertEquals("1\n5 1\n", File(root, "tasks/a_sum/tests/_1.in").readText().replace("\r\n", "\n"))
+            assertEquals("0\n", File(root, "tasks/a_sum/tests/_1.ans").readText().replace("\r\n", "\n"))
+            File(root, "tasks/a_sum/tests/_1.in").delete()
+            File(root, "tasks/a_sum/tests/_1.ans").delete()
+        }
+        // a generator that fails is told of as it is when it is started for the test alone
+        File(root, "tasks/a_sum/stress.py").writeText("import sys\nassert sys.argv[1] != '3'\nprint(1)\nprint(sys.argv[1], 1)\n")
+        File(root, "tasks/a_sum/brute.py").writeText("input()\na, b = map(int, input().split())\nprint(a + b)\n")
+        val unmade = run(mapOf("CHELPER_STRESS" to "1"), false)
+        assertTrue(unmade, unmade.contains("The generator failed on test 3: exit code 1"))
+        assertFalse(File(root, "tasks/a_sum/tests/_1.in").exists())
         File(root, "tasks/a_sum/brute.py").delete()
         File(root, "tasks/a_sum/stress.py").delete()
         RustTaskSettings.createPart(workspace, "a_sum", "stress")

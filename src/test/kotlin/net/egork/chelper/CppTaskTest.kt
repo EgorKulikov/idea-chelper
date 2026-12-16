@@ -278,6 +278,26 @@ class CppTaskTest : JavaCodeInsightFixtureTestCase() {
         assertEquals("0\n", File(root, "tasks/a_sum/tests/_1.ans").readText().replace("\r\n", "\n"))
         File(root, "tasks/a_sum/tests/_1.in").delete()
         File(root, "tasks/a_sum/tests/_1.ans").delete()
+        // the same whether the programs are started once and asked for test after test, which is what
+        // was done above where the system can, by one worker, or started for every test
+        for (asked in listOf(mapOf("CHELPER_STRESS_WORKERS" to "1"), mapOf("CHELPER_STRESS_SERVE" to "0"))) {
+            val again = run(mapOf("CHELPER_STRESS" to "1") + asked, false)
+            assertTrue(again, again.contains("Generated test 5 failed and is now test _1: Wrong Answer"))
+            assertEquals("1\n5 1\n", File(root, "tasks/a_sum/tests/_1.in").readText().replace("\r\n", "\n"))
+            assertEquals("0\n", File(root, "tasks/a_sum/tests/_1.ans").readText().replace("\r\n", "\n"))
+            File(root, "tasks/a_sum/tests/_1.in").delete()
+            File(root, "tasks/a_sum/tests/_1.ans").delete()
+        }
+        // a generator that fails is told of as it is when it is started for the test alone; and what a
+        // solution has in its globals is not there for the next test, each is run by a program of its own
+        File(root, "tasks/a_sum/stress.cpp").writeText("#include <iostream>\n#include <cstdlib>\nint main(int, char** argv) {\n" +
+            "    if (std::atoi(argv[1]) == 40) {\n        return 7;\n    }\n" +
+            "    std::cout << 1 << \"\\n\" << argv[1] << \" 1\\n\";\n}\n")
+        File(root, "tasks/a_sum/brute.cpp").writeText("#include <iostream>\nint runs = 0;\nint main() {\n    int t;\n    long long a, b;\n" +
+            "    std::cin >> t >> a >> b;\n    std::cout << (runs++ > 0 ? 0 : a + b) << \"\\n\";\n}\n")
+        val unmade = run(mapOf("CHELPER_STRESS" to "1"), false)
+        assertTrue(unmade, unmade.contains("The generator failed on test 40: exit code 7"))
+        assertFalse(File(root, "tasks/a_sum/tests/_1.in").exists())
         File(root, "tasks/a_sum/brute.cpp").delete()
         File(root, "tasks/a_sum/stress.cpp").delete()
         RustTaskSettings.createPart(workspace, "a_sum", "stress")

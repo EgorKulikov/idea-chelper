@@ -62,6 +62,19 @@ function(chelper_quiet PROGRAM)
     endif()
 endfunction()
 
+# Where a program can be copied as it runs (fork), tools/serve.cpp has a stress run start the programs
+# of a task once and ask each for one test after another, instead of starting them for every test.
+# It is linked into them, and the tester is told that it is.
+if(NOT WIN32 AND EXISTS ${CMAKE_SOURCE_DIR}/tools/serve.cpp)
+    add_library(chelper_serve OBJECT tools/serve.cpp)
+    target_compile_definitions(chelper_tester PRIVATE CHELPER_SERVES)
+endif()
+function(chelper_serve PROGRAM)
+    if(TARGET chelper_serve)
+        target_sources(${PROGRAM} PRIVATE $<TARGET_OBJECTS:chelper_serve>)
+    endif()
+endfunction()
+
 # The programs of the task in DIRECTORY, called PROGRAM and PROGRAM_<part>. The list of the part
 # programs is left in CHELPER_PART_TARGETS.
 function(chelper_programs PROGRAM DIRECTORY)
@@ -70,6 +83,7 @@ function(chelper_programs PROGRAM DIRECTORY)
     target_compile_definitions(${PROGRAM} PRIVATE LOCAL)
     target_include_directories(${PROGRAM} PRIVATE ${CHELPER_LIBRARY})
     chelper_quiet(${PROGRAM})
+    chelper_serve(${PROGRAM})
     set(PART_TARGETS)
     file(GLOB PARTS ${DIRECTORY}/*.cpp)
     foreach(SOURCE ${PARTS})
@@ -78,6 +92,7 @@ function(chelper_programs PROGRAM DIRECTORY)
             add_executable(${PROGRAM}_${PART} ${SOURCE})
             target_include_directories(${PROGRAM}_${PART} PRIVATE ${CHELPER_LIBRARY})
             chelper_quiet(${PROGRAM}_${PART})
+            chelper_serve(${PROGRAM}_${PART})
             list(APPEND PART_TARGETS ${PROGRAM}_${PART})
         endif()
     endforeach()

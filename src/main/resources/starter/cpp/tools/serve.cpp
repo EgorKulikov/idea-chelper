@@ -33,6 +33,7 @@
 #include <cstdio>
 #include <cstring>
 #include <fcntl.h>
+#include <poll.h>
 #include <signal.h>
 #ifdef __linux__
 #include <sys/prctl.h>
@@ -84,14 +85,44 @@ bool chelper_request(char* line, size_t size, bool* whole) {
     }
 }
 
-/// Has the descriptor `standard` be the file; ends the copy if it cannot.
-void chelper_point(int standard, const char* path, int flags) {
-    int file = open(path, flags, 0644);
-    if (file < 0 || dup2(file, standard) < 0) {
-        _exit(126);
-    }
-    if (file != standard) {
-        close(file);
+/// Something is written here when a copy has ended, see chelper_ended: -1 if there is no such pipe.
+int chelper_told[2] = {-1, -1};
+
+void chelper_ended(int) {
+    int kept = errno;
+    char mark = 0;
+    (void) !write(chelper_told[1], &mark, 1);
+    errno = kept;
+}
+
+/// Waits for the copy to end; false if how it ended cannot be told. A program that is no longer
+/// asked anything, the tester being gone without having stopped it, stops its copy and ends: the
+/// copy may be at a test that never ends. (On Linux the system does that by itself, see below.)
+bool chelper_await(pid_t copy, int* status) {
+    while (true) {
+        pid_t ended = waitpid(copy, status, chelper_told[0] < 0 ? 0 : WNOHANG);
+        if (ended == copy) {
+            return true;
+        }
+        if (ended < 0 && errno != EINTR) {
+            return false;
+        }
+        if (ended < 0 || chelper_told[0] < 0) {
+            continue;
+        }
+        // until the copy ends or the other end of the standard input is closed
+        struct pollfd waited[2] = {{0, 0, 0}, {chelper_told[0], POLLIN, 0}};
+        if (poll(waited, 2, 1000) <= 0) {
+            continue;
+        }
+        if (waited[1].revents != 0) {
+            char marks[16];
+            (void) !read(chelper_told[0], marks, sizeof(marks));
+        }
+        if ((waited[0].revents & (POLLHUP | POLLERR | POLLNVAL)) != 0) {
+            kill(copy, SIGKILL);
+            _exit(0);
+        }
     }
 }
 
@@ -106,6 +137,20 @@ __attribute__((constructor(101))) void chelper_serve(int argc, char** argv) {
     // nothing a copy starts is to serve in its turn
     unsetenv("CHELPER_SERVE");
     setenv("CHELPER_SERVED", "1", 1);
+    // the end of a copy is waited for together with the end of the requests, see chelper_await
+    struct sigaction told{}, before{};
+    if (pipe(chelper_told) == 0) {
+        for (int end : chelper_told) {
+            fcntl(end, F_SETFD, FD_CLOEXEC);
+            fcntl(end, F_SETFL, fcntl(end, F_GETFL) | O_NONBLOCK);
+        }
+        told.sa_handler = chelper_ended;
+        sigemptyset(&told.sa_mask);
+        told.sa_flags = SA_RESTART;
+        sigaction(SIGCHLD, &told, &before);
+    } else {
+        chelper_told[0] = chelper_told[1] = -1;
+    }
 #ifdef __linux__
     pid_t server = getpid();
 #endif
@@ -125,38 +170,64 @@ __attribute__((constructor(101))) void chelper_serve(int argc, char** argv) {
                 fields[field] = tab + 1;
             }
         }
+        // The files of the copy are opened here, and the argument looked at: what goes wrong before
+        // the program has run a step is not the program failing
+        char answer[4096 + 128];
+        if (fields[2] != nullptr && fields[2][0] != 0 && (argc < 2 || std::strlen(fields[2]) > std::strlen(argv[1]))) {
+            chelper_say("##chelper lost the argument does not fit\n");
+            continue;
+        }
+        const char* reads = fields[0][0] != 0 ? fields[0] : "/dev/null";
+        const char* prints = fields[1] != nullptr && fields[1][0] != 0 ? fields[1] : "/dev/null";
+        int input = open(reads, O_RDONLY | O_CLOEXEC);
+        int output = input < 0 ? -1 : open(prints, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+        if (output < 0) {
+            std::snprintf(answer, sizeof(answer), "##chelper lost %.4000s could not be opened: %s\n",
+                          input < 0 ? reads : prints, std::strerror(errno));
+            if (input >= 0) {
+                close(input);
+            }
+            chelper_say(answer);
+            continue;
+        }
         pid_t copy = fork();
+        if (copy != 0) {
+            close(input);
+            close(output);
+        }
         if (copy < 0) {
             chelper_say("##chelper lost no copy of the program could be made\n");
             continue;
         }
         if (copy == 0) {
+            if (chelper_told[0] >= 0) {
+                // the copy is the program as it would have been started
+                sigaction(SIGCHLD, &before, nullptr);
+                close(chelper_told[0]);
+                close(chelper_told[1]);
+            }
 #ifdef __linux__
             // it does not outlive the program it is a copy of
             if (prctl(PR_SET_PDEATHSIG, SIGKILL) == 0 && getppid() != server) {
                 _exit(127);
             }
 #endif
-            chelper_point(0, fields[0][0] != 0 ? fields[0] : "/dev/null", O_RDONLY);
-            chelper_point(1, fields[1] != nullptr && fields[1][0] != 0 ? fields[1] : "/dev/null",
-                          O_WRONLY | O_CREAT | O_TRUNC);
+            // dup2 leaves what it makes open in the programs the copy starts
+            if (dup2(input, 0) < 0 || dup2(output, 1) < 0) {
+                _exit(126);
+            }
+            close(input);
+            close(output);
             if (fields[2] != nullptr && fields[2][0] != 0) {
-                if (argc < 2 || std::strlen(fields[2]) > std::strlen(argv[1])) {
-                    _exit(126);
-                }
                 std::strcpy(argv[1], fields[2]);
             }
             // on to main
             return;
         }
-        char answer[64];
         std::snprintf(answer, sizeof(answer), "##chelper pid %ld\n", (long) copy);
         chelper_say(answer);
         int status = 0;
-        pid_t ended;
-        while ((ended = waitpid(copy, &status, 0)) < 0 && errno == EINTR) {
-        }
-        if (ended != copy) {
+        if (!chelper_await(copy, &status)) {
             // how it ended is not known: it is not taken to have ended well
             chelper_say("##chelper lost how the copy ended could not be told\n");
         } else if (WIFEXITED(status) && WEXITSTATUS(status) == 0) {

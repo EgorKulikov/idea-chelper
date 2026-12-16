@@ -110,6 +110,9 @@
 #ifdef __linux__
 #include <sys/prctl.h>
 #endif
+#ifdef __APPLE__
+#include <libproc.h>
+#endif
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -721,6 +724,13 @@ struct Held {
             }
         }
         return resident < 0 ? -1 : (resident + swapped) * 1024;
+#elif defined(__APPLE__)
+        // asked of the system itself: no program is started for it
+        struct rusage_info_v2 usage{};
+        if (proc_pid_rusage(process, RUSAGE_INFO_V2, (rusage_info_t*) &usage) != 0) {
+            return -1;
+        }
+        return (long long) usage.ri_resident_size;
 #else
         // no /proc: ps is asked, which takes its time, so not more often than four times a second
         auto now = std::chrono::steady_clock::now();
@@ -745,10 +755,12 @@ struct Held {
 #endif
     }
 
+#if !defined(__linux__) && !defined(__APPLE__)
 private:
     std::chrono::steady_clock::time_point asked;
     pid_t asked_of = -1;
     long long told = -1;
+#endif
 };
 
 /// A pipe neither end of which is left open in a program the tester starts. In one step: programs are
@@ -3243,6 +3255,91 @@ static std::optional<Failed> stress_test(const Task& worker, long long number) {
     return std::nullopt;
 }
 
+/// The workers of a stress run each run a test at a time, and one of them at times runs a test
+/// alone: with nothing else of the run going on, so that the time it takes is its own and not that
+/// of a machine with ten other things to do. That is how a test the solution was too slow for is
+/// run again. The others end the test they are at and wait. One that waits to be alone is let in
+/// before any new test is begun.
+class Calm {
+public:
+    explicit Calm(int workers) : workers(workers) {}
+
+    /// Whether there is more than one worker: whether a test may have been run among others.
+    bool many() const { return workers > 1; }
+
+    /// Around a test of a worker.
+    void enter() {
+        std::unique_lock<std::mutex> lock(mutex);
+        changed.wait(lock, [&] { return !alone && waiting == 0; });
+        running++;
+    }
+
+    void leave() {
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            running--;
+        }
+        changed.notify_all();
+    }
+
+    /// Around what a worker that is at a test runs alone.
+    class Alone {
+    public:
+        explicit Alone(Calm* calm) : calm(calm) {
+            if (calm == nullptr) {
+                return;
+            }
+            std::unique_lock<std::mutex> lock(calm->mutex);
+            calm->running--;
+            calm->waiting++;
+            calm->changed.notify_all();
+            calm->changed.wait(lock, [&] { return !calm->alone && calm->running == 0; });
+            calm->waiting--;
+            calm->alone = true;
+        }
+
+        ~Alone() {
+            if (calm == nullptr) {
+                return;
+            }
+            {
+                std::lock_guard<std::mutex> lock(calm->mutex);
+                calm->alone = false;
+                calm->running++;
+            }
+            calm->changed.notify_all();
+        }
+
+        Alone(const Alone&) = delete;
+
+    private:
+        Calm* calm;
+    };
+
+private:
+    int workers;
+    std::mutex mutex;
+    std::condition_variable changed;
+    int running = 0, waiting = 0;
+    bool alone = false;
+};
+
+/// As stress_test by a worker among others: a test the solution was too slow for is run once more
+/// alone, and has passed if it is in time then.
+static std::optional<Failed> stress_among(const Task& worker, Calm* calm, long long number) {
+    std::optional<Failed> failed = stress_test(worker, number);
+    if (failed && !failed->made && failed->verdict.kind == Verdict::TIME_LIMIT && calm != nullptr && calm->many()) {
+        Calm::Alone alone(calm);
+        Verdict again = run_test(worker, worker.scratch / "stress.in", worker.scratch / "stress.ans",
+                                 worker.scratch / "stress.out");
+        if (again.kind == Verdict::OK) {
+            return std::nullopt;
+        }
+        return Failed::run(again);
+    }
+    return failed;
+}
+
 #if defined(CHELPER_SERVES) && !defined(_WIN32) && (defined(__GLIBC__) || defined(__APPLE__))
 
 /// A program of the task that is started once for a stress run and asked for one test after
@@ -3269,7 +3366,8 @@ public:
                long long memory, bool watched, std::string* how = nullptr) {
         if (!program) {
             unread.clear();
-            // what it says of itself is not shown: a test that fails is run again, and that is
+            // what it says of itself is not shown: a test that fails is run again, each program
+            // started for it, and what is said then is
             program = std::make_unique<Process>(command, Stream::pipe(), Stream::pipe(), Stream::file("/dev/null"),
                                                 "", true, true);
             if (!program->started) {
@@ -3278,9 +3376,9 @@ public:
             }
         }
         std::string request = input + "\t" + output + "\t" + argument + "\n";
-        if (!write_handle(program->to_input, request.data(), request.size())) {
+        if (!write_handle(program->to_input, request.data(), request.size(), stop)) {
             drop();
-            return LOST;
+            return *stop ? STOPPED : LOST;
         }
         auto started = std::chrono::steady_clock::now();
         pid_t copy = -1;
@@ -3369,6 +3467,7 @@ private:
 /// The programs of a worker that are asked for one test after another.
 struct Served {
     const std::atomic<bool>* stop = nullptr;
+    Calm* calm = nullptr;
     std::unique_ptr<Server> stress, brute, solution, checker;
 
     std::unique_ptr<Server> server(std::vector<std::string> command) const {
@@ -3399,7 +3498,7 @@ static std::optional<Failed> served_test(const Task& worker, Served& served, lon
              output = worker.scratch / "stress.out", said = worker.scratch / "checker.txt";
     if (worker.interaction != Task::CLASSIC || (off != nullptr && std::string(off) == "0") ||
         !sendable(input.string()) || !sendable(answer.string()) || !sendable(output.string())) {
-        return stress_test(worker, number);
+        return stress_among(worker, served.calm, number);
     }
     // Every file is made anew, not written over: a program of an earlier test that something left
     // running would write to the file it has, not to the one of this test
@@ -3420,7 +3519,7 @@ static std::optional<Failed> served_test(const Task& worker, Served& served, lon
         fresh(input);
         fresh(answer);
         fresh(output);
-        std::optional<Failed> failed = stress_test(worker, number);
+        std::optional<Failed> failed = stress_among(worker, served.calm, number);
         if (failed || ran != Server::FAILED) {
             return failed;
         }
@@ -3464,7 +3563,11 @@ static std::optional<Failed> served_test(const Task& worker, Served& served, lon
     // whether a run that passes when it is run again is a failure all the same
     bool counts = true;
     std::error_code unknown;
-    if (ran == Server::TIME || (ran == Server::OK && milliseconds > worker.time_limit)) {
+    // what it printed is looked at first: a run that printed too much is that, however long it took
+    if (ran == Server::PRINTED || (ran != Server::LOST && fs::file_size(output, unknown) > OUTPUT_LIMIT && !unknown)) {
+        found.kind = Verdict::RUNTIME_ERROR;
+        found.message = OUTPUT_OVER;
+    } else if (ran == Server::TIME || (ran == Server::OK && milliseconds > worker.time_limit)) {
         found.kind = Verdict::TIME_LIMIT;
         counts = false;
     } else if (ran == Server::MEMORY) {
@@ -3474,9 +3577,6 @@ static std::optional<Failed> served_test(const Task& worker, Served& served, lon
     } else if (ran == Server::LOST) {
         found.kind = Verdict::RUNTIME_ERROR;
         counts = false;
-    } else if (ran == Server::PRINTED || (ran == Server::OK && fs::file_size(output, unknown) > OUTPUT_LIMIT && !unknown)) {
-        found.kind = Verdict::RUNTIME_ERROR;
-        found.message = OUTPUT_OVER;
     } else if (ran != Server::OK) {
         found.kind = Verdict::RUNTIME_ERROR;
         found.message = how.empty() ? "it ended" : how;
@@ -3503,7 +3603,18 @@ static std::optional<Failed> served_test(const Task& worker, Served& served, lon
         return std::nullopt;
     }
     fresh(output);
-    Verdict alone = run_test(worker, input, answer, output);
+    // With the other workers waiting if it is the time that is in question, see Calm; a run that
+    // failed otherwise is run beside them, which is as good and is not held up by a test of theirs
+    // that takes long. Should that run be too slow in its turn, it is run once more with them waiting
+    Verdict alone;
+    if (found.kind != Verdict::TIME_LIMIT) {
+        alone = run_test(worker, input, answer, output);
+    }
+    if (found.kind == Verdict::TIME_LIMIT || alone.kind == Verdict::TIME_LIMIT) {
+        fresh(output);
+        Calm::Alone nothing_else(served.calm);
+        alone = run_test(worker, input, answer, output);
+    }
     if (alone.kind != Verdict::OK) {
         return Failed::run(alone);
     }
@@ -3521,10 +3632,11 @@ static std::optional<Failed> served_test(const Task& worker, Served& served, lon
 
 struct Served {
     const std::atomic<bool>* stop = nullptr;
+    Calm* calm = nullptr;
 };
 
-static std::optional<Failed> served_test(const Task& worker, Served&, long long number) {
-    return stress_test(worker, number);
+static std::optional<Failed> served_test(const Task& worker, Served& served, long long number) {
+    return stress_among(worker, served.calm, number);
 }
 
 #endif
@@ -3568,7 +3680,8 @@ static bool run_stress(const Task& task) {
     int count = 1;
     std::vector<Task> copies;
     if (task.interaction == Task::CLASSIC) {
-        count = STRESS_WORKERS;
+        // not more by itself than the machine can run at a time: the tests would only wait for each other
+        count = (int) std::min<unsigned>(STRESS_WORKERS, std::max(1u, std::thread::hardware_concurrency()));
         const char* asked = std::getenv("CHELPER_STRESS_WORKERS");
         if (asked != nullptr && std::strlen(asked) <= 2 && std::strspn(asked, "0123456789") == std::strlen(asked) &&
             std::atoi(asked) >= 1 && std::atoi(asked) <= 32) {
@@ -3590,14 +3703,24 @@ static bool run_stress(const Task& task) {
     std::atomic<long long> passed{0};
     // the second of the run that was last told of
     std::atomic<long long> reported{0};
+    Calm calm(count);
     auto work = [&](int index) {
         const Task& worker = worker_of(index);
         // what this thread waits for is stopped once another has found the test of the run
         run_over = &stop;
         Served served;
         served.stop = &stop;
+        served.calm = &calm;
         for (long long number = index + 1; !stop; number += count) {
-            std::optional<Failed> failed = served_test(worker, served, number);
+            std::optional<Failed> failed;
+            calm.enter();
+            try {
+                failed = served_test(worker, served, number);
+            } catch (const std::exception& error) {
+                // a file that could not be looked at, say: the run ends for it, and says so
+                failed = Failed::not_made("Test " + std::to_string(number) + " could not be run: " + error.what());
+            }
+            calm.leave();
             if (stop && !failed) {
                 // it may not have been run to its end
                 break;

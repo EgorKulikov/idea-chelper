@@ -537,7 +537,8 @@ is offered in a notification, once for a version of the plugin's files (*Not now
     others and passes alone is reported as such. `CHELPER_STRESS_SERVE=0` has every program started
     for every test.
     The testers of C++ and Python projects take the same two variables and run ten tests at a time
-    as well, but never keep a program from one test to the next: where the system can copy a running
+    as well (fewer by themselves on a machine with fewer than ten cores), but never keep a program
+    from one test to the next: where the system can copy a running
     program (fork: Linux, macOS, WSL), each program of the task is started once and makes a copy of
     itself for every test, and the copy runs the test and ends. Nothing in a task or a template has
     to be written for it. For C++ that is `tools/serve.cpp`, which the build links into every
@@ -546,9 +547,11 @@ is offered in a notification, once for a version of the plugin's files (*Not now
     in the copy, so one that takes its seed from the clock has another seed in every test (it needs
     glibc or macOS; with another C library the programs are started for every test). For Python it
     is `python tools/chelper.py serve <part> <program>`, which also imports once and for all its
-    copies what the program imports at its very top, before any other statement. Some ten times as
+    copies the modules of the standard library that the program imports at its very top, before any
+    other statement. Some ten times as
     many small tests a second for C++, some fifty times for Python. A test that does not pass is run
-    once more, the same test, each program started for it alone, and that run is shown and kept; one
+    once more, the same test, each program started for it alone and with the other workers waiting,
+    and that run is shown and kept; one
     that failed for its time or memory among the others, or that could not be run at all, and passes
     alone is no failure, while a program that ended badly as a copy and well alone is reported as
     one that does not do the same thing every time. With `CHELPER_STRESS_SERVE=0`, and on Windows,

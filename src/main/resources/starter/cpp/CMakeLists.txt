@@ -70,11 +70,13 @@ if(NOT WIN32 AND EXISTS ${CMAKE_SOURCE_DIR}/tools/serve.cpp)
     target_compile_definitions(chelper_tester PRIVATE CHELPER_SERVES)
 endif()
 # It is the first file a program is linked of: what is in it takes over before anything of the
-# program itself is run, see tools/serve.cpp.
+# program itself is run, see tools/serve.cpp. Given as an option of the link, which comes before the
+# files of the program in the command; among its sources it would come after them.
 function(chelper_serve PROGRAM)
     if(TARGET chelper_serve)
-        get_target_property(SOURCES ${PROGRAM} SOURCES)
-        set_target_properties(${PROGRAM} PROPERTIES SOURCES "$<TARGET_OBJECTS:chelper_serve>;${SOURCES}")
+        add_dependencies(${PROGRAM} chelper_serve)
+        target_link_options(${PROGRAM} PRIVATE $<TARGET_OBJECTS:chelper_serve>)
+        set_property(TARGET ${PROGRAM} APPEND PROPERTY LINK_DEPENDS $<TARGET_OBJECTS:chelper_serve>)
     endif()
 endfunction()
 

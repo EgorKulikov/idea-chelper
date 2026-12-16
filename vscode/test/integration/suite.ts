@@ -365,6 +365,10 @@ export async function run(): Promise<void> {
         for (const command of extension.packageJSON.contributes.commands) {
             assert.ok(all.includes(command.command), command.command + ' is registered');
         }
+        // and the other way: no command of the extension that the palette and the keys know nothing of
+        const contributed: string[] = extension.packageJSON.contributes.commands.map((command: { command: string }) => command.command);
+        assert.deepEqual(all.filter(command => command.startsWith('chelper.')).filter(command => !contributed.includes(command)), [],
+            'every command that is registered is contributed');
         assert.deepEqual(fs.readdirSync(root).filter(name => name !== '.vscode'), [], 'the folder is empty');
         await execute('chelper.setup', id);
         for (const file of data.setup) {

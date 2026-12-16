@@ -40,6 +40,9 @@ public class SubmitAction extends CHelperAction {
         if (project == null || !Utilities.isEligible(project)) {
             return;
         }
+        if (!Submissions.mayStart(project, "Nothing was submitted")) {
+            return;
+        }
         RunnerAndConfigurationSettings selected = RunManager.getInstance(project).getSelectedConfiguration();
         if (selected == null || !(selected.getConfiguration() instanceof TaskConfiguration)) {
             Messenger.publishMessage("Select a task to submit", NotificationType.WARNING);

@@ -142,12 +142,17 @@ assertions on (`-ea`) and, for a Java task that asks for it, with integer overfl
 `*`, `/`, unary `-`, `++`, `--`, `+=` and `-=` of `int` and `long`, and the casts to a narrower type (`long`
 to `int`, `int` to `byte`, `short` and `char`, `double` and `float` to `int` and `long`), throw an
 `ArithmeticException` that says what was computed where the result does not fit. That is in the solution and
-in the library it uses, as the classes are loaded, so it also stops code that is meant to wrap, a
-`(byte) 200` or a hash: every method `hashCode()` is left alone, and `overflowUnchecked` of
-`chelper.properties` names what else is, prefixes of class names separated by commas
-(`overflowUnchecked=lib.hash.,lib.Random`). What the compiler computes itself, an expression of constants, is
-not checked. It needs Java 11 or newer to run the tests; a class of a Java newer than the check can read is
-left unchecked, and the run says so. The release
+in the library it uses, as the classes are loaded, so it also stops code that is meant to wrap: a cast of
+200 to `byte`, of -1 to `char`, the `(lo + hi) >>> 1` of a binary search, a hash. Every method `hashCode()`
+is left alone, and `overflowUnchecked` of `chelper.properties` names what else is, prefixes of class names
+separated by commas (`overflowUnchecked=lib.hash.,lib.Random`); a run that leaves classes out says which.
+Not checked either: what the compiler computes itself, an expression of constants; the classes of Java and
+of Kotlin, and a class Kotlin compiled; the tester; a class whose loader does not ask the loader of the
+program for its classes. It needs Java 11 or newer to run the tests (with an older one the run goes without
+the check, and says so); a class of a Java newer than the check can read is left unchecked, and the run says
+so. In the debugger *Step Into* on a line of arithmetic goes into the check: add `net.egork.chelper.overflow.*`
+to the classes the debugger does not step into (Settings | Build, Execution, Deployment | Debugger | Stepping).
+The release
 build runs as the judge does, with neither. It is a setting of the task: the **Debug Build / Release Build**
 button on the toolbar switches it for the current task and shows which build is on, and it is among the
 task's settings (Edit Task and the run configuration, advanced). Other options for the JVM are the
@@ -327,14 +332,18 @@ show what submitter printed. The history is kept with the project.
 *Log In to a Judge* (Tools | CHelper, in a project of any language) has submitter log in to a judge now, and
 not at the first submission of a contest, where there is least time for it: some judges keep a session for
 a short time only. It runs `submitter login <judge>` for the judge chosen from a list, the judge of the task
-that is open first, and shows it as a card among the submissions, green once submitter says it is logged in.
-What submitter has to ask for it, it asks through the IDE, as for a submission. The card says what submitter
-said last: "Already logged in" is its word that it has a session stored, not that the judge still takes it.
-The action is not run in a project that is not trusted, and the list says which program it starts.
+that is open first, and shows it as a card among the submissions, green once submitter has ended well
+(yellow if it warned that it could not keep the session). What submitter has to ask for it, it asks through
+the IDE, as for a submission. The card says what submitter said last, while it runs and at its end: a code
+to enter at the judge, or "Already logged in", which is its word that it has a session stored, not that the
+judge still takes it. That text, and the output of a login, are not kept with the history of the project:
+only how it ended is. Neither a login nor a submission is started in a project that is not trusted (the
+submitter is a program the settings of the project name), and the list of judges says which program it is.
 
-Submitter keeps its sessions in `.submitter_cookies.json`, in the directory of the project: whoever has that
-file is logged in as you. A new Rust, C++ or Python project ignores it for git; in an older one, and in a
-Java or Kotlin one, add it to `.gitignore` yourself.
+Submitter keeps its sessions in `.submitter_cookies.json`, in the directory of the project, in plain text:
+cookies, and for some judges the password or the API key themselves. Whoever has that file is logged in as
+you. A new Rust, C++ or Python project ignores it for git; in an older one, and in a Java or Kotlin one, add
+it to `.gitignore` yourself: a login says so where git would take the file.
 
 `submitter` has to be on the `PATH`; otherwise set `submitterCommand` in `chelper.properties`. It is a command
 line: quotes keep a path with spaces together, and what follows the program is given to it before the

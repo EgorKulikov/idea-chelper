@@ -24,6 +24,12 @@
     "competitive companion"
   ],
   "main": "./dist/extension.js",
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false,
+      "description": "CHelper builds and runs the programs of the folder, and starts the submitter its settings name."
+    }
+  },
   "activationEvents": [
     "workspaceContains:chelper.properties",
     "workspaceContains:templates/main.rs"

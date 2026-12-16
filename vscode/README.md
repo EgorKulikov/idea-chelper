@@ -110,9 +110,11 @@ with a message and leaves it as it is.
   `task.json` as it is by then.
 - **Log In to a Judge** runs `submitter login <judge>` in a terminal, for the judge chosen from a list (the
   one of the task that is open first): ahead of a contest, so that the first submission is not where the
-  login happens. Some judges keep a session for a short time only. The submitter keeps its sessions in
-  `.submitter_cookies.json`, in the folder of the project: whoever has that file is logged in as you. A new
-  project ignores it for git; in an older one add it to `.gitignore` yourself.
+  login happens. Some judges keep a session for a short time only. The list says which program is started.
+  The submitter keeps its sessions in `.submitter_cookies.json`, in the folder of the project, in plain text:
+  cookies, and for some judges the password or the API key themselves. Whoever has that file is logged in as
+  you. A new project ignores it for git; in an older one add it to `.gitignore` yourself: the command says so
+  where git would take the file. The extension does not run in a folder that is not trusted.
 
 ## Archive
 

@@ -129,12 +129,16 @@ class Submissions(private val project: Project) : PersistentStateComponent<Submi
             entry.problemUrl = submission.problemUrl
             entry.time = submission.time
             entry.outcome = submission.outcome
-            entry.status = submission.status
-            entry.submissionUrl = submission.submissionUrl
             entry.login = submission.login
-            // What a login printed is shown while the IDE runs and is not kept: a judge that refuses one
-            // may say more than belongs in a file of the project
-            entry.log = if (submission.login) "" else submission.log
+            if (submission.login) {
+                // What a login said is shown while the IDE runs and is not kept: a judge that refuses one
+                // may say more than belongs in a file of the project, and one that takes it says who it is
+                entry.status = keptLoginStatus(submission.outcome())
+            } else {
+                entry.status = submission.status
+                entry.submissionUrl = submission.submissionUrl
+                entry.log = submission.log
+            }
             copy.submissions.add(entry)
         }
         copy
@@ -373,7 +377,7 @@ class Submissions(private val project: Project) : PersistentStateComponent<Submi
             // whether the tool is still there to be answered: it may go while a dialog is up
             val waiting = { synchronized(lock) { !disposed && running[submission] === entry && !entry.output.isOver } }
             val custom = answerer
-            val reply = if (custom != null) custom(project, submission.task, question) else
+            val reply = if (custom != null) custom(project, doing(submission), question) else
                 ask(project, doing(submission), question, waiting)
             // an answer that cannot be one is no answer: the tool says what it makes of that
             val line = question.line(reply) ?: "null"
@@ -402,10 +406,14 @@ class Submissions(private val project: Project) : PersistentStateComponent<Submi
         }, project.disposed)
     }
 
-    /** For tests: answers in the place of the dialogs. */
+    /** For tests: answers in the place of the dialogs, given the title of the dialog and the question. */
     internal var answerer: ((Project, String, SubmitterOutput.Question) -> String?)? = null
 
+    /** For tests: called with every outcome that is announced, whether it sounds or not. */
+    internal var announced: ((Outcome) -> Unit)? = null
+
     private fun judged(outcome: Outcome) {
+        announced?.invoke(outcome)
         if (sound) {
             play(outcome)
         }
@@ -501,6 +509,48 @@ class Submissions(private val project: Project) : PersistentStateComponent<Submi
                 asks["WSLENV"] = (named + "$EVENTS_VARIABLE/u").joinToString(":")
             }
             return asks
+        }
+
+        /**
+         * Whether the submitter of the project may be started, and what is said if it may not: it is a
+         * program the settings of the project name, and it is given passwords and the solution, so not for
+         * a project that was opened without being trusted.
+         *
+         * @param what what was asked for, as the message names it: "Nothing was submitted"
+         */
+        @JvmStatic
+        fun mayStart(project: Project, what: String): Boolean {
+            if (com.intellij.ide.trustedProjects.TrustedProjects.isProjectTrusted(project)) {
+                return true
+            }
+            net.egork.chelper.util.Messenger.publishMessage("$what: the project is not trusted, and its settings say " +
+                "what program the submitter is", com.intellij.notification.NotificationType.WARNING)
+            return false
+        }
+
+        /** The file the submitter keeps its sessions in, in the directory it is started in. */
+        const val SESSIONS = ".submitter_cookies.json"
+
+        /**
+         * Whether git would take the sessions of the submitter with the rest of that directory: it is a
+         * repository, and the file is not ignored there. Asks git, so not for the UI thread; false where
+         * that cannot be told.
+         */
+        @JvmStatic
+        fun sessionsAreTracked(directory: String?): Boolean = try {
+            val asked = GeneralCommandLine("git", "check-ignore", "-q", SESSIONS).withWorkDirectory(directory ?: return false)
+            // 0 is ignored, 1 is not, anything else is no repository or no git
+            com.intellij.execution.util.ExecUtil.execAndGetOutput(asked, 10000).exitCode == 1
+        } catch (e: Exception) {
+            false
+        }
+
+        /** What is kept of a login with the history of the project: how it ended, in words of the plugin. */
+        internal fun keptLoginStatus(outcome: Outcome): String = when (outcome) {
+            Outcome.ACCEPTED -> SubmitterOutput.LOGGED_IN
+            Outcome.PARTIAL -> "Logged in, with a warning"
+            Outcome.PENDING -> "Logging in"
+            else -> "Login failed"
         }
 
         /** What a login to a judge is called among the submissions. */

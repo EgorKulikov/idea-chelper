@@ -213,6 +213,8 @@ for (const known of LANGUAGES) {
         assert.ok(created.includes('the templates in templates'), created.join());
         assert.ok(!starter.isNeeded(root, settings));
         assert.ok(fs.existsSync(path.join(root, '.gitignore')) && fs.existsSync(path.join(root, known.manifest)));
+        // where the submitter keeps its sessions is not for git
+        assert.ok(fs.readFileSync(path.join(root, '.gitignore'), 'utf8').split(/\r?\n/).includes('.submitter_cookies.json'));
         fs.appendFileSync(path.join(root, 'templates', 'main.' + known.extension), '// mine\n');
         fs.rmSync(path.join(root, 'templates', 'snippets.' + known.extension));
         assert.deepEqual(starter.create(STARTER, root, settings), ['the templates in templates']);

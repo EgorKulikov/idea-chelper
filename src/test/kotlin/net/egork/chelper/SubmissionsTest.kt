@@ -149,6 +149,17 @@ class SubmissionsTest : BasePlatformTestCase() {
         refused.finished(1)
         assertEquals(Outcome.FAILED, refused.outcome)
         assertEquals("Login failed: bad password", refused.status)
+        // what it says while it runs is what the card says: a code to type in at the judge, which it then waits for
+        val waiting = SubmitterOutput(true)
+        assertTrue(waiting.standardOutput("Open https://judge.example/device and enter the code ABCD-1234\n"))
+        assertEquals("Open https://judge.example/device and enter the code ABCD-1234", waiting.status)
+        assertEquals(Outcome.PENDING, waiting.outcome)
+        // one that could not keep the session ends well and says so: the card is not the green of a login that is kept
+        waiting.standardOutput("Login successful\n")
+        waiting.standardError("Warning: failed to save cookies to .submitter_cookies.json: read-only\n")
+        waiting.finished(0)
+        assertEquals(Outcome.PARTIAL, waiting.outcome)
+        assertEquals("Warning: failed to save cookies to .submitter_cookies.json: read-only", waiting.status)
         // a submitter that cannot ask here: what to do instead is said of a login, not of a submission
         val mute = SubmitterOutput(true)
         mute.standardError("stdin is not a terminal\n")
@@ -190,6 +201,7 @@ class SubmissionsTest : BasePlatformTestCase() {
         // The submitter of a project of any kind is the one its settings name, read as the settings are
         // elsewhere: a letter that is no ASCII is written as Java writes it
         val directory = com.intellij.openapi.util.io.FileUtil.createTempDirectory("log in", null)
+        try {
         val settings = File(directory, "chelper.properties")
         assertEquals("submitter", LoginAction.submitterOf(settings))
         settings.writeBytes("submitterCommand=caf\u00e9 --fast\n".toByteArray(Charsets.ISO_8859_1))
@@ -205,7 +217,49 @@ class SubmissionsTest : BasePlatformTestCase() {
             Submissions.environment(listOf("C:\\Windows\\System32\\wsl.exe", "--exec", "submitter"), "A/p:SUBMITTER_EVENTS:B"))
         assertEquals(mapOf(Submissions.EVENTS_VARIABLE to "ask", "WSLENV" to "SUBMITTER_EVENTS/u"), Submissions.environment(listOf("wsl", "submitter"), null))
         assertEquals(mapOf(Submissions.EVENTS_VARIABLE to "ask"), Submissions.environment(listOf("submitter"), "A"))
-        directory.deleteRecursively()
+        // And started for real, by a submitter whose path has a space in it: what it is given, where, and
+        // what it is told. A login that works makes no sound, one that fails does
+        if (!missing("$test: a login that is started", Tools.noPython())) {
+            val marker = File(directory, "started.json")
+            val script = File(directory, "the submitter.py")
+            script.writeText("import json, os, sys\nwith open(sys.argv[1], 'w') as marker:\n" +
+                "    json.dump({'arguments': sys.argv[2:], 'directory': os.getcwd(), 'events': os.environ.get('SUBMITTER_EVENTS')}, marker)\n" +
+                "sys.exit(0 if sys.argv[-1] == 'codechef' else 1)\n")
+            val submissions = Submissions(project)
+            val sounded = ArrayList<Outcome>()
+            submissions.announced = { sounded.add(it) }
+            submissions.sound = false
+            try {
+                val submitter = "${Tools.python} \"${script.path}\" \"${marker.path}\""
+                submissions.login(codechef, LoginAction.commandLine(directory.path, submitter, codechef))
+                until("the login to end") { submissions.submissions[0].outcome().isFinal }
+                assertEquals(submissions.submissions[0].log, Outcome.ACCEPTED, submissions.submissions[0].outcome())
+                val started = com.google.gson.JsonParser.parseString(marker.readText()).asJsonObject
+                assertEquals(listOf("login", "codechef"), started["arguments"].asJsonArray.map { it.asString })
+                assertEquals(directory.canonicalPath, File(started["directory"].asString).canonicalPath)
+                assertEquals("ask", started["events"].asString)
+                assertEquals(emptyList<Outcome>(), sounded)
+                val other = Judge.ALL.first { it.name == "atcoder" }
+                submissions.login(other, LoginAction.commandLine(directory.path, submitter, other))
+                until("the other login to fail") { submissions.submissions[0].outcome().isFinal }
+                assertEquals(Outcome.FAILED, submissions.submissions[0].outcome())
+                assertEquals(listOf(Outcome.FAILED), sounded)
+            } finally {
+                submissions.dispose()
+            }
+        }
+        // The file of the sessions is told of where git would take it: in a repository that does not ignore it
+        assertFalse(Submissions.sessionsAreTracked(directory.path))
+        assertFalse(Submissions.sessionsAreTracked(null))
+        if (Tools.available("git", "--version")) {
+            assertEquals(0, ProcessBuilder("git", "init", "-q").directory(directory).redirectErrorStream(true).start().waitFor())
+            assertTrue(Submissions.sessionsAreTracked(directory.path))
+            File(directory, ".gitignore").writeText("# as a new project has it\n${Submissions.SESSIONS}\n")
+            assertFalse(Submissions.sessionsAreTracked(directory.path))
+        }
+        } finally {
+            directory.deleteRecursively()
+        }
 
         // followed as a submission is, and asked through the same dialogs, under its own title
         if (!missing("$test: following a login that runs", Tools.noShell())) {
@@ -238,7 +292,13 @@ class SubmissionsTest : BasePlatformTestCase() {
                 val loaded = XmlSerializer.deserialize(XmlSerializer.serialize(submissions.state), Submissions.Saved::class.java)
                 assertEquals(listOf(true, true), loaded.submissions.map { it.login })
                 assertEquals(listOf("", ""), loaded.submissions.map { it.log })
-                assertEquals(listOf("No such user", "Session saved"), loaded.submissions.map { it.status })
+                // nor what it said last, which may name the user or quote the judge: how it ended, in our words
+                assertEquals(listOf("Login failed", SubmitterOutput.LOGGED_IN), loaded.submissions.map { it.status })
+                assertEquals("Logging in", Submissions.keptLoginStatus(Outcome.PENDING))
+                val again = Submissions(project)
+                again.loadState(loaded)
+                assertEquals(listOf(true, true), again.submissions.map { it.login })
+                again.dispose()
             } finally {
                 submissions.dispose()
             }
@@ -570,8 +630,9 @@ class SubmissionsTest : BasePlatformTestCase() {
             until("the verdict comes") { submissions.submissions.single().outcome().isFinal }
             assertEquals(submissions.submissions.single().status, Outcome.ACCEPTED, submissions.submissions.single().outcome())
             assertEquals("all four as they are to be", submissions.submissions.single().status)
-            assertEquals(listOf("A. Asked/text/Login/Log in at example.com/toph", "A. Asked/secret/Password//",
-                "A. Asked/choice/How//", "A. Asked/paste/Paste the JSON cookies array//"), asked)
+            // (each under the title of its dialog, which says what is being submitted)
+            assertEquals(listOf("Submitting A. Asked/text/Login/Log in at example.com/toph", "Submitting A. Asked/secret/Password//",
+                "Submitting A. Asked/choice/How//", "Submitting A. Asked/paste/Paste the JSON cookies array//"), asked)
             assertFalse("what was answered is not kept", submissions.submissions.single().log.contains("word"))
 
             // no answer: the tool is told null, and what it says of that is the status

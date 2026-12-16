@@ -112,7 +112,7 @@ class PluginTest : LightJavaCodeInsightFixtureTestCase() {
                 }
                 public void solve(int testNumber, Reader in, Writer out) {
                     int day = Days.valueOf(in.next()).ordinal() + 1 + Days.values().length - 7;
-                    int level = Level.valueOf(in.next()).ordinal();
+                    int level = Level.valueOf(in.next()).ordinal() + Level.values().length - 3;
                     StringBuilder order = new StringBuilder();
                     Dfs dfs = new Dfs() {
                         public void go(StringBuilder order, int vertex) {
@@ -202,6 +202,34 @@ class PluginTest : LightJavaCodeInsightFixtureTestCase() {
                     i--;
                     return i;
                 }
+                static byte risen() {
+                    byte b = 127;
+                    b++;
+                    return b;
+                }
+                // what a solution is made of: loops, a switch on words, what is done whatever happens
+                static long usual(String[] words) {
+                    long sum = 0;
+                    for (int i = 0; i < 1000; i++) {
+                        for (String word : words) {
+                            try {
+                                switch (word) {
+                                    case "more":
+                                        sum += i * 3L;
+                                        break;
+                                    case "less":
+                                        sum -= i / 2;
+                                        break;
+                                    default:
+                                        sum = -sum;
+                                }
+                            } finally {
+                                sum++;
+                            }
+                        }
+                    }
+                    return sum % 1000000007;
+                }
                 public static void main(String[] args) {
                     say("add", () -> big + 1);
                     say("subtract", () -> least - 1);
@@ -221,12 +249,22 @@ class PluginTest : LightJavaCodeInsightFixtureTestCase() {
                     say("to byte", () -> (byte) (minus + 201));
                     say("to short", () -> (short) big);
                     say("to char", () -> (int) (char) minus);
+                    say("fits a byte", () -> (byte) (small + 120) + (byte) (minus - 127));
+                    say("past a byte", () -> (byte) (minus - 128));
+                    say("fits a char", () -> (int) (char) (big / 32768));
+                    say("past a char", () -> (int) (char) (big / 32768 + 1));
+                    say("fits a short", () -> (short) (big / 65536) + (short) (least / 65536));
+                    say("past a short", () -> (short) (least / 65536 - 1));
+                    say("a byte that is counted up", () -> risen());
+                    say("the middle of two", () -> (big + big) >>> 1);
                     say("double to int", () -> (int) wide);
                     say("nothing to int", () -> (int) none);
                     say("edge to int", () -> (int) edge);
                     say("double to long", () -> (long) vast);
                     say("float to int", () -> (int) lofty);
                     say("float to long", () -> (long) immense);
+                    say("the last long of a double", () -> (long) -vast);
+                    say("fits a long", () -> (long) (wide * 4e8) + (long) (lofty * 4e8f) + (int) (lofty / 5f));
                     say("fits", () -> (big - 1) / 2 * 2 - (int) (huge % 1000) + (long) minus * big);
                     say("fits narrowed", () -> -small + (byte) small + (short) small + (long) wide + (int) (lofty / 1e9f) + -back);
                     say("shift", () -> big << 1);
@@ -235,27 +273,50 @@ class PluginTest : LightJavaCodeInsightFixtureTestCase() {
                     say("of an interface", () -> new Inner(1).twice(big));
                     say("constructor", () -> new Inner(big).kept);
                     say("made at the start", () -> Inner.made);
-                    say("another class", () -> Lib.tripled(huge));
-                    for (String name : new String[] {"Future1", "Future2"}) {
+                    say("as a solution does", () -> usual(new String[] {"more", "less", "other", "more"}));
+                    say("another class", () -> lib.hash.Lib.tripled(huge));
+                    say("a class in it", () -> lib.hash.Lib.In.tripled(huge));
+                    say("a class beside it", () -> lib.Beside.tripled(huge));
+                    say("the tester", () -> net.egork.chelper.util.Wrapping.tripled(huge));
+                    say("beside the tester", () -> net.egork.chelper.mine.Mine.tripled(huge));
+                    try {
+                        Class.forName("AtTheStart");
+                    } catch (ExceptionInInitializerError failed) {
+                        System.out.println("at the start ! " + failed.getCause().getMessage());
+                    } catch (ClassNotFoundException none) {
+                        throw new IllegalStateException(none);
+                    }
+                    // a class of a loader that does not ask the one of the program sees no checks: it is left as it is
+                    try (java.net.URLClassLoader apart = new java.net.URLClassLoader(new java.net.URL[] {
+                            Main.class.getProtectionDomain().getCodeSource().getLocation()}, null)) {
+                        System.out.println("of another loader " + apart.loadClass("lib.Beside").getMethod("tripled", long.class).invoke(null, huge));
+                    } catch (Exception failed) {
+                        throw new IllegalStateException(failed);
+                    }
+                    for (int i = 1; i <= 12; i++) {
                         try {
-                            Class.forName(name);
+                            Class.forName("Future" + i);
                         } catch (Throwable refused) {
-                            System.out.println(name + " is of no Java there is");
+                            System.out.println("Future" + i + " is of no Java there is");
                         }
                     }
                 }
             }
         """.trimIndent()
+        fun tripling(place: String, name: String, inner: String = "") = "$place/$name.java" to "package ${place.replace('/', '.')};\n" +
+            "public class $name {\n    public static long tripled(long x) {\n        return x * 3;\n    }\n$inner}\n"
         val others = mapOf(
-            "Lib.java" to "public class Lib {\n    public static long tripled(long x) {\n        return x * 3;\n    }\n}\n",
-            "Future1.java" to "public class Future1 {\n}\n", "Future2.java" to "public class Future2 {\n}\n",
+            tripling("lib/hash", "Lib", "    public static class In {\n        public static long tripled(long x) {\n            return x * 3;\n        }\n    }\n"),
+            tripling("lib", "Beside"), tripling("net/egork/chelper/util", "Wrapping"), tripling("net/egork/chelper/mine", "Mine"),
+            "AtTheStart.java" to "public class AtTheStart {\n    static int made = Main.big + 1;\n}\n",
+        ) + (1..12).associate { "Future$it.java" to "public class Future$it {\n}\n" } + mapOf(
             // an older copy of the library that reads classes, as a program may bring one: the agent has its own
             "org/objectweb/asm/ClassReader.java" to "package org.objectweb.asm;\npublic class ClassReader {\n" +
                 "    public ClassReader(byte[] bytes) {\n        throw new IllegalArgumentException(\"another one\");\n    }\n}\n"
         )
-        // two classes of a Java that is not there yet, which nothing reads
+        // twelve classes of a Java that is not there yet, which nothing reads
         val future: (File) -> Unit = { classes ->
-            for (name in listOf("Future1.class", "Future2.class")) {
+            for (name in (1..12).map { "Future$it.class" }) {
                 val bytes = File(classes, name).readBytes()
                 bytes[6] = 0x7F
                 bytes[7] = 0x7F
@@ -264,6 +325,19 @@ class PluginTest : LightJavaCodeInsightFixtureTestCase() {
         }
         val plain = Programs.java(source, "Main", "", emptyList(), others, future)
         assertFalse(plain, plain.contains("!") || plain.contains("CHelper"))
+        // what the usual program comes to, computed here as it is there
+        var usual = 0L
+        for (i in 0 until 1000) {
+            for (word in listOf("more", "less", "other", "more")) {
+                when (word) {
+                    "more" -> usual += i * 3L
+                    "less" -> usual -= i / 2
+                    else -> usual = -usual
+                }
+                usual++
+            }
+        }
+        usual %= 1000000007
         val agent = com.intellij.openapi.application.PathManager.getJarPathForClass(net.egork.chelper.overflow.Checked::class.java)
         assertNotNull(agent)
         // the licence of what it is built on goes with it
@@ -275,7 +349,8 @@ class PluginTest : LightJavaCodeInsightFixtureTestCase() {
         val checking = sampleTask("Main", "Main").let { Task(it.name, it.testType, it.input, it.output, it.tests, it.location, "", it.mainClass,
             it.taskClass, it.checkerClass, it.checkerParameters, it.testClasses, it.date, it.contestName, it.truncate, it.inputClass,
             it.outputClass, it.includeLocale, true) }
-        val options = net.egork.chelper.configurations.TaskConfiguration.vmArguments(checking, agent, "")
+        // (and with every class looked over by the JVM as it is loaded: what is rewritten is still a class)
+        val options = net.egork.chelper.configurations.TaskConfiguration.vmArguments(checking, agent, "") + "-Xverify:all"
         assertTrue("$options", options.contains("-javaagent:$agent"))
         val ran = Programs.java(source, "Main", "", options, others, future).trim().replace("\r\n", "\n").lines()
         val expected = """
@@ -297,12 +372,22 @@ class PluginTest : LightJavaCodeInsightFixtureTestCase() {
             to byte ! byte overflow: (byte) 200
             to short ! short overflow: (short) 2147483647
             to char ! char overflow: (char) -1
+            fits a byte -1
+            past a byte ! byte overflow: (byte) -129
+            fits a char 65535
+            past a char ! char overflow: (char) 65536
+            fits a short -1
+            past a short ! short overflow: (short) -32769
+            a byte that is counted up ! byte overflow: (byte) 128
+            the middle of two ! int overflow: 2147483647 + 2147483647
             double to int ! int overflow: (int) 1.0E10
             nothing to int ! int overflow: (int) NaN
             edge to int -2147483648
             double to long ! long overflow: (long) 1.0E30
             float to int ! int overflow: (int) 1.0E10
             float to long ! long overflow: (long) 1.0E30
+            the last long of a double ! long overflow: (long) -1.0E30
+            fits a long FITS
             fits -808
             fits narrowed 10000000018
             shift -2
@@ -311,23 +396,43 @@ class PluginTest : LightJavaCodeInsightFixtureTestCase() {
             of an interface ! int overflow: 2147483647 * 2
             constructor ! int overflow: 2147483647 + 1
             made at the start 21
+            as a solution does USUAL
             another class ! long overflow: 9223372036854775807 * 3
-            Future1 is of no Java there is
-            Future2 is of no Java there is
-        """.trimIndent().lines()
+            a class in it ! long overflow: 9223372036854775807 * 3
+            a class beside it ! long overflow: 9223372036854775807 * 3
+            the tester 9223372036854775805
+            beside the tester ! long overflow: 9223372036854775807 * 3
+            at the start ! int overflow: 2147483647 + 1
+            of another loader 9223372036854775805
+        """.trimIndent().lines().map { it.replace("USUAL", usual.toString()).replace("FITS", ((1e10 * 4e8).toLong() + (1e10f * 4e8f).toLong() + (1e10f / 5f).toInt()).toString()) } + (1..12).map { "Future$it is of no Java there is" }
         assertEquals(expected.joinToString("\n"), ran.filter { !it.startsWith("CHelper:") }.joinToString("\n"))
-        // a class that could not be read is told of, each one, and the rest is checked all the same
+        // A class that is not checked is told of, the first ten one by one and the rest together: the one of
+        // another loader, and those that could not be read. The rest is checked all the same
         val told = ran.filter { it.startsWith("CHelper:") }
-        assertEquals("$told", 2, told.size)
-        assertTrue("$told", told[0].startsWith("CHelper: integer overflow is not checked in Future1: ") &&
-            told[1].startsWith("CHelper: integer overflow is not checked in Future2: "))
-        // what the settings of the project name is left alone, and only that
-        val leaving = net.egork.chelper.configurations.TaskConfiguration.vmArguments(checking, agent, " Lib , no such; thing ")
-        assertTrue("$leaving", leaving.contains("-javaagent:$agent=Lib,nosuchthing"))
+        assertEquals("$told", 11, told.size)
+        assertEquals("CHelper: integer overflow is not checked in lib.Beside: its class loader does not see the class that checks", told[0])
+        for (number in 1..9) {
+            assertTrue("$told", told[number].startsWith("CHelper: integer overflow is not checked in Future$number: "))
+        }
+        assertEquals("CHelper: integer overflow is not checked in other classes either", told[10])
+        // What the settings of the project name is left alone, and only that: a package, with the classes
+        // in its classes, and not what is beside it. The letters of a name are kept whatever they are
+        assertTrue(net.egork.chelper.configurations.TaskConfiguration.vmArguments(checking, agent, " \u03b4\u03bf\u03ba. ,a b")
+            .contains("-javaagent:$agent=\u03b4\u03bf\u03ba.,ab"))
+        val leaving = net.egork.chelper.configurations.TaskConfiguration.vmArguments(checking, agent, " lib.hash. , no such; thing")
+        assertTrue("$leaving", leaving.contains("-javaagent:$agent=lib.hash.,nosuchthing"))
         val left = Programs.java(source, "Main", "", leaving, others, future).trim().replace("\r\n", "\n").lines()
-            .filter { !it.startsWith("CHelper:") }
-        assertEquals(expected.map { if (it.startsWith("another class")) "another class 9223372036854775805" else it }.joinToString("\n"),
-            left.joinToString("\n"))
+        assertEquals("CHelper: integer overflow is not checked in the classes whose names start with lib.hash., nosuchthing",
+            left.first { it.startsWith("CHelper:") })
+        assertEquals(expected.map {
+            if (it.startsWith("another class") || it.startsWith("a class in it")) it.substringBefore(" !") + " 9223372036854775805" else it
+        }.joinToString("\n"), left.filter { !it.startsWith("CHelper:") }.joinToString("\n"))
+        // the setting itself, as the settings of a project are read
+        val properties = java.util.Properties()
+        assertEquals("", ProjectData(properties).overflowUnchecked)
+        properties.setProperty("overflowUnchecked", " lib.hash.,lib.Random ")
+        assertEquals("lib.hash.,lib.Random", ProjectData(properties).overflowUnchecked)
+        assertEquals("lib.hash.,lib.Random", ProjectData(java.util.Properties()).copySubmitSettings(ProjectData(properties)).overflowUnchecked)
     }
 
     /**
@@ -369,11 +474,41 @@ class PluginTest : LightJavaCodeInsightFixtureTestCase() {
                 val passed = run(unchecked, kotlin)
                 assertTrue(passed, passed.contains("All tests passed"))
             }
-            val failed = run(task(true), false)
+            // the first test passes, the second is the one that fails, for the overflow
+            val failed = run(task(true), false).replace(Regex("\u001B\\[[0-9;]*m"), "")
             assertFalse(failed, failed.contains("All tests passed"))
             assertTrue(failed, failed.contains("int overflow: 2147483647 + 1"))
+            assertTrue(failed, Regex("Test #1: *OK").containsMatchIn(failed))
+            assertFalse(failed, Regex("Test #2: *OK").containsMatchIn(failed))
+            // and with the classes of the task named as the settings of a project name them it is not checked
+            File(root, "main/TaskO.json").writeText(TaskUtilities.mapper.writeValueAsString(task(true)))
+            val named = com.intellij.execution.configurations.JavaParameters()
+            net.egork.chelper.configurations.TaskConfiguration.launch(named, task(true), false, "main.", null, false)
+            val left = Programs.javaProject(sources, named.mainClass, named.programParametersList.list, root, named.vmParametersList.list)
+            assertTrue(left, left.contains("All tests passed"))
         } finally {
             root.deleteRecursively()
+        }
+    }
+
+    /** Log In to a Judge puts the judge of the task that is selected first, of a Java or Kotlin task as well. */
+    fun testTheJudgeOfTheSelectedTask() {
+        Utilities.addProjectData(project, ProjectData("lib.io.Reader", "lib.io.Writer", arrayOf("java."), "output", "", "archive",
+            "main", "test", false, false, ProjectData.CURRENT_LIBRARY_VERSION, false, true, "java"))
+        assertEquals("submitter", net.egork.chelper.submit.LoginAction.jvmSubmitter(project))
+        assertNull(net.egork.chelper.submit.LoginAction.selectedTaskUrl(project))
+        val factory = ConfigurationTypeUtil.findConfigurationType(TaskConfigurationType::class.java).configurationFactories.single()
+        val manager = com.intellij.execution.RunManager.getInstance(project)
+        val settings = manager.createConfiguration(net.egork.chelper.configurations.TaskConfiguration("TaskA", project,
+            sampleTask("TaskA", "main.TaskA").setUrl("https://www.codechef.com/problems/FLOW001"), factory), factory)
+        manager.addConfiguration(settings)
+        manager.selectedConfiguration = settings
+        try {
+            val url = net.egork.chelper.submit.LoginAction.selectedTaskUrl(project)
+            assertEquals("https://www.codechef.com/problems/FLOW001", url)
+            assertEquals("codechef", net.egork.chelper.submit.Judge.of(url)?.name)
+        } finally {
+            manager.removeConfiguration(settings)
         }
     }
 

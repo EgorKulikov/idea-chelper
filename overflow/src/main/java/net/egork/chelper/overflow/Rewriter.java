@@ -1,5 +1,6 @@
 package net.egork.chelper.overflow;
 
+import org.objectweb.asm.AnnotationVisitor;
 import org.objectweb.asm.ClassReader;
 import org.objectweb.asm.ClassVisitor;
 import org.objectweb.asm.ClassWriter;
@@ -8,8 +9,6 @@ import org.objectweb.asm.Opcodes;
 
 import java.lang.instrument.ClassFileTransformer;
 import java.security.ProtectionDomain;
-import java.util.Map;
-import java.util.WeakHashMap;
 
 /**
  * Rewrites a class so that its arithmetic is done by {@link Checked}: addition, subtraction,
@@ -20,7 +19,8 @@ import java.util.WeakHashMap;
  *
  * <p>Left as they are:
  * <ul>
- * <li>the classes of Java itself and of Kotlin, the tester, and the classes named to the agent;</li>
+ * <li>the classes of Java itself and of Kotlin, a class that Kotlin compiled (what it compiles to has
+ * arithmetic of its own making in it), the tester, and the classes named to the agent;</li>
  * <li>the method {@code hashCode()} of any class: a hash is meant to wrap;</li>
  * <li>a class whose loader does not see {@link Checked}, which it would have to call;</li>
  * <li>a class that cannot be rewritten: one of a Java newer than the library here reads, or one with a
@@ -34,7 +34,9 @@ import java.util.WeakHashMap;
 public final class Rewriter implements ClassFileTransformer {
     /** What is never rewritten, as the JVM names classes. */
     private static final String[] LEFT_ALONE = {"java/", "javax/", "jdk/", "sun/", "com/sun/", "kotlin/", "kotlinx/",
-        "net/egork/chelper/", "org/objectweb/asm/", "com/fasterxml/jackson/"};
+        // the tester, package by package: a library may well be in a package beside them
+        "net/egork/chelper/tester/", "net/egork/chelper/checkers/", "net/egork/chelper/task/", "net/egork/chelper/util/",
+        "net/egork/chelper/overflow/", "com/fasterxml/jackson/"};
 
     private static final String CHECKED = "net/egork/chelper/overflow/Checked";
 
@@ -43,7 +45,6 @@ public final class Rewriter implements ClassFileTransformer {
 
     private final String[] left;
     private final Class<?> checked;
-    private final Map<ClassLoader, Boolean> sees = new WeakHashMap<>();
     private int told;
 
     public Rewriter(String[] left, Class<?> checked) {
@@ -79,24 +80,16 @@ public final class Rewriter implements ClassFileTransformer {
         }
     }
 
-    /** Whether a class of that loader can call {@link Checked}: the one of the program, and no other. */
+    /**
+     * Whether a class of that loader can call {@link Checked}: the one of the program, and no other. Asked
+     * for every class: a loader remembers what it has loaded, and two loaders may be equal and not the same.
+     */
     private boolean sees(ClassLoader loader) {
-        synchronized (sees) {
-            Boolean known = sees.get(loader);
-            if (known != null) {
-                return known;
-            }
-        }
-        boolean seen;
         try {
-            seen = Class.forName(checked.getName(), false, loader) == checked;
+            return Class.forName(checked.getName(), false, loader) == checked;
         } catch (Throwable none) {
-            seen = false;
+            return false;
         }
-        synchronized (sees) {
-            sees.put(loader, seen);
-        }
-        return seen;
     }
 
     private synchronized void tell(String name, String why) {
@@ -116,10 +109,19 @@ public final class Rewriter implements ClassFileTransformer {
         // added or removed
         ClassWriter writer = new ClassWriter(reader, ClassWriter.COMPUTE_MAXS);
         reader.accept(new ClassVisitor(Opcodes.ASM9, writer) {
+            /** Whether Kotlin compiled the class: it says so before the first method. */
+            private boolean kotlin;
+
+            @Override
+            public AnnotationVisitor visitAnnotation(String descriptor, boolean visible) {
+                kotlin |= descriptor.equals("Lkotlin/Metadata;");
+                return super.visitAnnotation(descriptor, visible);
+            }
+
             @Override
             public MethodVisitor visitMethod(int access, String name, String descriptor, String signature, String[] exceptions) {
                 MethodVisitor method = super.visitMethod(access, name, descriptor, signature, exceptions);
-                if (method == null || (name.equals("hashCode") && descriptor.equals("()I"))) {
+                if (method == null || kotlin || (name.equals("hashCode") && descriptor.equals("()I"))) {
                     return method;
                 }
                 return new Method(method);

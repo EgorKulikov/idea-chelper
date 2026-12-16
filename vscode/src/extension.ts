@@ -6,8 +6,8 @@ import { LANGUAGES, Language, PROPERTIES_ENCODING, SETTINGS_FILE, Settings, Work
 import { Properties } from './properties';
 import * as tasks from './tasks';
 import * as starter from './starter';
-import { JUDGES, Judge, SUBMITTER_SITES, debugBuildCommand, debugConfiguration, fromRoot, kill, runCommand, submissionCommand, submissionCopy,
-    submissionPlace, judgesFor, loginCommand, submitterCommand, submitterRefusal, testerEnvironment, testsCommand, writtenSince } from './commands';
+import { JUDGES, Judge, SESSIONS, SUBMITTER_SITES, debugBuildCommand, debugConfiguration, fromRoot, kill, runCommand, submissionCommand, submissionCopy,
+    submissionPlace, judgesFor, loginCommand, sessionsAreTracked, submitterCommand, submitterRefusal, testerEnvironment, testsCommand, writtenSince } from './commands';
 import { Listener } from './listener';
 import { DRAIN, Failure, Testing } from './testing';
 import { plain } from './teamcity';
@@ -708,18 +708,29 @@ async function login(named?: unknown): Promise<string[] | undefined> {
     let judge: Judge | undefined;
     if (typeof named === 'string') {
         judge = JUDGES.find(one => one.name === named);
+        if (judge === undefined) {
+            vscode.window.showWarningMessage(`${named} is no judge the submitter logs in to: ${JUDGES.map(one => one.name).join(', ')}`);
+        }
     } else {
         const task = currentTask(workspace);
         const described = task === null ? undefined : tasks.load(workspace, task);
         const judges = judgesFor(typeof described?.url === 'string' ? described.url : '');
-        const chosen = await vscode.window.showQuickPick(judges.map(one => one.title), { placeHolder: 'The judge to log in to' });
+        // what is started, said before it is: it is given the answers
+        const runs = loginCommand(workspace, { title: '', name: '<judge>', site: '' }).join(' ');
+        const chosen = await vscode.window.showQuickPick(judges.map(one => one.title), { placeHolder: `The judge to log in to (runs: ${runs})` });
         judge = judges.find(one => one.title === chosen);
     }
     if (judge === undefined) {
         return undefined;
     }
+    if (await sessionsAreTracked(workspace.root)) {
+        vscode.window.showWarningMessage(`The submitter keeps its sessions in ${SESSIONS}, in the folder of the project, and git does not `
+            + 'ignore that file there: whoever has it is logged in as you. Add it to .gitignore.');
+    }
     try {
-        return await inTerminal(workspace, `log in to ${judge.title}`, loginCommand(workspace, judge), {});
+        // In a terminal the submitter asks in the terminal: a variable that is there for a tool that
+        // answers for the user (SUBMITTER_EVENTS=ask) would have it wait for that tool
+        return await inTerminal(workspace, `log in to ${judge.title}`, loginCommand(workspace, judge), { SUBMITTER_EVENTS: '' });
     } catch (error) {
         report(error, 'Could not log in');
         return undefined;

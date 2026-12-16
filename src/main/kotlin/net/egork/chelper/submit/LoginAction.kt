@@ -2,7 +2,6 @@ package net.egork.chelper.submit
 
 import com.intellij.execution.RunManager
 import com.intellij.execution.configurations.GeneralCommandLine
-import com.intellij.ide.trustedProjects.TrustedProjects
 import com.intellij.notification.NotificationType
 import com.intellij.openapi.actionSystem.ActionUpdateThread
 import com.intellij.openapi.actionSystem.AnAction
@@ -28,18 +27,14 @@ class LoginAction : AnAction() {
     override fun update(e: AnActionEvent) {
         val project = e.project
         e.presentation.isEnabledAndVisible = project != null && !project.isDisposed &&
-            (RustWorkspace.of(project) != null || settingsFile(project)?.isFile == true)
+            (RustWorkspace.of(project) != null || jvmSubmitter(project) != null)
     }
 
     override fun getActionUpdateThread(): ActionUpdateThread = ActionUpdateThread.BGT
 
     override fun actionPerformed(e: AnActionEvent) {
         val project = e.project ?: return
-        // The submitter is a program the settings of the project name, and it is given a password: not
-        // for a project that was opened without being trusted
-        if (!TrustedProjects.isProjectTrusted(project)) {
-            Messenger.publishMessage("Nothing was started: the project is not trusted, and its settings say what " +
-                "program logs in", NotificationType.WARNING)
+        if (!Submissions.mayStart(project, "Nothing was started")) {
             return
         }
         val application = ApplicationManager.getApplication()
@@ -49,7 +44,7 @@ class LoginAction : AnAction() {
                 return@executeOnPooledThread
             }
             val workspace = RustWorkspace.of(project)
-            val submitter = workspace?.settings?.submitterCommand ?: submitterOf(settingsFile(project))
+            val submitter = workspace?.settings?.submitterCommand ?: jvmSubmitter(project) ?: submitterOf(settingsFile(project))
             application.invokeLater({
                 val task = workspace?.let { RustActions.currentTask(it) }
                 val selected = if (workspace == null) selectedTaskUrl(project) else null
@@ -81,6 +76,22 @@ class LoginAction : AnAction() {
 
     companion object {
         private fun settingsFile(project: Project): File? = project.basePath?.let { File(it, RustSettings.FILE) }
+
+        /**
+         * The submitter of a Java and Kotlin project, as a submission has it: of the settings the plugin
+         * holds for the project, which need the Java plugin and so are asked for by their names. Null
+         * where the project is none.
+         */
+        internal fun jvmSubmitter(project: Project): String? = try {
+            if (!net.egork.chelper.Jvm.available) {
+                null
+            } else {
+                val data = Class.forName("net.egork.chelper.util.Utilities").getMethod("getData", Project::class.java).invoke(null, project)
+                data?.javaClass?.getField("submitterCommand")?.get(data) as? String
+            }
+        } catch (e: Exception) {
+            null
+        }
 
         /** The judges to choose from, the one of the task that is open first. */
         internal fun ordered(first: Judge?): List<Judge> =
@@ -137,6 +148,11 @@ class LoginAction : AnAction() {
             }
             // the root of a workspace is that of its project, also where the project is inside WSL
             val directory = RustWorkspace.of(project)?.rootPath ?: project.basePath
+            if (Submissions.sessionsAreTracked(directory)) {
+                Messenger.publishMessage("The submitter keeps its sessions in ${Submissions.SESSIONS}, in the directory of " +
+                    "the project, and git does not ignore that file there: whoever has it is logged in as you. Add it to " +
+                    ".gitignore", NotificationType.WARNING)
+            }
             Submissions.of(project).login(judge, commandLine(directory, submitter, judge))
         }
     }

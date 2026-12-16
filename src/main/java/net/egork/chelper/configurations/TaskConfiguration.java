@@ -273,8 +273,17 @@ public class TaskConfiguration extends ModuleBasedConfiguration<JavaRunConfigura
                 }
                 parameters.setWorkingDirectory(project.getBasePath());
                 net.egork.chelper.ProjectData data = Utilities.getData(project);
-                launch(parameters, task, TaskUtilities.isKotlinTask(project, task),
-                        data == null ? "" : data.overflowUnchecked, tests, stress);
+                boolean kotlin = TaskUtilities.isKotlinTask(project, task);
+                // the check needs Java 11: an older one would not start with it at all
+                com.intellij.openapi.projectRoots.Sdk jdk = parameters.getJdk();
+                com.intellij.openapi.projectRoots.JavaSdkVersion version = jdk == null ? null
+                        : com.intellij.openapi.projectRoots.JavaSdk.getInstance().getVersion(jdk);
+                boolean old = version != null && !version.isAtLeast(com.intellij.openapi.projectRoots.JavaSdkVersion.JDK_11);
+                if (old && !kotlin && task.failOnOverflow && !task.release) {
+                    Messenger.publishMessage("Integer overflow is not checked in this run: the check needs Java 11 or newer",
+                            com.intellij.notification.NotificationType.WARNING);
+                }
+                launch(parameters, task, kotlin || old, data == null ? "" : data.overflowUnchecked, tests, stress);
                 return parameters;
             }
         };
@@ -305,7 +314,7 @@ public class TaskConfiguration extends ModuleBasedConfiguration<JavaRunConfigura
      * is told. The check for integer overflow is for Java: what Kotlin compiles to has arithmetic of its
      * own making in it.
      *
-     * @param kotlin    whether the task is a Kotlin one
+     * @param kotlin    whether the task is a Kotlin one, or is run by a Java the check does not run on
      * @param unchecked what the check for integer overflow leaves alone, see ProjectData
      */
     public static void launch(JavaParameters parameters, Task task, boolean kotlin, String unchecked, int[] tests,
@@ -334,8 +343,14 @@ public class TaskConfiguration extends ModuleBasedConfiguration<JavaRunConfigura
         if (!task.release) {
             arguments.add("-ea");
             if (task.failOnOverflow && overflowAgent != null) {
-                String left = unchecked == null ? "" : unchecked.replaceAll("[^A-Za-z0-9_$.,]", "");
-                arguments.add("-javaagent:" + overflowAgent + (left.isEmpty() ? "" : "=" + left));
+                StringBuilder left = new StringBuilder();
+                for (int point : (unchecked == null ? "" : unchecked).codePoints().toArray()) {
+                    // the letters of whatever alphabet a class is named in
+                    if (Character.isJavaIdentifierPart(point) || point == '.' || point == ',') {
+                        left.appendCodePoint(point);
+                    }
+                }
+                arguments.add("-javaagent:" + overflowAgent + (left.length() == 0 ? "" : "=" + left));
             }
         }
         for (String parameter : task.vmArgs.split(" ")) {

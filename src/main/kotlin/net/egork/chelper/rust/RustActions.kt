@@ -267,6 +267,9 @@ object RustActions {
 
     fun submit(workspace: RustWorkspace) {
         val project = workspace.project
+        if (!Submissions.mayStart(project, "Nothing was submitted")) {
+            return
+        }
         val task = requireTask(workspace) ?: return
         val application = ApplicationManager.getApplication()
         // the description is a file: it is read, and written, off the UI thread, which only asks and shows

@@ -243,6 +243,24 @@ export function judgesFor(url: string): Judge[] {
     return first === undefined ? JUDGES : [first, ...JUDGES.filter(judge => judge !== first)];
 }
 
+/** The file the submitter keeps its sessions in, in the folder it is started in. */
+export const SESSIONS = '.submitter_cookies.json';
+
+/**
+ * Whether git would take the sessions of the submitter with the rest of that folder: it is a repository,
+ * and the file is not ignored there (git says 1; 0 is ignored, anything else no repository or no git).
+ */
+export function sessionsAreTracked(folder: string): Promise<boolean> {
+    return new Promise(resolve => {
+        try {
+            cp.execFile('git', ['check-ignore', '-q', SESSIONS], { cwd: folder, windowsHide: true, timeout: 10000 },
+                error => resolve(error !== null && (error as { code?: unknown }).code === 1));
+        } catch {
+            resolve(false);
+        }
+    });
+}
+
 /** What logs in to a judge ahead of the submissions: `<submitter> login <judge>`. */
 export function loginCommand(workspace: Workspace, judge: Judge): string[] {
     const submitter = splitArguments(workspace.settings.submitterCommand);

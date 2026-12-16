@@ -330,6 +330,11 @@ class SubmitterOutput(
             return
         }
         lastLine = text.trim()
+        if (login && !outcome.isFinal && question == null && lastLine != PASTE_PROMPT) {
+            // What a login says is what there is to see of it: a code to type in at the judge, say, which
+            // it then waits for
+            status = lastLine!!
+        }
         if (guessedVerdict == null) {
             val guess = when (lineColor) {
                 GREEN -> Outcome.ACCEPTED
@@ -373,8 +378,10 @@ class SubmitterOutput(
         if (login && exitCode == 0) {
             // A login has no verdict: how the tool ended says whether it worked, and what it said last
             // says what it did ("Already logged in", which is not looked into, is not "Logged in")
-            outcome = Outcome.ACCEPTED
-            status = lastLine?.takeIf { it.isNotBlank() } ?: LOGGED_IN
+            // one that could not keep the session says so and ends well all the same: that is not all well
+            val warning = lastErrorLine?.takeIf { it.startsWith("Warning", ignoreCase = true) }
+            outcome = if (warning != null) Outcome.PARTIAL else Outcome.ACCEPTED
+            status = warning ?: lastLine?.takeIf { it.isNotBlank() && it != PASTE_PROMPT } ?: LOGGED_IN
             return
         }
         val guess = guessedVerdict

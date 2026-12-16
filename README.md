@@ -12,8 +12,8 @@ For Visual Studio Code there is an extension of its own, in [`vscode`](vscode/RE
 same Rust, C++ and Python projects, with the same tools of the project.
 
 CHelper is distributed under the MIT licence, see [`LICENSE`](LICENSE). Two parts it carries have licences of
-their own: `VariableGridLayout.java` (Oracle, GPL 2 with the Classpath exception) and `lib/cojac.jar`
-(Apache 2.0).
+their own: `VariableGridLayout.java` (Oracle, GPL 2 with the Classpath exception) and the ASM library
+inside the jar that checks for integer overflow (BSD 3-Clause).
 
 ## Building and installing
 
@@ -138,12 +138,23 @@ output class constructors taking an `OutputStream` and a `Writer`, and `close()`
 ### Debug and release builds
 
 A task is run in the debug build or in the release build. The debug build, the default, runs with
-assertions on (`-ea`) and, for a Java task that asks for it, with integer overflow detection. The release
+assertions on (`-ea`) and, for a Java task that asks for it, with integer overflow detection: the `+`, `-`,
+`*`, `/`, unary `-`, `++` and `+=` of `int` and `long`, and the casts to a narrower type, throw an
+`ArithmeticException` that says what was computed where the result does not fit, in the solution and in the
+library it uses, with whatever Java the project has. The release
 build runs as the judge does, with neither. It is a setting of the task: the **Debug Build / Release Build**
 button on the toolbar switches it for the current task and shows which build is on, and it is among the
 task's settings (Edit Task and the run configuration, advanced). Other options for the JVM are the
 *VM arguments* there; they come after what the plugin adds, so `-da` there switches assertions off in the
 debug build too.
+
+### Where the library is
+
+What a submission takes from a library is decided by the package of a class (*Exclude packages* of the
+project settings), not by where its source is: a library that is kept as a project of its own can be added
+to the project of the tasks as a module (File | New | Module from Existing Sources), with the module of the
+tasks depending on it, and its classes are inlined as those of the project itself are. The sources have to
+be there: what comes as a jar of compiled classes cannot be inlined.
 
 ### Kotlin inlining
 
@@ -306,6 +317,12 @@ window (right side): one card per submission, newest on top, with the problem na
 status, tinted yellow while it is judged and then green or red by the verdict. A sound is played when the
 verdict arrives (the toolbar of the window mutes it). A card links to the submission and the problem and can
 show what submitter printed. The history is kept with the project.
+
+*Log In to a Judge* (Tools | CHelper, in a project of any language) has submitter log in to a judge now, and
+not at the first submission of a contest, where there is least time for it: some judges keep a session for
+a short time only. It runs `submitter login <judge>` for the judge chosen from a list, the judge of the task
+that is open first, and shows it as a card among the submissions, green once submitter says it is logged in.
+What submitter has to ask for it, it asks through the IDE, as for a submission.
 
 `submitter` has to be on the `PATH`; otherwise set `submitterCommand` in `chelper.properties`. It is a command
 line: quotes keep a path with spaces together, and what follows the program is given to it before the

@@ -59,6 +59,179 @@ class PluginTest : LightJavaCodeInsightFixtureTestCase() {
         assertEquals("/**\n */", line("/**\n * @author %A%\n */", "A", ""))
     }
 
+    /**
+     * What a task uses without calling it by name is kept: the constants of an enum that is only asked for
+     * one by its name (valueOf), and the method of an interface that is called with an argument of
+     * another type than it is declared with, an Integer for an int.
+     */
+    fun testJavaInlinerKeepsWhatIsUsedIndirectly() {
+        myFixture.addFileToProject(
+            "lib/io/Reader.java", """
+            package lib.io;
+            public class Reader {
+                private final java.util.Scanner scanner;
+                public Reader(java.io.InputStream stream) { scanner = new java.util.Scanner(stream); }
+                public String next() { return scanner.next(); }
+            }
+            """.trimIndent()
+        )
+        myFixture.addFileToProject(
+            "lib/io/Writer.java", """
+            package lib.io;
+            public class Writer {
+                private final java.io.PrintStream stream;
+                public Writer(java.io.OutputStream stream) { this.stream = new java.io.PrintStream(stream); }
+                public void printLine(int x) { stream.println(x); }
+                public void close() { stream.close(); }
+            }
+            """.trimIndent()
+        )
+        myFixture.addFileToProject(
+            "lib/misc/Level.java", """
+            package lib.misc;
+            public enum Level {
+                low, middle, high
+            }
+            """.trimIndent()
+        )
+        myFixture.addFileToProject(
+            "main/TaskE.java", """
+            package main;
+            import lib.io.Reader;
+            import lib.io.Writer;
+            import lib.misc.Level;
+            public class TaskE {
+                private interface Dfs {
+                    void go(StringBuilder order, int vertex);
+                }
+                enum Days {
+                    monday, tuesday, wednesday, thursday, friday, saturday, sunday
+                }
+                public void solve(int testNumber, Reader in, Writer out) {
+                    int day = Days.valueOf(in.next()).ordinal() + 1;
+                    int level = Level.valueOf(in.next()).ordinal();
+                    StringBuilder order = new StringBuilder();
+                    Dfs dfs = new Dfs() {
+                        public void go(StringBuilder order, int vertex) {
+                            order.append(vertex * 2);
+                        }
+                    };
+                    Integer boxed = day;
+                    dfs.go(order, boxed);
+                    out.printLine(Integer.parseInt(order.toString()) + level);
+                }
+            }
+            """.trimIndent()
+        )
+        Utilities.addProjectData(
+            project,
+            ProjectData(
+                "lib.io.Reader", "lib.io.Writer", arrayOf("java.", "javax.", "com.sun."), "output", "", "archive",
+                "main", "test", false, false, ProjectData.CURRENT_LIBRARY_VERSION, false, true, "java"
+            )
+        )
+        val task = sampleTask("TaskE", "main.TaskE")
+        val source = ReadAction.compute<String, RuntimeException> {
+            val generator = SolutionGenerator(
+                setOf("java.", "javax.", "com.sun."), SolutionGenerator.createMainClassTemplate(task, project), true,
+                MainFileTemplate.getMethod(project, task.taskClass, "solve", "void", "int", task.inputClass, task.outputClass)
+            )
+            generator.createInlinedSource()
+        }
+        assertTrue(source, source.contains("wednesday"))
+        assertTrue(source, source.contains("middle"))
+        assertTrue(source, source.contains("void go(StringBuilder order, int vertex);"))
+        // wednesday is the third day, high the level 2
+        assertEquals("8", Programs.java(source, "Main", "wednesday high\n").trim())
+    }
+
+    /**
+     * The check for integer overflow of a Java task, as a test run has it: the agent the JVM is given
+     * rewrites the classes as they are loaded, whatever Java compiled them (this one, which is new), and
+     * what does not fit throws; what fits, and what has no overflow, is computed as ever.
+     */
+    fun testIntegerOverflowIsDetected() {
+        val source = """
+            import java.util.function.Supplier;
+            public class Main {
+                record Pair(int first, long second) {}
+                static int big = Integer.MAX_VALUE, least = Integer.MIN_VALUE, minus = -1;
+                static long huge = Long.MAX_VALUE;
+                static double wide = 1e10, none = Double.NaN, edge = -2147483648.5;
+                static void say(String name, Supplier<Object> made) {
+                    try {
+                        System.out.println(name + " " + made.get());
+                    } catch (ArithmeticException e) {
+                        System.out.println(name + " ! " + e.getMessage());
+                    }
+                }
+                static int counted() {
+                    int i = big;
+                    i++;
+                    return i;
+                }
+                static int stepped() {
+                    int i = big - 10;
+                    i += 10;
+                    return i;
+                }
+                public static void main(String[] args) {
+                    say("add", () -> big + 1);
+                    say("subtract", () -> least - 1);
+                    say("multiply", () -> big * 2);
+                    say("divide", () -> least / minus);
+                    say("negate", () -> -least);
+                    say("count", () -> counted());
+                    say("step", () -> stepped());
+                    say("long add", () -> huge + 1);
+                    say("long multiply", () -> huge * 2);
+                    say("long multiply down", () -> (huge / 2 + 1) * -2);
+                    say("to int", () -> (int) huge);
+                    say("to byte", () -> (byte) (minus + 201));
+                    say("to char", () -> (int) (char) minus);
+                    say("double to int", () -> (int) wide);
+                    say("nothing to int", () -> (int) none);
+                    say("edge to int", () -> (int) edge);
+                    say("fits", () -> (big - 1) / 2 * 2 - (int) (huge % 1000) + (long) minus * big);
+                    say("shift", () -> big << 1);
+                    say("pair", () -> new Pair(big, huge).first() - 1 + switch (minus) { case -1 -> 1; default -> 0; });
+                }
+            }
+        """.trimIndent()
+        val plain = Programs.java(source, "Main", "")
+        assertFalse(plain, plain.contains("!"))
+        val agent = com.intellij.openapi.application.PathManager.getJarPathForClass(net.egork.chelper.overflow.Checked::class.java)
+        assertNotNull(agent)
+        // as a test run is given it
+        val options = net.egork.chelper.configurations.TaskConfiguration.vmArguments(
+            sampleTask("Main", "Main").let { Task(it.name, it.testType, it.input, it.output, it.tests, it.location, "", it.mainClass,
+                it.taskClass, it.checkerClass, it.checkerParameters, it.testClasses, it.date, it.contestName, it.truncate, it.inputClass,
+                it.outputClass, it.includeLocale, true) }, agent)
+        assertTrue("$options", options.contains("-javaagent:$agent"))
+        val checked = Programs.java(source, "Main", "", options)
+        assertEquals("""
+            add ! int overflow: 2147483647 + 1
+            subtract ! int overflow: -2147483648 - 1
+            multiply ! int overflow: 2147483647 * 2
+            divide ! int overflow: -2147483648 / -1
+            negate ! int overflow: -(-2147483648)
+            count ! int overflow: 2147483647 + 1
+            step 2147483647
+            long add ! long overflow: 9223372036854775807 + 1
+            long multiply ! long overflow: 9223372036854775807 * 2
+            long multiply down -9223372036854775808
+            to int ! int overflow: (int) 9223372036854775807
+            to byte ! byte overflow: (byte) 200
+            to char ! char overflow: (char) -1
+            double to int ! int overflow: (int) 1.0E10
+            nothing to int ! int overflow: (int) NaN
+            edge to int -2147483648
+            fits -808
+            shift -2
+            pair 2147483647
+        """.trimIndent(), checked.trim().replace("\r\n", "\n"))
+    }
+
     fun testJavaInliner() {
         myFixture.addFileToProject(
             "lib/io/Reader.java", """
@@ -270,7 +443,7 @@ class PluginTest : LightJavaCodeInsightFixtureTestCase() {
             debug.location, vmArgs, debug.mainClass, debug.taskClass, debug.checkerClass, debug.checkerParameters, debug.testClasses,
             debug.date, debug.contestName, debug.truncate, debug.inputClass, debug.outputClass, debug.includeLocale, failOnOverflow)
         assertEquals(common + "-ea", arguments(debug, "agent.jar"))
-        assertEquals(common + listOf("-ea", "-javaagent:agent.jar=-Cints -Clongs -Ccasts -Cmath -Xb com.fasterxml.jackson."),
+        assertEquals(common + listOf("-ea", "-javaagent:agent.jar"),
             arguments(with("", true), "agent.jar"))
         assertEquals("a Kotlin task has no overflow detection", common + "-ea", arguments(with("", true), null))
         assertEquals(common, arguments(with("", true).setRelease(true), "agent.jar"))

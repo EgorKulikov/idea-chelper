@@ -122,8 +122,12 @@ object Programs {
         }
     }
 
-    /** Compiles a Java submission whose public class is `mainClass`, runs it and returns what it printed. */
-    fun java(source: String, mainClass: String, input: String): String {
+    /**
+     * Compiles a Java submission whose public class is `mainClass`, runs it and returns what it printed.
+     *
+     * @param options for the JVM that runs it
+     */
+    fun java(source: String, mainClass: String, input: String, options: List<String> = emptyList()): String {
         val directory = Files.createTempDirectory("chelper-java").toFile()
         try {
             val file = File(directory, "$mainClass.java")
@@ -133,7 +137,7 @@ object Programs {
             if (status != 0) {
                 throw AssertionError("The Java submission does not compile:\n$errors\n$source")
             }
-            return run(listOf(javaBinary, "-cp", directory.path, mainClass), input, "Running the Java submission")
+            return run(listOf(javaBinary) + options + listOf("-cp", directory.path, mainClass), input, "Running the Java submission")
         } finally {
             directory.deleteRecursively()
         }

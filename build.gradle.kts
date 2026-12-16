@@ -21,7 +21,7 @@ dependencies {
     implementation(project(":runtime"))
     compileOnly("com.fasterxml.jackson.core:jackson-databind:2.17.2")
     implementation("org.json:json:20240303")
-    implementation(files("lib/cojac.jar"))
+    implementation(project(":overflow"))
 
     intellijPlatform {
         intellijIdea("2026.3")

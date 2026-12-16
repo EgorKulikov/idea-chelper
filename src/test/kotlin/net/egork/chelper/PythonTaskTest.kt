@@ -326,6 +326,110 @@ class PythonTaskTest : JavaCodeInsightFixtureTestCase() {
         File(root, "tasks/a_sum/tests").listFiles()!!.filter { it.name.endsWith(".out") }.forEach { it.delete() }
     }
 
+    /**
+     * A stress run where the programs of the task are started once and asked for test after test (where the
+     * system can fork: not on Windows, where every program is started for every test, as it is everywhere
+     * with CHELPER_STRESS_SERVE=0): that it is done so and not silently otherwise, that a test is run by a
+     * copy that ends as a program does and keeps nothing for the next one, and that the tests are run
+     * several at a time either way.
+     */
+    fun testStressRuns() {
+        RustActions.configure(project, python(), true)
+        val workspace = RustWorkspace.of(project)!!
+        assertEquals("a_sum", RustTasks.create(workspace, RustTasks.parse(task)).task)
+        if (!canRun()) {
+            return
+        }
+        val asked = !com.intellij.openapi.util.SystemInfo.isWindows
+        val directory = File(root, "tasks/a_sum")
+        val command = (RustSupport.configuration(project, "a_sum", false).configuration as RustTaskConfiguration)
+            .cargoCommand(workspace, true)
+        fun lines(vararg line: String) = line.joinToString("\n", postfix = "\n")
+        fun kept() = File(directory, "tests").listFiles()!!.filter { it.name.startsWith("_") }
+        val asEver = emptyMap<String, String>()
+        fun stress(environment: Map<String, String> = asEver): String {
+            kept().forEach { it.delete() }
+            return run(command, false, mapOf("CHELPER_STRESS" to "1") + environment)
+        }
+        val oneWorker = mapOf("CHELPER_STRESS_WORKERS" to "1")
+        val started = mapOf("CHELPER_STRESS_SERVE" to "0")
+        // the generator gives up at test 20: a run that comes that far has found nothing wrong before. With
+        // ten workers it is whichever of the tests 20 to 29 is come to first
+        val generator = lines("import sys", "if int(sys.argv[1]) >= 20:", "    sys.exit(7)", "print(sys.argv[1], 1)")
+        val gaveUp = Regex("The generator failed on test 2\\d: exit code 7")
+        val sum = lines("a, b = map(int, input().split())", "print(a + b)")
+        File(directory, "stress.py").writeText(generator)
+        File(directory, "brute.py").writeText(sum)
+
+        // a solution that is wrong only as a copy of the program that is asked: the module it imports first
+        // was imported by that program, another process. Started for the test alone it is right, which is
+        // what is said of it; and where nothing is asked the run comes to the test the generator gives up at
+        File(root, "library/born.py").writeText(lines("import os", "PID = os.getpid()"))
+        File(directory, "main.py").writeText(lines("import os", "from library.born import PID",
+            "a, b = map(int, input().split())", "print(a + b + (PID != os.getpid()))"))
+        val copied = stress()
+        if (asked) {
+            assertTrue(copied, Regex("Generated test \\d+ failed and is now test _1: Wrong Answer \\(the output was not accepted " +
+                "\\(token #1: expected '\\d+', found '\\d+'\\) in the stress run only: ").containsMatchIn(copied))
+            assertFalse(copied, copied.contains("The generator failed"))
+            assertEquals(listOf("_1.ans", "_1.in"), kept().map { it.name }.sorted())
+            // by one worker it is the first test, and what the copy printed is told
+            val first = stress(oneWorker)
+            assertTrue(first, first.contains("Generated test 1 failed and is now test _1: Wrong Answer (the output was not accepted " +
+                "(token #1: expected '2', found '3') in the stress run only: with every program started anew for this test alone it passed."))
+            assertEquals("1 1\n", File(directory, "tests/_1.in").readText())
+        } else {
+            assertTrue(copied, gaveUp.containsMatchIn(copied))
+        }
+        val alone = stress(started)
+        assertTrue(alone, gaveUp.containsMatchIn(alone))
+        assertFalse(alone, alone.contains("Generated test") || alone.contains("in the stress run only"))
+        assertEquals(emptyList<File>(), kept())
+
+        // nothing is kept from one test to the next: a module that counts how often it was used says "once"
+        // to every program, on every test, by one worker (which asks each program twenty times) as by ten
+        File(root, "library/uses.py").writeText(lines("count = 0", "", "", "def use():", "    global count",
+            "    count += 1", "    return count"))
+        File(directory, "stress.py").writeText(lines("import sys", "from library.uses import use",
+            "if int(sys.argv[1]) >= 20:", "    sys.exit(7)", "print(sys.argv[1], use())"))
+        File(directory, "brute.py").writeText(lines("from library.uses import use", "a, b = map(int, input().split())",
+            "print(a + b if use() == 1 and b == 1 else -1)"))
+        File(directory, "main.py").writeText(lines("from library.uses import use", "a, b = map(int, input().split())",
+            "print(a + b if use() == 1 else -2)"))
+        for (workers in if (asked) listOf(asEver, oneWorker) else listOf(asEver)) {
+            val counted = stress(workers)
+            assertTrue(counted, gaveUp.containsMatchIn(counted))
+            assertFalse(counted, counted.contains("Generated test") || counted.contains("in the stress run only"))
+        }
+
+        // a copy ends as a program does: what was printed to a file the solution opened itself is written,
+        // though nothing says so, and a brute that closes the standard output itself has not failed by it
+        File(directory, "stress.py").writeText(generator)
+        File(directory, "brute.py").writeText(lines("import sys", "a, b = map(int, input().split())", "print(a + b)",
+            "sys.stdout.close()"))
+        File(directory, "main.py").writeText(lines("out = open(1, \"w\", closefd=False)",
+            "a, b = map(int, input().split())", "out.write(str(a + b) + \"\\n\")"))
+        val written = stress()
+        assertTrue(written, gaveUp.containsMatchIn(written))
+        assertFalse(written, written.contains("Generated test") || written.contains("in the stress run only") ||
+            written.contains("brute.py failed"))
+
+        // several tests at a time, whether the programs are asked or started: the generator never comes to
+        // an end on test 1 and fails on test 2, which another worker comes to at once; and the one that
+        // waits for test 1 is not waited for
+        File(directory, "brute.py").delete()
+        File(directory, "main.py").writeText(sum)
+        File(directory, "stress.py").writeText(lines("import sys", "import time", "if sys.argv[1] == \"1\":",
+            "    time.sleep(30)", "if sys.argv[1] == \"2\":", "    sys.exit(7)", "print(sys.argv[1], 1)"))
+        for (way in if (asked) listOf(asEver, started) else listOf(asEver)) {
+            val began = System.nanoTime()
+            val together = stress(way)
+            val took = TimeUnit.NANOSECONDS.toSeconds(System.nanoTime() - began)
+            assertTrue(together, together.contains("The generator failed on test 2: exit code 7"))
+            assertTrue("$took s: $together", took < 20)
+        }
+    }
+
     /** How a task is interacted with: the choice of New Task and Edit Task, and what the tool makes of it. */
     fun testInteractions() {
         RustActions.configure(project, python(), true)

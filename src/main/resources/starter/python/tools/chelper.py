@@ -68,7 +68,7 @@ What the IDE asks for comes through the environment:
     CHELPER_SKIP_TESTS  the names of the tests that are switched off
     CHELPER_STRESS      generate tests until one fails, and keep that one as a test
     CHELPER_STRESS_WORKERS  how many generated tests are run at a time, 1 to 32; 10 without it
-    CHELPER_STRESS_SERVE    0 has every program started for every generated test, one test at a time
+    CHELPER_STRESS_SERVE    0 has every program started for every generated test
     CHELPER_SUBMISSION  a file `submission` writes the submission to as well as to the one of the
                         project; a path that is not absolute is from the root of the project
 A task that is kept as a test (`tests`, `check`) is asked itself: the tests that "disabledTests" of
@@ -83,9 +83,11 @@ test and its output is checked, the programs of the task are each started once, 
 
 and asked for one test after another, see "programs that are asked" below. Each test is still run by
 a process of its own, a copy of the one that has read the program and what it imports: nothing is
-kept from one test to the next. Several tests are run at a time, each by a worker with files of its
-own; the first test that fails ends the run, and need not be the one with the smallest number. It
-is run once more with every program started for it alone, and that run is the one shown.
+kept from one test to the next. A test that fails so is run once more with every program started
+for it alone, and that run is the one shown. Several tests are run at a time, each by a worker with
+files of its own, whether the programs are asked or started for every test; the first test that
+fails ends the run, and need not be the one with the smallest number. Only a task with an interactor
+has its tests run one after another.
 
 It needs Python 3.8 or later, and nothing but the standard library. This file belongs to the
 project: change it as you like.
@@ -355,6 +357,10 @@ class Task:
         else:
             self.interaction = Task.CONSOLE if self.interactive else Task.CLASSIC
         self.scratch = Path(tempfile.mkdtemp(prefix="chelper_" + self.name + "_"))
+        scratches.add(self.scratch)
+        # what ends the stress run this is a worker of, see Halt: it is told of the programs that are
+        # waited for
+        self.halt = None
         # what is not shown of what the solution says on the way: set while generated tests are run
         self.quiet = False
         # whether it is run as a task that is kept as a test: the tests its task.json switches off are not run
@@ -369,6 +375,7 @@ class Task:
 
     def close(self):
         shutil.rmtree(self.scratch, ignore_errors=True)
+        scratches.discard(self.scratch)
 
     def kill_limit(self):
         """A solution that runs longer than this is stopped, where runs are stopped at all: those nobody
@@ -408,7 +415,15 @@ class Task:
         return [sys.executable, str(program)] + [str(argument) for argument in arguments]
 
     def start(self, command, stdin=None, stdout=None, stderr=None):
-        return launch(command, stdin=stdin, stdout=stdout, stderr=stderr, env=self.environment, bufsize=0)
+        return self.waited(launch(command, stdin=stdin, stdout=stdout, stderr=stderr, env=self.environment,
+                                  bufsize=0))
+
+    def waited(self, process):
+        """A program of a test of this task was started and is waited for now: a stress run that ends
+        meanwhile stops it, see Halt. Returns the program."""
+        if self.halt is not None:
+            self.halt.add(process)
+        return process
 
     def setters_environment(self):
         """What a program of the problem setters is started with: what a Python one prints comes in the
@@ -451,7 +466,8 @@ def finish(process, limit, stopped=None):
         return False
 
 
-# what Windows is asked how much memory a program holds with: made when first needed, and once
+# what Windows is asked how much memory a program holds with: made when first needed, and once. (Two
+# workers of a stress run that need it first at the same time make one each, and all use the first.)
 windows_memory = []
 
 
@@ -704,8 +720,8 @@ def run_classic(task, input, answer, output, solution=None, checked=True):
     try:
         with open(input, "rb") as stdin, written as stdout:
             started = time.monotonic()
-            solution = launch(command, stdin=stdin, stdout=stdout, stderr=errors, env=environment, cwd=directory,
-                              bufsize=0)
+            solution = task.waited(launch(command, stdin=stdin, stdout=stdout, stderr=errors, env=environment,
+                                          cwd=directory, bufsize=0))
             bloated = []
 
             def over():
@@ -951,6 +967,10 @@ STOP_PATIENCE = 2.0
 PARENT_POLL = 0.2
 # on Windows, the job the programs that are not started apart are in
 shared_job = []
+# set once the tool is being stopped: no program is started from then on
+stopping = threading.Event()
+# the directories of the tasks that are open, see Task.scratch: a tool that is stopped removes them
+scratches = set()
 
 
 def launch(command, apart=False, **options):
@@ -960,44 +980,60 @@ def launch(command, apart=False, **options):
     # it does not know of, in a session of its own. stop_everything waits for this, see there; and once
     # it has begun nothing is started any more: this waits until the tool is gone
     with spawn_lock:
-        if apart and os.name == "nt":
-            # it does not run before it is in its job: nothing it starts gets away
-            options["creationflags"] = options.get("creationflags", 0) | CREATE_SUSPENDED
-        process = subprocess.Popen(command, start_new_session=apart and os.name != "nt", **options)
-        process.apart = apart
-        process.job = None
-        if os.name == "nt":
-            if apart:
-                try:
-                    process.job = windows_job(process)
-                    windows_resume(process)
-                except BaseException:
-                    # a program of the setters is not run uncontained: it could not be started
-                    if process.job:
-                        process.job[0].TerminateJobObject(process.job[1], 1)
-                        process.job[0].CloseHandle(process.job[1])
-                        process.job = None
-                    stop(process)
-                    process.wait()
-                    for stream in (process.stdin, process.stdout, process.stderr):
-                        if stream:
-                            close(stream)
-                    raise
-            else:
-                with tree_lock:
-                    if not shared_job:
-                        try:
-                            shared_job.append(windows_job())
-                        except OSError:
-                            shared_job.append(None)
-                if shared_job[0]:
-                    kernel, job = shared_job[0]
-                    kernel.AssignProcessToJobObject(job, int(process._handle))
-        with tree_lock:
-            for other in list(running):
-                if other.returncode is not None and not other.apart:
-                    running.discard(other)
-            running.add(process)
+        process = None if stopping.is_set() else remembered(command, apart, options)
+    while process is None:
+        # the tool is being stopped: this thread has nothing more to do, and is gone with the tool
+        time.sleep(1)
+    return process
+
+
+def remembered(command, apart, options):
+    """What launch does, for the one who holds spawn_lock. None if the tool was told to stop meanwhile:
+    the program is not there then."""
+    if apart and os.name == "nt":
+        # it does not run before it is in its job: nothing it starts gets away
+        options["creationflags"] = options.get("creationflags", 0) | CREATE_SUSPENDED
+    process = subprocess.Popen(command, start_new_session=apart and os.name != "nt", **options)
+    process.apart = apart
+    process.job = None
+    if stopping.is_set():
+        # The tool was told to stop while this was being started, and the one that stops it does not wait
+        # for that for ever: it may have gone through what is remembered already, and may hold tree_lock
+        # for good. Nobody else knows of this program, so it is stopped here, with what it has started
+        kill_tree(process)
+        return None
+    if os.name == "nt":
+        if apart:
+            try:
+                process.job = windows_job(process)
+                windows_resume(process)
+            except BaseException:
+                # a program of the setters is not run uncontained: it could not be started
+                if process.job:
+                    process.job[0].TerminateJobObject(process.job[1], 1)
+                    process.job[0].CloseHandle(process.job[1])
+                    process.job = None
+                stop(process)
+                process.wait()
+                for stream in (process.stdin, process.stdout, process.stderr):
+                    if stream:
+                        close(stream)
+                raise
+        else:
+            with tree_lock:
+                if not shared_job:
+                    try:
+                        shared_job.append(windows_job())
+                    except OSError:
+                        shared_job.append(None)
+            if shared_job[0]:
+                kernel, job = shared_job[0]
+                kernel.AssignProcessToJobObject(job, int(process._handle))
+    with tree_lock:
+        for other in list(running):
+            if other.returncode is not None and not other.apart:
+                running.discard(other)
+        running.add(process)
     return process
 
 
@@ -1012,11 +1048,14 @@ def stop_everything(number=None):
     by a thread of its own, see stop_when_told, so every lock it wants is one whose holder goes on and
     lets go of it; a lock that is not had in STOP_PATIENCE all the same is done without, and what is
     known is stopped as it is known."""
-    # a program that is being started is remembered first, and none is started after
+    # a program that is being started is remembered first, and none is started after: launch looks at
+    # this once it has the lock, and again when its program is there
+    stopping.set()
     spawn_lock.acquire(timeout=STOP_PATIENCE)
     # nothing is said any more: a run that was stopped here is no verdict
     quiet = print_lock.acquire(timeout=STOP_PATIENCE / 2)
     tree_lock.acquire(timeout=STOP_PATIENCE)
+    stopped = []
     for process in list(running):
         if getattr(process, "passes_on", False) and process.poll() is None and os.name != "nt":
             # this tool again, with programs of its own to stop
@@ -1026,12 +1065,37 @@ def stop_everything(number=None):
                 pass
         else:
             kill_tree(process)
+            stopped.append(process)
     if quiet:
         try:
             sys.stdout.flush()
         except (OSError, ValueError, RuntimeError):
             pass
+    remove_scratches(stopped)
     os._exit(128 + number if number else 1)
+
+
+def remove_scratches(stopped):
+    """The directories of the tasks that are open are removed by a tool that is stopped too, as well as
+    that can be done: the programs that were stopped, which print to files there, are given a second to
+    be gone first, and a directory something still wrote to as it was removed is removed once more."""
+    until = time.monotonic() + 1
+    for process in stopped:
+        try:
+            process.wait(max(0.0, until - time.monotonic()))
+        except (subprocess.TimeoutExpired, OSError, ValueError):
+            pass
+    for attempt in range(2):
+        try:
+            left = [directory for directory in list(scratches) if os.path.lexists(str(directory))]
+        except RuntimeError:
+            return
+        if not left:
+            return
+        if attempt:
+            time.sleep(0.05)
+        for directory in left:
+            shutil.rmtree(str(directory), ignore_errors=True)
 
 
 def told_to_stop(number, frame):
@@ -2077,7 +2141,14 @@ def run_stored(task):
 
 
 def produce(task, command, input, output, limit):
-    """Runs a program of the task that prints to a file; says how it failed, if it did."""
+    """Runs a program of the task that prints to a file; says how it failed, if it did. The file is a new
+    one every time: something an earlier program that printed there has left behind, and that still
+    holds the file, prints to the old one, which nobody reads. (Where a file that is held cannot be
+    removed, on Windows, it is written over as it is.)"""
+    try:
+        os.unlink(str(output))
+    except OSError:
+        pass
     stdin = open(input, "rb") if input else None
     try:
         with open(output, "wb") as stdout:
@@ -2097,9 +2168,10 @@ def produce(task, command, input, output, limit):
 #
 #     python tools/chelper.py serve <stress|solution|brute|checker> <the program>
 #
-# with CHELPER_SERVE in its environment. It reads the program, imports what the program imports at
-# its top, prints the line "##chelper ready" and then reads its requests from its standard input, a
-# line each, the fields of a line separated by tabs:
+# with CHELPER_SERVE in its environment, which it takes out again: nothing the program starts is to
+# think it is asked too. It reads the program, imports what the program imports before it does
+# anything else, prints the line "##chelper ready" and then reads its requests from its standard
+# input, a line each, the fields of a line separated by tabs:
 #
 #     stress            <the number of the test> <the file to print the test to>
 #     solution, brute   <the file of the test> <the file to print to>
@@ -2109,13 +2181,17 @@ def produce(task, command, input, output, limit):
 # otherwise: the number or the files are its arguments where the program is given arguments, the test
 # is its standard input and the file its standard output where it reads and prints. It prints
 # "##chelper pid <the number of the copy>", waits for the copy, and prints "##chelper ok" if that
-# ended with 0 and "##chelper failed" if not. So nothing a test does is there for the next one; what
-# the program imports is imported once, and a module that reads the standard input when it is
-# imported cannot be: a program that has one is not asked this way (it ends before it is ready).
+# ended with 0 and "##chelper failed <what it ended with>" if not: the exit code, or the number of
+# the signal with a minus. So nothing a test does is there for the next one; what the program
+# imports first is imported once, and a module that reads the standard input when it is imported
+# cannot be: a program that has one is not asked this way (it ends with 3 before it is ready).
 #
 # A program that does not answer in time, or whose copy holds too much memory or prints too much, is
 # stopped, and started anew for the next test. Whatever went wrong with a test, the test is run once
-# more the way every other test is, and it is that run that tells.
+# more the way every other test is, with files of its own, and it is that run that tells. Only what a
+# copy itself did wrong and the program started alone does right is told of as such, see ONLY_ONCE:
+# a program that could not be started to be asked, or was lost on the way, or took too long among
+# the others, has done nothing wrong if the test passes alone.
 
 MARK = b"##chelper "
 # how many generated tests are run at a time where nothing says
@@ -2123,16 +2199,60 @@ STRESS_WORKERS = 10
 # said of a test that failed among the others and passed when it was run again
 ONLY_ONCE = ("in the stress run only: with every program started anew for this test alone it passed. "
              "Something does not do the same every time it is run")
+# what a program that cannot be asked ends with, see serve
+UNREADY = 3
+# a program that could not be started to be asked this many times in a row, by one worker, is not asked
+# by that worker any more
+UNSTARTED = 3
+# what a worker says of a test that was cut short because the run is over
+STOPPED = object()
+# why a program that is asked did not answer, where that is nothing the program did wrong, see Gone
+BLAMELESS = ("time", "memory", "lost")
 
 
 class Gone(Exception):
-    """A program that is asked did not answer: `why` is "time", "memory", "printed", "ended" (it ended, or
-    said that its copy failed), "unready" (it cannot be asked at all, see above) or "stopped" (the run is
-    over: another worker has found its test)."""
+    """A program that is asked did not answer well: `why` is "time", "memory", "printed", "failed" (its
+    copy ended and not with 0: with `code`, as a program that was started is said to have ended),
+    "lost" (it could not be started, or ended, or does not take what it is sent: nothing is known of
+    what the program would have done), "unready" (it cannot be asked at all, see above) or "stopped" (the
+    run is over: another worker has found its test)."""
 
-    def __init__(self, why):
+    def __init__(self, why, code=None):
         Exception.__init__(self, why)
         self.why = why
+        self.code = code
+
+
+class Halt:
+    """What ends a stress run once a test of it has failed: the workers look at it, and the programs they
+    are waiting for meanwhile are stopped, so that no worker sees a brute that runs for ten minutes to
+    its end. A program that is started after that is stopped at once. The worker whose test it is
+    sets this only when it has run the test again, alone: nothing of the test that is told of is cut
+    short."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.over = threading.Event()
+        self.programs = set()
+
+    def is_set(self):
+        return self.over.is_set()
+
+    def add(self, process):
+        with self.lock:
+            self.programs = {other for other in self.programs if other.returncode is None}
+            if self.over.is_set():
+                stop(process)
+            else:
+                self.programs.add(process)
+
+    def set(self):
+        with self.lock:
+            self.over.set()
+            for process in self.programs:
+                # one whose end was seen is not stopped: its number may be another program's by now
+                stop(process)
+            self.programs = set()
 
 
 class Server:
@@ -2140,19 +2260,28 @@ class Server:
 
     def __init__(self, task, role, program):
         environment = dict(task.environment, CHELPER_SERVE="1")
-        # apart: it is stopped with the copy of itself that runs a test
-        self.process = launch([sys.executable, str(Path(__file__).resolve()), "serve", role, str(program)], apart=True,
-                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                              env=environment, bufsize=0)
+        # What it and its copies say to the standard error is kept, of the last test: written at the end
+        # of the file, wherever that is, so that the file is emptied here before a test
+        self.said_file = task.scratch / ("asked_" + role + ".err")
+        self.errors = open(self.said_file, "ab")
+        try:
+            # apart: it is stopped with the copy of itself that runs a test
+            self.process = launch([sys.executable, str(Path(__file__).resolve()), "serve", role, str(program)],
+                                  apart=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.errors,
+                                  env=environment, bufsize=0)
+        except BaseException:
+            self.errors.close()
+            raise
         self.said = b""
         self.ready = False
-        self.memory = (0.0, None)
+        # how much memory a copy was last seen to hold: the copy, when, and how much
+        self.memory = (None, 0.0, None)
 
     def close(self):
         process = self.process
         # with its copy, and before its end is taken notice of: the group is its own until then
         stop_tree(process)
-        for stream in (process.stdin, process.stdout):
+        for stream in (process.stdin, process.stdout, self.errors):
             close(stream)
         process.wait()
         with tree_lock:
@@ -2169,46 +2298,60 @@ class Server:
                             memory = (memory or 0) + int(line.split()[1]) * 1024
                 return memory
             # no /proc: ps is asked, which takes its time, so not more often than four times a second
-            if time.monotonic() - self.memory[0] >= 0.25:
+            # of one copy
+            if self.memory[0] != pid or time.monotonic() - self.memory[1] >= 0.25:
                 asked = subprocess.run(["ps", "-o", "rss=", "-p", str(pid)], stdin=subprocess.DEVNULL,
                                        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
                 text = asked.stdout.decode("ascii", "replace").strip()
-                self.memory = (time.monotonic(), int(text) * 1024 if text.isdigit() else None)
-            return self.memory[1]
+                self.memory = (pid, time.monotonic(), int(text) * 1024 if text.isdigit() else None)
+            return self.memory[2]
         except (OSError, ValueError):
             return None
 
-    def ask(self, fields, limit, stop, memory_limit=0, output=None):
+    def lost(self):
+        """Why a program that says no more, or takes no more, is gone: it cannot be asked if that is what
+        it ended with, see serve, and was lost otherwise."""
+        waited = time.monotonic()
+        while not has_ended(self.process) and time.monotonic() - waited < 1:
+            time.sleep(0.005)
+        return Gone("unready" if self.process.returncode == UNREADY and not self.ready else "lost")
+
+    def ask(self, fields, limit, halt, memory_limit=0, output=None):
         """Sends a request and waits for its answer, `limit` milliseconds at most. Raises Gone if there is
         none; the program is to be closed then."""
         import select
         try:
             line = b"\t".join(os.fsencode(str(field)) for field in fields) + b"\n"
-        except (UnicodeError, ValueError):
-            raise Gone("ended")
+            if os.fstat(self.errors.fileno()).st_size:
+                os.ftruncate(self.errors.fileno(), 0)
+        except (UnicodeError, ValueError, OSError):
+            raise Gone("lost")
         if not send(self.process.stdin, line):
-            # it is gone: before it was ready, if it never said it was
+            # it is gone: what it said before that is still read, it may have said it was ready
             waited = time.monotonic()
             while b"end" not in self.listen(select, 0.1) and time.monotonic() - waited < 1:
                 pass
-            raise Gone("ended" if self.ready else "unready")
+            raise self.lost()
         started = time.monotonic()
         pid = None
         while True:
             for said in self.listen(select, POLL / 1000.0):
                 if said == b"ok":
                     return
-                if said == b"failed":
-                    raise Gone("ended")
+                if said.startswith(b"failed"):
+                    try:
+                        raise Gone("failed", int(said[6:]))
+                    except ValueError:
+                        raise Gone("failed")
                 if said.startswith(b"pid "):
                     try:
                         pid = int(said[4:])
                     except ValueError:
                         pass
                 if said == b"end":
-                    raise Gone("ended" if self.ready else "unready")
+                    raise self.lost()
             # looked at when the answer was not there at once: every POLL milliseconds
-            if stop.is_set():
+            if halt.is_set():
                 raise Gone("stopped")
             if since(started) >= limit:
                 raise Gone("time")
@@ -2250,20 +2393,35 @@ def sendable(path):
     return not any(character in str(path) for character in "\t\n\r")
 
 
+def ended_with(code):
+    """What is said, in a message, of how a copy that failed ended, if that is known."""
+    return " (%s)" % description(code) if code else ""
+
+
 class Worker:
     """One of the workers of a stress run: the task with files of its own, and the programs it asks."""
 
-    def __init__(self, task, index, serve, unready, stop):
+    def __init__(self, task, index, serve, unready, halt):
         self.task = copy.copy(task)
         self.task.scratch = task.scratch / ("worker%d" % index)
         self.task.scratch.mkdir(parents=True, exist_ok=True)
-        self.input, self.answer, self.output = (self.task.scratch / ("stress" + extension)
-                                                for extension in (".in", ".ans", ".out"))
-        self.serve = serve and all(sendable(file) for file in (self.input, self.answer, self.output))
+        self.task.halt = halt
+        # The files of a test that is made and run by the programs that are asked, or by programs started
+        # for it where none is asked; and the files of a test that is run again alone, which are others:
+        # a copy that was stopped for the time it took may not be gone yet, and has the first ones
+        self.asked = tuple(self.task.scratch / ("stress" + extension) for extension in (".in", ".ans", ".out"))
+        self.again_alone = tuple(self.task.scratch / ("alone" + extension) for extension in (".in", ".ans", ".out"))
+        # the files of the test that is being run, and of the one that failed once it has: see again
+        self.input, self.answer, self.output = self.asked
+        self.serve = serve and all(sendable(file) for file in self.asked)
         # the programs that cannot be asked, see Gone: found by one worker, known to all
         self.unready = unready
-        self.stop = stop
+        # how many times in a row a program could not be started to be asked, by this worker
+        self.unstarted = {}
+        self.halt = halt
         self.servers = {}
+        # what the copy that failed last ended with
+        self.code = None
 
     def close(self):
         for server in self.servers.values():
@@ -2272,41 +2430,48 @@ class Worker:
 
     def ask(self, role, program, fields, limit, memory_limit=0, output=None):
         """Asks the program of that role, which is started if it is not there. Returns why it did not
-        answer, see Gone; None if it did, and the test went well."""
-        if role in self.unready:
+        answer, see Gone; None if it did, and the test went well. A program is one that cannot be asked
+        ("unready") when it says so itself, for every worker, and when this worker could not start it
+        UNSTARTED times in a row: once is nothing, the system may have had no room for a moment."""
+        if role in self.unready or self.unstarted.get(role, 0) >= UNSTARTED:
             return "unready"
+        server = self.servers.get(role)
         try:
-            if role not in self.servers:
-                self.servers[role] = Server(self.task, role, program)
-            self.servers[role].ask(fields, limit, self.stop, memory_limit, output)
+            if server is None:
+                server = self.servers[role] = Server(self.task, role, program)
+            server.ask(fields, limit, self.halt, memory_limit, output)
+            self.unstarted[role] = 0
             return None
         except Gone as gone:
             why = gone.why
+            self.code = gone.code
         except OSError:
-            why = "unready"
+            why = "lost"
         # stopped, whatever it is doing: the next test has a new one
-        server = self.servers.pop(role, None)
+        self.servers.pop(role, None)
         if server:
             server.close()
         if why == "unready":
             self.unready.add(role)
+        elif why != "stopped" and not (server and server.ready):
+            self.unstarted[role] = self.unstarted.get(role, 0) + 1
         return why
 
     def test(self, number):
-        """Makes the generated test of that number and runs the solution on it. Returns None if it passed;
-        otherwise the message of a test that could not be made, or the verdict and what was printed."""
+        """Makes the generated test of that number and runs the solution on it. Returns None if it passed
+        and STOPPED if it was cut short, the run being over; otherwise the message of a test that could
+        not be made, or the verdict and what was printed."""
         task = self.task
+        self.input, self.answer, self.output = self.asked
         if not self.serve:
             return self.alone(number)
-        # what went wrong among the programs that are asked: "time" and "memory" are of a program that has
-        # run thousands of tests next to others that do, and are no failure if the test passes alone
         made = self.ask("stress", task.stress, (number, self.input), 60000)
         if made == "unready":
             made = self.make(number)
             if made:
                 return "The generator failed on test %d: %s" % (number, made)
         elif made:
-            return self.again(number, made, True, True, "The generator failed on test %d" % number)
+            return self.again(number, "stress", made)
         if task.brute:
             answered = self.ask("brute", task.brute, (self.input, self.answer), 600000)
             if answered == "unready":
@@ -2314,7 +2479,7 @@ class Worker:
                 if answered:
                     return "brute.py failed on test %d: %s" % (number, answered)
             elif answered:
-                return self.again(number, answered, False, True, "brute.py failed on test %d" % number)
+                return self.again(number, "brute", answered)
         started = time.monotonic()
         ran = self.ask("solution", task.main, (self.input, self.output), task.kill_limit(),
                        task.settings.memory_limit, self.output)
@@ -2326,18 +2491,20 @@ class Worker:
         if ran is None and too_long(self.output):
             ran = "printed"
         if ran:
-            return self.again(number, ran, False, False, None)
+            return self.again(number, "solution", ran)
         if task.checker:
             checked = self.ask("checker", task.checker, (self.input, self.output, answer_given(task, self.answer)), 60000)
             if checked == "unready":
-                checked = None if check(task, self.input, self.answer, self.output).kind == Verdict.OK else "wrong"
+                checked = None
+                if check(task, self.input, self.answer, self.output).kind != Verdict.OK:
+                    return self.again(number, "solution", "wrong")
+            if checked:
+                return self.again(number, "checker", checked)
         else:
             expected = read_file(self.answer)
-            checked = None
-            if expected is not None and compare_tokens(expected, read_file(self.output) or ""):
-                checked = "wrong"
-        if checked:
-            return self.again(number, checked, False, False, None)
+            difference = None if expected is None else compare_tokens(expected, read_file(self.output) or "")
+            if difference:
+                return self.again(number, "solution", "wrong", difference)
         return None
 
     def make(self, number):
@@ -2346,36 +2513,64 @@ class Worker:
     def answer_it(self):
         return produce(self.task, self.task.command(self.task.brute), self.input, self.answer, 600000)
 
-    def again(self, number, why, make, answer, part):
-        """A test did not go well among the programs that are asked: it is run once more, each program
-        started for it alone, and that is what is told of it. The test is the one that was made, and its
-        answer the one that was given: they are made again only where it is their making that failed
-        (`make`, `answer`; `part` is what is said of that then)."""
+    def again(self, number, role, why, difference=None):
+        """A test did not go well among the programs that are asked, with the program of `role`, for the
+        reason `why` (see Gone; "wrong" is an output that was not accepted): it is run once more, each
+        program started for it alone, and that is what is told of it. The test is the one that was made,
+        and its answer the one that was given: they are made again only where it is their making that
+        failed. What is made again is put in files of its own, see Worker. If the test passes alone it
+        has passed where the reason is nothing a program did (BLAMELESS), and has failed in the stress
+        run only where a copy did what the program started alone does not."""
         task = self.task
         if why == "stopped":
             # the run is over: nothing was wrong with this test
-            return None
-        if make:
+            return STOPPED
+        code = self.code if why == "failed" else None
+        # what the copy said as it failed, see Server: the run alone, if it passes, says nothing of it
+        kept = task.scratch / ("asked_" + role + ".err")
+        said = first_lines(read_file(kept) or "").strip() if why == "failed" else ""
+        told = ".\nWhat it said there:\n" + said if said else ""
+        if role == "stress":
+            self.input, self.answer = self.again_alone[:2]
+            if self.answer.exists():
+                self.answer.unlink()
             problem = self.make(number)
             if problem:
                 return "The generator failed on test %d: %s" % (number, problem)
-        if answer and task.brute:
+        if role in ("stress", "brute") and task.brute:
+            self.answer = self.again_alone[1]
             problem = self.answer_it()
             if problem:
                 return "brute.py failed on test %d: %s" % (number, problem)
-        if part:
+        self.output = self.again_alone[2]
+        if role in ("stress", "brute"):
             # the program whose making failed has now made it; the test is still to be run
-            if why in ("time", "memory"):
+            if why in BLAMELESS:
                 return self.alone(number, made=True)
-            return "%s %s" % (part, ONLY_ONCE)
+            part = "The generator" if role == "stress" else "brute.py"
+            return "%s failed on test %d%s %s%s" % (part, number, ended_with(code), ONLY_ONCE, told)
         verdict, printed = run_test(task, self.input, self.answer, self.output)
         if verdict.kind != Verdict.OK:
             return verdict, printed
-        if why in ("time", "memory"):
+        if why in BLAMELESS:
             return None
-        kind = Verdict.WRONG_ANSWER if why == "wrong" else Verdict.RUNTIME_ERROR
-        said = {"wrong": "the output was not accepted", "printed": TOO_MUCH}.get(why, "the solution failed")
-        return Verdict(kind, said + " " + ONLY_ONCE, verdict.milliseconds), printed
+        if role == "checker":
+            # what a checker ends with, if not with 0, is its verdict
+            kind, wrong = Verdict.WRONG_ANSWER, "checker.py did not accept the output" + ended_with(code)
+        elif why == "wrong":
+            kind, wrong, told = Verdict.WRONG_ANSWER, "the output was not accepted", ""
+            if difference:
+                wrong += " (%s)" % difference
+        elif why == "printed":
+            kind, wrong, told = Verdict.RUNTIME_ERROR, TOO_MUCH, ""
+        else:
+            kind, wrong, told = Verdict.RUNTIME_ERROR, "the solution failed" + ended_with(code), ""
+            # what it said as it died is shown with the verdict, as it is of a solution started alone
+            try:
+                shutil.copyfile(kept, task.scratch / "solution.err")
+            except OSError:
+                pass
+        return Verdict(kind, "%s %s%s" % (wrong, ONLY_ONCE, told), verdict.milliseconds), printed
 
     def alone(self, number, made=False):
         """The test of that number with every program started for it alone."""
@@ -2399,10 +2594,12 @@ def run_stress(task):
     watches the run of one generated test among many, so a solution that does not end is stopped as
     that of a task kept as a test is, see kill_limit: that test has failed, and is kept like any other.
 
-    Where the programs can be asked for one test after another, see "programs that are asked", several
-    tests are run at a time, each by a worker with files of its own: worker k of n runs the tests k,
-    k + n, k + 2n and so on. The first failure any of them comes to ends the run; it need not be the
-    one with the smallest number. Otherwise the tests are run one after another."""
+    Where the solution reads the test and its output is checked, several tests are run at a time, each
+    by a worker with files of its own: worker k of n runs the tests k, k + n, k + 2n and so on. The
+    programs are asked for one test after another where they can be, see "programs that are asked", and
+    started for every test where not. The first failure any of the workers comes to ends the run; it
+    need not be the one with the smallest number. The others stop then, and what they wait for is
+    stopped, see Halt. Against an interactor the tests are run one after another."""
     test_set = "Stress"
     say(LINE, "\n", BLUE, "Test set: ", test_set, DEF)
     ide_message("testStarted", name=test_set)
@@ -2419,19 +2616,19 @@ def run_stress(task):
         return fail("An interactive task needs an interactor to be stress tested")
     task.quiet = True
     task.unwatched = True
-    serve = hasattr(os, "fork") and os.name != "nt" and task.interaction == Task.CLASSIC \
-        and os.environ.get("CHELPER_STRESS_SERVE", "") != "0"
+    classic = task.interaction == Task.CLASSIC
+    serve = classic and hasattr(os, "fork") and os.name != "nt" and os.environ.get("CHELPER_STRESS_SERVE", "") != "0"
     count = 1
-    if serve:
+    if classic:
         try:
             count = int(os.environ.get("CHELPER_STRESS_WORKERS", ""))
         except ValueError:
             count = STRESS_WORKERS
         if not 1 <= count <= 32:
             count = STRESS_WORKERS
-    stop = threading.Event()
+    halt = Halt()
     unready = set()
-    workers = [Worker(task, index, serve, unready, stop) for index in range(count)]
+    workers = [Worker(task, index, serve, unready, halt) for index in range(count)]
     lock = threading.Lock()
     # the first failure, with the worker it is of and the number of its test; the rest stop for it
     found = []
@@ -2443,17 +2640,22 @@ def run_stress(task):
         worker = workers[index]
         number = index + 1
         try:
-            while not stop.is_set():
+            while not halt.is_set():
                 try:
                     failed = worker.test(number)
                 except Exception as error:
                     failed = "Test %d could not be run: %s" % (number, error)
                 with lock:
+                    if failed is STOPPED:
+                        # cut short: it has neither passed nor failed
+                        return
                     if failed is not None:
-                        # a test another worker has failed already is the one of the run
-                        if not found and not stop.is_set():
+                        # The first one is the test of the run. It was run again alone before it came
+                        # here, so nothing of it is cut short by the others being stopped now; a test
+                        # that fails after that may well have failed by being stopped, and is not told of
+                        if not found:
                             found.append((worker, number, failed))
-                        stop.set()
+                        halt.set()
                         return
                     progress[0] += 1
                     second = int(time.monotonic() - started)
@@ -2495,9 +2697,35 @@ def run_stress(task):
     return fail("Generated test %d failed and is now test %s: %s" % (number, kept, verdict))
 
 
+def leading_imports(source, path):
+    """The modules a program imports before it does anything else: what its import statements name that
+    come before every other statement, the comment at its top and the imports from __future__ aside.
+    Each with the names that are taken from it, if it is imported for them."""
+    try:
+        body = ast.parse(source, path).body
+    except (SyntaxError, ValueError, RecursionError):
+        return []
+    found = []
+    for index, node in enumerate(body):
+        if index == 0 and is_docstring(node) or is_future(node):
+            continue
+        if isinstance(node, ast.Import):
+            found += [(alias.name, ()) for alias in node.names]
+        elif isinstance(node, ast.ImportFrom):
+            if not node.level and node.module:
+                found.append((node.module, tuple(alias.name for alias in node.names)))
+        else:
+            break
+    return found
+
+
 def serve(role, program):
     """What a program of the task is started as to be asked for one test after another, see "programs that
-    are asked". This is the one that is asked; `served` is the copy of it that runs a test."""
+    are asked". This is the one that is asked; `served` is the copy of it that runs a test. Neither
+    returns from here."""
+    # nothing the program starts is one that is asked: a program of the project in another language
+    # would take this for itself
+    os.environ.pop("CHELPER_SERVE", None)
     path = os.path.abspath(program)
     with open(path, "rb") as file:
         source = file.read()
@@ -2506,9 +2734,11 @@ def serve(role, program):
     # as when the program is started itself: what is next to it is found first
     sys.path[0] = os.path.dirname(path)
     requests = os.dup(0)
-    # What the program imports at its top is imported here, once, and is there in every copy. A module
-    # may read the standard input as it is imported, which is then not the test: it is given one
-    # character to read, and if that was read the program is not one that can be asked.
+    # What the program imports first is imported here, once, and is there in every copy: only what it
+    # imports before it does anything of its own, so that no module is run earlier than the program has
+    # it, before something the program sets up for it, and with the arguments the program has where it is
+    # given none. A module may read the standard input as it is imported, which is then not the test: it
+    # is given one character to read, and if that was read the program is not one that can be asked.
     probe, probed = tempfile.mkstemp(prefix="chelper_serve_")
     os.unlink(probed)
     os.write(probe, b"\n")
@@ -2516,34 +2746,50 @@ def serve(role, program):
     os.dup2(probe, 0)
     # and what a copy needs itself, so that none has to look for it
     import atexit
+    import gc
     import importlib
     import traceback
     import types
-    try:
-        for node in ast.parse(source, path).body:
-            names = []
-            if isinstance(node, ast.Import):
-                names = [alias.name for alias in node.names]
-            elif isinstance(node, ast.ImportFrom) and not node.level and node.module and node.module != "__future__":
-                names = [node.module]
-            for name in names:
-                try:
-                    importlib.import_module(name)
-                except BaseException:
-                    # the program will say so itself, where it matters
-                    pass
-    except (SyntaxError, ValueError, RecursionError):
-        pass
+    import weakref
+    import _io
+    sys.argv = [path]
+    for name, taken in leading_imports(source, path):
+        try:
+            module = importlib.import_module(name)
+            for part in taken:
+                # a name that is not in the package is a module of it
+                if part != "*" and not hasattr(module, part):
+                    importlib.import_module(name + "." + part)
+        except BaseException:
+            # the program will say so itself, where it matters; and it imports nothing after this
+            break
     for stream in (sys.stdout, sys.stderr):
         try:
             stream.flush()
         except (OSError, ValueError):
             pass
     if os.lseek(probe, 0, os.SEEK_CUR) != 0:
-        os._exit(3)
+        os._exit(UNREADY)
     os.dup2(requests, 0)
     os.close(requests)
     os.close(probe)
+    # What a copy has to write at its end of what was printed, see end_of_program: the files that are
+    # open now to be written to, which a module that was imported may have opened to print through, are
+    # remembered, but for the standard ones, and the ones a copy opens are found by it among what it
+    # made itself.
+    standard = []
+    for stream in (sys.stdout, sys.stderr, sys.__stdout__, sys.__stderr__):
+        buffer = getattr(stream, "buffer", None)
+        standard += [stream, buffer, getattr(buffer, "raw", None)]
+    opened = []
+    for thing in gc.get_objects():
+        if issubclass(type(thing), _io._IOBase) and not any(thing is stream for stream in standard):
+            try:
+                if not thing.closed and thing.writable():
+                    opened.append(weakref.ref(thing))
+            except BaseException:
+                pass
+    del standard
     death = None
     if sys.platform.startswith("linux"):
         # a copy that never ends is not left behind by one that was killed outright
@@ -2555,6 +2801,12 @@ def serve(role, program):
     if death is not None:
         # nor is this one, by a tool that was: it may be waiting for a copy then, and not see its input end
         death(1, int(signal.SIGKILL))
+    # What there is now is set apart: a copy that looks for what it has made itself, at its end or
+    # whenever it looks for what it does not need any more, then has little to go through, and does
+    # not get a copy of all there is by going through it.
+    gc.collect()
+    if hasattr(gc, "freeze"):
+        gc.freeze()
     os.write(1, MARK + b"ready\n")
     pending = b""
     while True:
@@ -2564,6 +2816,8 @@ def serve(role, program):
             except InterruptedError:
                 continue
             if not data:
+                # with nothing done that a program does at its end: what the modules that were imported
+                # here have to do then is done by every copy, where the program has it done
                 os._exit(0)
             pending += data
         line, pending = pending.split(b"\n", 1)
@@ -2574,13 +2828,14 @@ def serve(role, program):
         me = os.getpid()
         pid = os.fork()
         if pid == 0:
+            # the copy: whatever happens in it, it ends here, and never reads a request
             status = 1
             try:
                 if death is not None:
                     death(1, int(signal.SIGKILL))
                     if os.getppid() != me:
                         os._exit(1)
-                status = served(role, path, code, fields)
+                status = served(role, path, code, fields, opened)
             finally:
                 os._exit(status)
         os.write(1, MARK + b"pid %d\n" % pid)
@@ -2590,10 +2845,11 @@ def serve(role, program):
                 break
             except InterruptedError:
                 continue
-        os.write(1, MARK + (b"ok\n" if status == 0 else b"failed\n"))
+        ended = -os.WTERMSIG(status) if os.WIFSIGNALED(status) else os.WEXITSTATUS(status)
+        os.write(1, MARK + (b"ok\n" if status == 0 else b"failed %d\n" % ended))
 
 
-def served(role, path, code, fields):
+def served(role, path, code, fields, opened):
     """The copy that runs one test: the program is run as if it had been started for it. Returns what it
     ends with."""
     nowhere = os.open(os.devnull, os.O_RDWR)
@@ -2607,7 +2863,18 @@ def served(role, path, code, fields):
         sys.argv = [path]
         reads, prints = os.open(fields[0], os.O_RDONLY), fields[1]
     os.dup2(reads, 0)
-    os.dup2(os.open(prints, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644) if prints else nowhere, 1)
+    if prints:
+        # A new file, and not the one of the test before written over: something a copy has left behind
+        # that still holds that one prints to a file nobody reads
+        try:
+            os.unlink(prints)
+        except OSError:
+            pass
+        os.dup2(os.open(prints, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644), 1)
+    else:
+        # what a checker prints is kept with what it says to the standard error, as it is when it is
+        # started for a test: it is the reason of its verdict
+        os.dup2(2, 1)
     module = sys.modules["types"].ModuleType("__main__")
     module.__file__ = path
     module.__builtins__ = builtins
@@ -2623,11 +2890,21 @@ def served(role, path, code, fields):
         else:
             sys.stderr.write(str(ended.code) + "\n")
             status = 1
-    except BaseException:
-        sys.modules["traceback"].print_exc()
+    except BaseException as error:
+        # told as the Python that is started for the program tells it: from the program on, without what
+        # runs it here
+        trace = error.__traceback__
+        sys.modules["traceback"].print_exception(type(error), error, trace.tb_next if trace else None)
         status = 1
-    # what the end of a program does that matters here: the threads it started are waited for, what
-    # it has to do at its end is done, and what it printed is written
+    return end_of_program(status, opened)
+
+
+def end_of_program(status, opened):
+    """What the end of a program does that matters here, done by a copy, which ends without it (the real
+    end of a Python takes ten times as long as a small test in a copy, which has to get its own copy of
+    everything the Python lets go of): the threads the program started are waited for, what it has to
+    do at its end is done, and what it printed is written, in that order. Returns what the copy ends
+    with: what the program ended with, or what a Python ends with that could not write what was printed."""
     try:
         for thread in threading.enumerate():
             if thread is not threading.current_thread() and not thread.daemon:
@@ -2635,11 +2912,29 @@ def served(role, path, code, fields):
         sys.modules["atexit"]._run_exitfuncs()
     except BaseException:
         status = status or 1
-    for stream in (sys.stdout, sys.stderr):
+    for name in ("stdout", "stderr"):
+        # one the program has closed itself, or has put nothing in the place of, is left alone
+        stream = getattr(sys, name, None)
         try:
-            stream.flush()
-        except (OSError, ValueError):
-            status = status or 1
+            if stream is not None and not getattr(stream, "closed", False):
+                stream.flush()
+        except BaseException:
+            status = 120
+    # And the files the program printed to that are not the standard ones: a Python writes what is
+    # left in them as it lets go of them at its end. They are the ones that were open when the copy was
+    # made, and of what the copy has made itself the ones that are files
+    try:
+        base = sys.modules["_io"]._IOBase
+        files = [thing() for thing in opened]
+        files += [thing for thing in sys.modules["gc"].get_objects() if issubclass(type(thing), base)]
+    except BaseException:
+        files = []
+    for file in files:
+        try:
+            if file is not None and not file.closed:
+                file.flush()
+        except BaseException:
+            pass
     return status
 
 

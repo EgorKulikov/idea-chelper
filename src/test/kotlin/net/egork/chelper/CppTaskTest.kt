@@ -201,8 +201,16 @@ class CppTaskTest : JavaCodeInsightFixtureTestCase() {
         builder.environment().putAll(environment)
         val process = builder.start()
         process.outputStream.close()
-        val output = process.inputStream.readBytes().toString(Charsets.UTF_8)
-        assertTrue(output, process.waitFor(10, TimeUnit.MINUTES))
+        // a run that never ends is a failure, not a test that never ends
+        val reading = java.util.concurrent.CompletableFuture.supplyAsync { process.inputStream.readBytes() }
+        val output = try {
+            reading.get(10, TimeUnit.MINUTES).toString(Charsets.UTF_8)
+        } catch (late: java.util.concurrent.TimeoutException) {
+            process.toHandle().descendants().forEach { it.destroyForcibly() }
+            process.destroyForcibly()
+            throw AssertionError("it did not end in ten minutes: $command")
+        }
+        assertTrue(output, process.waitFor(1, TimeUnit.MINUTES))
         assertEquals(output, succeeds, process.exitValue() == 0)
         return output
     }
@@ -298,12 +306,115 @@ class CppTaskTest : JavaCodeInsightFixtureTestCase() {
         val unmade = run(mapOf("CHELPER_STRESS" to "1"), false)
         assertTrue(unmade, unmade.contains("The generator failed on test 40: exit code 7"))
         assertFalse(File(root, "tasks/a_sum/tests/_1.in").exists())
+        stressRules(workspace)
         File(root, "tasks/a_sum/brute.cpp").delete()
         File(root, "tasks/a_sum/stress.cpp").delete()
         RustTaskSettings.createPart(workspace, "a_sum", "stress")
         main.writeText(before)
         File(root, "output").deleteRecursively()
         File(root, "tasks/a_sum/tests").listFiles()!!.filter { it.name.endsWith(".out") }.forEach { it.delete() }
+    }
+
+    /**
+     * What holds of a stress run whose programs are started once and asked for test after test, and of
+     * its workers. Where the programs are started for every test (Windows) the same tasks end the way
+     * they do with `CHELPER_STRESS_SERVE=0`.
+     */
+    private fun stressRules(workspace: RustWorkspace) {
+        val windows = System.getProperty("os.name").lowercase().contains("win")
+        val main = File(root, "tasks/a_sum/main.cpp")
+        val solved = main.readText()
+        fun stress(environment: Map<String, String> = emptyMap()): String {
+            val configuration = RustSupport.configuration(project, "a_sum", false).configuration as RustTaskConfiguration
+            return run(configuration.cargoCommand(workspace, true), false, mapOf("CHELPER_STRESS" to "1") + environment)
+        }
+        fun generator(body: String) = File(root, "tasks/a_sum/stress.cpp").writeText(
+            "#include <chrono>\n#include <cstdlib>\n#include <iostream>\n#include <thread>\n" +
+                "int main(int, char** argv) {\n    long long number = std::atoll(argv[1]);\n$body" +
+                "    std::cout << 1 << \"\\n\" << number << \" 1\\n\";\n}\n")
+        // What a program has in its globals is made for every test, by the program that runs it: a
+        // global that is made by reading the input reads the input of its test, and one that counts
+        // the runs has counted none. Nothing is found, and the run ends where the generator does
+        generator("    if (number == 60) {\n        return 7;\n    }\n")
+        File(root, "tasks/a_sum/brute.cpp").writeText("#include <iostream>\n" +
+            "long long tests = [] {\n    long long read = 0;\n    std::cin >> read;\n    return read;\n}();\n" +
+            "int runs = 0;\nint main() {\n    long long a, b;\n    std::cin >> a >> b;\n" +
+            "    std::cout << (tests != 1 || runs++ > 0 ? 0 : a + b) << \"\\n\";\n}\n")
+        val made = stress()
+        assertTrue(made, made.contains("The generator failed on test 60: exit code 7"))
+        assertFalse(File(root, "tasks/a_sum/tests/_1.in").exists())
+        // A solution that is wrong only when it is a copy of a program that is asked for tests: the
+        // test is run again with the solution started for it, passes, and is told of as one that
+        // failed once. Which it is only where the programs are asked: this is what says that they are
+        File(root, "tasks/a_sum/brute.cpp").writeText("#include <iostream>\nint main() {\n    int t;\n    long long a, b;\n" +
+            "    std::cin >> t >> a >> b;\n    std::cout << a + b << \"\\n\";\n}\n")
+        generator("    if (number == 300) {\n        return 7;\n    }\n")
+        main.writeText("#include <cstdlib>\n#include <iostream>\nint main() {\n    int t;\n    long long a, b;\n" +
+            "    std::cin >> t >> a >> b;\n" +
+            "    std::cout << (std::getenv(\"CHELPER_SERVED\") != nullptr && a == 25 ? 0 : a + b) << \"\\n\";\n}\n")
+        val once = stress()
+        if (windows) {
+            assertTrue(once, once.contains("The generator failed on test 300: exit code 7"))
+        } else {
+            assertTrue(once, once.contains("Generated test 25 failed and is now test _1: Wrong Answer (") &&
+                once.contains("once, and not when it was run again on the same test"))
+            assertEquals("1\n25 1\n", File(root, "tasks/a_sum/tests/_1.in").readText())
+            File(root, "tasks/a_sum/tests/_1.in").delete()
+            File(root, "tasks/a_sum/tests/_1.ans").delete()
+        }
+        val never = stress(mapOf("CHELPER_STRESS_SERVE" to "0"))
+        assertTrue(never, never.contains("The generator failed on test 300: exit code 7"))
+        assertFalse(File(root, "tasks/a_sum/tests/_1.in").exists())
+        main.writeText(solved)
+        // Several tests are run at a time, and the first failure ends the run at once: the second
+        // test fails while the first is still being made, which is stopped for it. One worker would
+        // wait for the first
+        generator("    if (number == 1) {\n        std::this_thread::sleep_for(std::chrono::seconds(120));\n    }\n" +
+            "    if (number == 2) {\n        return 7;\n    }\n")
+        for (asked in listOf(emptyMap(), mapOf("CHELPER_STRESS_SERVE" to "0"), mapOf("CHELPER_STRESS_WORKERS" to "2"))) {
+            val started = System.nanoTime()
+            val together = stress(asked)
+            val took = (System.nanoTime() - started) / 1_000_000_000
+            assertTrue(together, together.contains("The generator failed on test 2: exit code 7"))
+            // the build is part of it
+            assertTrue("$asked: it took $took s\n$together", took < 90)
+        }
+        if (!windows) {
+            // A run that is stopped takes along the programs it has started and the directory of its
+            // files. It is the tester that is stopped, as the IDE stops it: the script that started
+            // it does not pass a signal on.
+            // (The runs above took no time: on a disk whose clock is not quite the one of the machine
+            // the program they built is newer than a source written right now, and is not built anew)
+            Thread.sleep(1500)
+            generator("")
+            val configuration = RustSupport.configuration(project, "a_sum", false).configuration as RustTaskConfiguration
+            val builder = ProcessBuilder(configuration.cargoCommand(workspace, true)).directory(root).redirectErrorStream(true)
+            builder.environment()["CHELPER_STRESS"] = "1"
+            val process = builder.start()
+            process.outputStream.close()
+            val lines = process.inputStream.bufferedReader()
+            val said = StringBuilder()
+            val until = System.nanoTime() + TimeUnit.MINUTES.toNanos(5)
+            while (!said.contains("tests passed in") && System.nanoTime() < until) {
+                said.append(lines.readLine() ?: break).append('\n')
+            }
+            assertTrue(said.toString(), said.contains("tests passed in"))
+            val started = process.toHandle().descendants().toList()
+            assertTrue("the tester and the programs of the task: $started", started.size >= 3)
+            val tester = started.filter { it.info().command().orElse("").contains("chelper_tester") }
+            assertEquals("$started", 1, tester.size)
+            tester[0].destroy()
+            assertTrue(process.waitFor(1, TimeUnit.MINUTES))
+            val gone = System.nanoTime() + TimeUnit.SECONDS.toNanos(20)
+            while (started.any { it.isAlive } && System.nanoTime() < gone) {
+                Thread.sleep(50)
+            }
+            assertEquals(emptyList<Long>(), started.filter { it.isAlive }.map { it.pid() })
+            val temporary = File(System.getenv("TMPDIR") ?: "/tmp").list().orEmpty()
+            assertEquals(emptyList<String>(), started.flatMap { program ->
+                temporary.filter { it.startsWith("chelper_a_sum_${program.pid()}_") }
+            })
+        }
     }
 
     fun testSettings() {

@@ -541,14 +541,19 @@ is offered in a notification, once for a version of the plugin's files (*Not now
     program (fork: Linux, macOS, WSL), each program of the task is started once and makes a copy of
     itself for every test, and the copy runs the test and ends. Nothing in a task or a template has
     to be written for it. For C++ that is `tools/serve.cpp`, which the build links into every
-    program of a task (never into a submission) and which does nothing unless `CHELPER_SERVE` is
-    set; for Python it is `python tools/chelper.py serve <part> <program>`, which also imports what
-    the program imports at its top once and for all its copies. Some ten times as many small tests a
-    second for C++, some fifty times for Python. A test that does not pass is run once more, the
-    same test, each program started for it alone, and that run is shown and kept; one that failed
-    for its time or memory among the others and passes alone is no failure. A task with an
-    interactor is run one test at a time by programs started for each, and so is every Python task
-    on Windows; a C++ task on Windows is run by ten workers that start the programs for every test.
+    program of a task (never into a submission), which does nothing unless `CHELPER_SERVE` is set,
+    and which takes over before anything of the program is run: the globals of the program are made
+    in the copy, so one that takes its seed from the clock has another seed in every test (it needs
+    glibc or macOS; with another C library the programs are started for every test). For Python it
+    is `python tools/chelper.py serve <part> <program>`, which also imports once and for all its
+    copies what the program imports at its very top, before any other statement. Some ten times as
+    many small tests a second for C++, some fifty times for Python. A test that does not pass is run
+    once more, the same test, each program started for it alone, and that run is shown and kept; one
+    that failed for its time or memory among the others, or that could not be run at all, and passes
+    alone is no failure, while a program that ended badly as a copy and well alone is reported as
+    one that does not do the same thing every time. With `CHELPER_STRESS_SERVE=0`, and on Windows,
+    the workers start the programs for every test. A task with an interactor is run one test at a
+    time by programs started for each.
   - `CHELPER_PROGRAMS` (Rust only): the plugin has built the task itself, with the arguments the tester
     gives to cargo, shown that build in the Build window, and names the programs it left:
     `<name>=<file>` separated by commas, a name being the name of a program of the task (`a_sum`,

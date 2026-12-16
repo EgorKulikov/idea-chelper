@@ -132,6 +132,11 @@ struct Stream {
     static Stream to_output() { return {TO_OUTPUT, ""}; }
 };
 
+/// Set in a thread whose work is over once it is true: a worker of a stress run, when another has
+/// found the test of the run. A program the thread waits for then is stopped, see
+/// Process::wait_for, and what is made of how it ended is not looked at, see run_stress.
+static thread_local const std::atomic<bool>* run_over = nullptr;
+
 #ifdef _WIN32
 
 /// What the system said of what went wrong last.
@@ -256,8 +261,51 @@ public:
         } else if (err.kind == Stream::TO_OUTPUT) {
             child_err = child_out;
         }
+        // why it could not be started, if it could not
+        std::string why;
+        for (Handle handle : opened) {
+            if (handle == INVALID_HANDLE_VALUE && why.empty()) {
+                why = "a file of its streams could not be opened: " + system_error();
+            }
+        }
+        // Its three streams are all of the tester that is open in the program. The other threads
+        // of a stress run have files open meanwhile, and those would be open in it too for as
+        // long as it runs: a file of theirs could then not be written anew. Where the streams
+        // cannot be named so (one the tester was started with that is not handed on), it is
+        // started as ever.
+#ifdef PROC_THREAD_ATTRIBUTE_HANDLE_LIST
+        STARTUPINFOEXA extended{};
+        STARTUPINFOA& startup = extended.StartupInfo;
+        std::vector<Handle> streams;
+        bool named = true;
+        for (Handle handle : {child_in, child_out, child_err}) {
+            DWORD flags = 0;
+            if (handle == NO_HANDLE || handle == INVALID_HANDLE_VALUE || !GetHandleInformation(handle, &flags) ||
+                (flags & HANDLE_FLAG_INHERIT) == 0) {
+                named = false;
+            } else if (std::find(streams.begin(), streams.end(), handle) == streams.end()) {
+                streams.push_back(handle);
+            }
+        }
+        std::vector<char> room;
+        // the list was made, and is to be let go of
+        bool listed = false;
+        if (named) {
+            SIZE_T size = 0;
+            InitializeProcThreadAttributeList(nullptr, 1, 0, &size);
+            room.resize(size);
+            extended.lpAttributeList = (LPPROC_THREAD_ATTRIBUTE_LIST) room.data();
+            listed = InitializeProcThreadAttributeList(extended.lpAttributeList, 1, 0, &size) != 0;
+            named = listed && UpdateProcThreadAttribute(extended.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+                                                        streams.data(), streams.size() * sizeof(Handle), nullptr,
+                                                        nullptr) != 0;
+        }
+        startup.cb = named ? sizeof(extended) : sizeof(startup);
+#else
         STARTUPINFOA startup{};
+        bool named = false;
         startup.cb = sizeof(startup);
+#endif
         startup.dwFlags = STARTF_USESTDHANDLES;
         startup.hStdInput = child_in;
         startup.hStdOutput = child_out;
@@ -267,8 +315,6 @@ public:
             line += (line.empty() ? "" : " ") + quoted(argument);
         }
         PROCESS_INFORMATION information{};
-        // why it could not be started, if it could not
-        std::string why;
         // a program of the problem setters: if it is a Python one, what it prints is to come when it
         // is printed and in that order. It alone is told so, not what the tester starts otherwise
         std::string environment;
@@ -296,13 +342,36 @@ public:
             }
         }
         if (why.empty()) {
-            started = CreateProcessA(nullptr, line.data(), nullptr, nullptr, TRUE, group ? CREATE_SUSPENDED : 0,
-                                     group ? environment.data() : nullptr,
-                                     directory.empty() ? nullptr : directory.c_str(), &startup, &information) != 0;
-            if (!started) {
-                why = system_error();
+            for (int attempt = 0; attempt < 2 && !started; attempt++) {
+                DWORD flags = group ? CREATE_SUSPENDED : 0;
+#ifdef PROC_THREAD_ATTRIBUTE_HANDLE_LIST
+                if (named) {
+                    flags |= EXTENDED_STARTUPINFO_PRESENT;
+                }
+#endif
+                std::string asked = line;
+                started = CreateProcessA(nullptr, asked.data(), nullptr, nullptr, TRUE, flags,
+                                         group ? environment.data() : nullptr,
+                                         directory.empty() ? nullptr : directory.c_str(), &startup, &information) != 0;
+                if (!started) {
+                    why = system_error();
+                    if (!named) {
+                        break;
+                    }
+                    // once more as ever: it may be the naming of the streams that was refused
+                    named = false;
+                    startup.cb = sizeof(startup);
+                }
+            }
+            if (started) {
+                why.clear();
             }
         }
+#ifdef PROC_THREAD_ATTRIBUTE_HANDLE_LIST
+        if (listed) {
+            DeleteProcThreadAttributeList(extended.lpAttributeList);
+        }
+#endif
         if (started && group) {
             // a program that is not in its job would not be stopped with what it starts: it is not run
             if (AssignProcessToJobObject(job, information.hProcess)) {
@@ -364,8 +433,28 @@ public:
         if (finished) {
             return true;
         }
-        if (WaitForSingleObject(process, milliseconds < 0 ? INFINITE : (DWORD) milliseconds) != WAIT_OBJECT_0) {
-            return false;
+        if (run_over == nullptr) {
+            if (WaitForSingleObject(process, milliseconds < 0 ? INFINITE : (DWORD) milliseconds) != WAIT_OBJECT_0) {
+                return false;
+            }
+        } else {
+            // in short waits: the run may be over before the program is, see run_over
+            auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(milliseconds);
+            bool told = false;
+            while (true) {
+                long long left = milliseconds < 0 ? 20 : std::chrono::duration_cast<std::chrono::milliseconds>(
+                    until - std::chrono::steady_clock::now()).count();
+                if (WaitForSingleObject(process, (DWORD) std::max(0LL, std::min(left, 20LL))) == WAIT_OBJECT_0) {
+                    break;
+                }
+                if (*run_over && !told) {
+                    told = true;
+                    kill();
+                }
+                if (milliseconds >= 0 && left <= 20) {
+                    return false;
+                }
+            }
         }
         DWORD code = 0;
         GetExitCodeProcess(process, &code);
@@ -551,8 +640,8 @@ static sigset_t stop_signals, inherited_signals;
 static std::atomic<bool> halting{false};
 
 /// The directory the tester made for the files of its runs, see Task::make_scratch: a tester that
-/// is stopped, which is how a stress run that finds nothing ends, takes it along. Written once,
-/// before there is anything to stop.
+/// is stopped, which is how a stress run that finds nothing ends, takes it along. Written and read
+/// with running_mutex held: the tester may be stopped as it is written.
 static std::string made_scratch;
 
 extern char** environ;
@@ -565,15 +654,19 @@ static void await_stop() {
     while (sigwait(&stop_signals, &number) != 0) {
     }
     halting = true;
+    std::string scratch;
     {
+        // no program is started after this, see Process
         std::lock_guard<std::mutex> lock(running_mutex);
         for (pid_t target : running_programs) {
             ::kill(target, SIGKILL);
         }
+        scratch = made_scratch;
     }
-    if (!made_scratch.empty()) {
+    // twice: a thread that was writing a file there may have put it back
+    for (int attempt = 0; attempt < 2 && !scratch.empty(); attempt++) {
         std::error_code ignored;
-        std::filesystem::remove_all(made_scratch, ignored);
+        std::filesystem::remove_all(scratch, ignored);
     }
     // and the tester ends the way the signal ends a program
     signal(number, SIG_DFL);
@@ -638,6 +731,9 @@ struct Held {
         asked_of = process;
         told = -1;
         std::string command = "ps -o rss= -p " + std::to_string(process) + " 2>/dev/null";
+        // no program is started while ps is asked: the pipe it answers through would be left
+        // open in that program, see closing_pipe
+        std::lock_guard<std::mutex> lock(running_mutex);
         if (FILE* answered = popen(command.c_str(), "r")) {
             char text[64] = {0};
             if (fgets(text, sizeof(text), answered) != nullptr && std::atoll(text) > 0) {
@@ -752,6 +848,14 @@ public:
         std::fflush(stderr);
         // the program is written down before the tester can be stopped, see running_programs
         std::unique_lock<std::mutex> registering(running_mutex);
+        if (halting) {
+            // The tester is being stopped and has killed what it had started: a program started now
+            // would be left behind. The thread that stops the tester ends it in a moment
+            registering.unlock();
+            while (true) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            }
+        }
 #ifdef __linux__
         pid_t tester = getpid();
 #endif
@@ -876,6 +980,7 @@ public:
         }
         auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(milliseconds);
         long long pause = 50;
+        bool told_over = false;
         while (true) {
             int status = 0;
             // The status of a program is taken, its group stopped and the program forgotten in one
@@ -933,6 +1038,11 @@ public:
             if (milliseconds < 0) {
                 continue;
             }
+            if (run_over != nullptr && *run_over && !told_over) {
+                // the run is over before the program is: it ends in a moment
+                told_over = true;
+                kill();
+            }
             if (std::chrono::steady_clock::now() >= until) {
                 return false;
             }
@@ -946,6 +1056,9 @@ public:
             ::kill(group ? -process : process, SIGKILL);
         }
     }
+
+    /// The number of the program, which is the number of its group if it is one.
+    pid_t number() const { return process; }
 
     bool started = false;
     bool finished = false;
@@ -1687,6 +1800,7 @@ struct Task {
             scratch_made = mkdir(scratch.c_str(), 0700) == 0;
             problem = scratch_made ? "" : std::strerror(errno);
             if (scratch_made) {
+                std::lock_guard<std::mutex> lock(running_mutex);
                 made_scratch = scratch.string();
             }
             if (!scratch_made && errno != EEXIST) {
@@ -3137,7 +3251,9 @@ static std::optional<Failed> stress_test(const Task& worker, long long number) {
 /// asked, and anew after a request it did not get through.
 class Server {
 public:
-    enum Answer { OK, FAILED, TIME, MEMORY, PRINTED, STOPPED };
+    /// LOST is a test that was not run: the program could not be started or asked, or was gone
+    /// before it answered. That says nothing of the test.
+    enum Answer { OK, FAILED, TIME, MEMORY, PRINTED, STOPPED, LOST };
 
     /// `stop` is set when the run is over, another worker having found its test: a run that is
     /// waited for then is stopped.
@@ -3158,13 +3274,13 @@ public:
                                                 "", true, true);
             if (!program->started) {
                 program.reset();
-                return FAILED;
+                return LOST;
             }
         }
         std::string request = input + "\t" + output + "\t" + argument + "\n";
         if (!write_handle(program->to_input, request.data(), request.size())) {
-            program.reset();
-            return FAILED;
+            drop();
+            return LOST;
         }
         auto started = std::chrono::steady_clock::now();
         pid_t copy = -1;
@@ -3180,6 +3296,8 @@ public:
                     copy = (pid_t) std::atol(said.c_str() + 4);
                 } else if (said == "ok") {
                     return OK;
+                } else if (said.compare(0, 5, "lost ") == 0) {
+                    return LOST;
                 } else {
                     if (how != nullptr) {
                         *how = said.compare(0, 7, "failed ") == 0 ? said.substr(7) : said;
@@ -3190,7 +3308,7 @@ public:
             long long left = limit - std::chrono::duration_cast<std::chrono::milliseconds>(
                 std::chrono::steady_clock::now() - started).count();
             if (left <= 0) {
-                program.reset();
+                drop();
                 return TIME;
             }
             struct pollfd waited{program->from_output, POLLIN, 0};
@@ -3202,8 +3320,8 @@ public:
                 }
                 if (done <= 0) {
                     // it is gone: the tester is being stopped, or something stopped the program
-                    program.reset();
-                    return FAILED;
+                    drop();
+                    return LOST;
                 }
                 unread.append(buffer, (size_t) done);
                 continue;
@@ -3211,22 +3329,33 @@ public:
             // It has not answered for a while, and is looked at: one that prints for ever is
             // stopped before the disk is full, one that goes wrong before it has all the memory
             if (*stop) {
-                program.reset();
+                drop();
                 return STOPPED;
             }
             std::error_code unknown;
             if (watched && fs::file_size(output, unknown) > OUTPUT_LIMIT && !unknown) {
-                program.reset();
+                drop();
                 return PRINTED;
             }
             if (memory > 0 && copy > 0 && held.of(copy) > memory) {
-                program.reset();
+                drop();
                 return MEMORY;
             }
         }
     }
 
 private:
+    /// Stops the program with the copy that is running a test, and waits until both are gone: the
+    /// copy is not a program of the tester, and one that is still there for a moment after it was
+    /// killed could still write to the file of a test that is run next.
+    void drop() {
+        pid_t group = program ? program->number() : -1;
+        program.reset();
+        for (int attempt = 0; attempt < 500 && group > 0 && ::kill(-group, 0) == 0; attempt++) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    }
+
     inline static const std::string MARK = "##chelper ";
     std::vector<std::string> command;
     const std::atomic<bool>* stop;
@@ -3261,7 +3390,9 @@ static const char* NOT_AGAIN = "once, and not when it was run again on the same 
 /// run that way: one whose solution reads the test and prints. A test that does not pass is run
 /// once more, each program started for it, and it is that run that is told of. It is the same
 /// test: what the generator printed is kept, and made anew only if the generator is what failed (one
-/// that does not go by the number of the test would print another).
+/// that does not go by the number of the test would print another). A run that passes then is a
+/// failure only if the program itself had ended badly: one that took too long or too much among
+/// the many that run, or was not run at all (Server::LOST), has passed.
 static std::optional<Failed> served_test(const Task& worker, Served& served, long long number) {
     const char* off = std::getenv("CHELPER_STRESS_SERVE");
     fs::path input = worker.scratch / "stress.in", answer = worker.scratch / "stress.ans",
@@ -3270,25 +3401,34 @@ static std::optional<Failed> served_test(const Task& worker, Served& served, lon
         !sendable(input.string()) || !sendable(answer.string()) || !sendable(output.string())) {
         return stress_test(worker, number);
     }
+    // Every file is made anew, not written over: a program of an earlier test that something left
+    // running would write to the file it has, not to the one of this test
+    std::error_code ignored;
+    auto fresh = [&](const fs::path& file) { fs::remove(file, ignored); };
     std::string test = std::to_string(number);
     if (!served.stress) {
         // the number of a test is written over this argument, see tools/serve.cpp
         served.stress = served.server({worker.stress, std::string(20, '0')});
     }
     // a run that was stopped because the stress run is over says nothing of its test
+    fresh(input);
     Server::Answer ran = served.stress->ask("", input.string(), test, 60000, 0, false);
     if (ran == Server::STOPPED) {
         return std::nullopt;
     }
     if (ran != Server::OK) {
+        fresh(input);
+        fresh(answer);
+        fresh(output);
         std::optional<Failed> failed = stress_test(worker, number);
-        return failed ? failed : Failed::not_made("The generator failed on test " + test + " " + NOT_AGAIN);
+        if (failed || ran != Server::FAILED) {
+            return failed;
+        }
+        return Failed::not_made("The generator failed on test " + test + " " + NOT_AGAIN);
     }
-    if (worker.brute.empty()) {
-        // an answer that was left is not the one of this test
-        std::error_code ignored;
-        fs::remove(answer, ignored);
-    } else {
+    // an answer that was left is not the one of this test
+    fresh(answer);
+    if (!worker.brute.empty()) {
         if (!served.brute) {
             served.brute = served.server({worker.brute});
         }
@@ -3297,14 +3437,20 @@ static std::optional<Failed> served_test(const Task& worker, Served& served, lon
             return std::nullopt;
         }
         if (ran != Server::OK) {
+            fresh(answer);
             std::string problem = produce({worker.brute}, Stream::file(input), answer, 600000);
-            return Failed::not_made("brute.cpp failed on test " + test +
-                                    (problem.empty() ? " " + std::string(NOT_AGAIN) : ": " + problem));
+            if (!problem.empty()) {
+                return Failed::not_made("brute.cpp failed on test " + test + ": " + problem);
+            }
+            if (ran == Server::FAILED) {
+                return Failed::not_made("brute.cpp failed on test " + test + " " + NOT_AGAIN);
+            }
         }
     }
     if (!served.solution) {
         served.solution = served.server({worker.solution});
     }
+    fresh(output);
     auto started = std::chrono::steady_clock::now();
     std::string how;
     ran = served.solution->ask(input.string(), output.string(), "", worker.kill_limit(),
@@ -3315,12 +3461,19 @@ static std::optional<Failed> served_test(const Task& worker, Served& served, lon
     long long milliseconds = std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::steady_clock::now() - started).count();
     Verdict found;
+    // whether a run that passes when it is run again is a failure all the same
+    bool counts = true;
     std::error_code unknown;
     if (ran == Server::TIME || (ran == Server::OK && milliseconds > worker.time_limit)) {
         found.kind = Verdict::TIME_LIMIT;
+        counts = false;
     } else if (ran == Server::MEMORY) {
         found.kind = Verdict::RUNTIME_ERROR;
         found.message = worker.used_too_much();
+        counts = false;
+    } else if (ran == Server::LOST) {
+        found.kind = Verdict::RUNTIME_ERROR;
+        counts = false;
     } else if (ran == Server::PRINTED || (ran == Server::OK && fs::file_size(output, unknown) > OUTPUT_LIMIT && !unknown)) {
         found.kind = Verdict::RUNTIME_ERROR;
         found.message = OUTPUT_OVER;
@@ -3335,6 +3488,7 @@ static std::optional<Failed> served_test(const Task& worker, Served& served, lon
             served.checker = served.server(
                 {worker.checker, input.string(), output.string(), worker.answer_given(answer).string()});
         }
+        fresh(said);
         Server::Answer checked = served.checker->ask("", said.string(), "", 60000, 0, false);
         if (checked == Server::STOPPED) {
             return std::nullopt;
@@ -3342,18 +3496,20 @@ static std::optional<Failed> served_test(const Task& worker, Served& served, lon
         if (checked != Server::OK) {
             found.kind = Verdict::WRONG_ANSWER;
             found.message = "the checker did not accept it";
+            counts = checked == Server::FAILED;
         }
     }
     if (found.kind == Verdict::OK) {
         return std::nullopt;
     }
+    fresh(output);
     Verdict alone = run_test(worker, input, answer, output);
     if (alone.kind != Verdict::OK) {
         return Failed::run(alone);
     }
     // The time and the memory of a run among many others are not those of a run by itself: started
     // for the test alone the solution was in time, and that counts
-    if (found.kind == Verdict::TIME_LIMIT || ran == Server::MEMORY) {
+    if (!counts) {
         return std::nullopt;
     }
     found.message += (found.message.empty() ? "" : ", ") + std::string(NOT_AGAIN);
@@ -3436,6 +3592,8 @@ static bool run_stress(const Task& task) {
     std::atomic<long long> reported{0};
     auto work = [&](int index) {
         const Task& worker = worker_of(index);
+        // what this thread waits for is stopped once another has found the test of the run
+        run_over = &stop;
         Served served;
         served.stop = &stop;
         for (long long number = index + 1; !stop; number += count) {
@@ -3467,6 +3625,7 @@ static bool run_stress(const Task& task) {
     };
     if (count == 1) {
         work(0);
+        run_over = nullptr;
     } else {
         std::vector<std::thread> running;
         for (int index = 0; index < count; index++) {
@@ -3492,15 +3651,17 @@ static bool run_stress(const Task& task) {
         free++;
     }
     std::string kept = "_" + std::to_string(free);
-    std::error_code ignored;
+    std::error_code ignored, not_kept;
     fs::create_directories(task.tests, ignored);
-    fs::copy_file(input, task.input_file(kept), fs::copy_options::overwrite_existing, ignored);
-    if (fs::exists(answer)) {
-        fs::copy_file(answer, task.answer_file(kept), fs::copy_options::overwrite_existing, ignored);
+    fs::copy_file(input, task.input_file(kept), fs::copy_options::overwrite_existing, not_kept);
+    if (!not_kept && fs::exists(answer)) {
+        fs::copy_file(answer, task.answer_file(kept), fs::copy_options::overwrite_existing, not_kept);
     }
     print_test(std::to_string(found_number), read_file(input), read_file(answer));
     print_verdict(verdict, verdict.output);
-    return fail("Generated test " + std::to_string(found_number) + " failed and is now test " + kept + ": " +
+    return fail("Generated test " + std::to_string(found_number) + " failed" +
+                (not_kept ? " and could not be kept as test " + kept + " (" + not_kept.message() + "): "
+                          : " and is now test " + kept + ": ") +
                 verdict_name(verdict) + (verdict.message.empty() ? "" : " (" + verdict.message + ")"));
 }
 

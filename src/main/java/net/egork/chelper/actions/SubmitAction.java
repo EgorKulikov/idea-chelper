@@ -124,6 +124,6 @@ public class SubmitAction extends CHelperAction {
         return new GeneralCommandLine(Submissions.Companion.onThisMachine(command))
                 .withWorkDirectory(directory)
                 .withCharset(StandardCharsets.UTF_8)
-                .withEnvironment(Submissions.EVENTS_VARIABLE, Submissions.EVENTS);
+                .withEnvironment(Submissions.environment(Submissions.command(submitter)));
     }
 }

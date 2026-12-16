@@ -6,7 +6,7 @@ import { LANGUAGES, Language, PROPERTIES_ENCODING, SETTINGS_FILE, Settings, Work
 import { Properties } from './properties';
 import * as tasks from './tasks';
 import * as starter from './starter';
-import { SUBMITTER_SITES, debugBuildCommand, debugConfiguration, fromRoot, kill, runCommand, submissionCommand, submissionCopy,
+import { JUDGES, Judge, SUBMITTER_SITES, debugBuildCommand, debugConfiguration, fromRoot, kill, runCommand, submissionCommand, submissionCopy,
     submissionPlace, judgesFor, loginCommand, submitterCommand, submitterRefusal, testerEnvironment, testsCommand, writtenSince } from './commands';
 import { Listener } from './listener';
 import { DRAIN, Failure, Testing } from './testing';
@@ -697,19 +697,24 @@ async function copySubmission(): Promise<void> {
 /**
  * Logs in to a judge now, ahead of a contest, and not at the first submission: some judges keep a session
  * for a short time only. The login is the submitter's, in a terminal, where it asks what it has to. The
- * judge of the task that is open comes first. Resolves to the command that was started, or to nothing.
+ * judge is chosen from a list, the one of the task that is open first; a caller that names one (the name
+ * `submitter login` takes) is asked nothing. Resolves to the command that was started, or to nothing.
  */
-async function login(): Promise<string[] | undefined> {
+async function login(named?: unknown): Promise<string[] | undefined> {
     const workspace = requireProject();
     if (workspace === null) {
         return undefined;
     }
-    const task = currentTask(workspace);
-    const described = task === null ? undefined : tasks.load(workspace, task);
-    const site = tasks.site(typeof described?.url === 'string' ? described.url : '');
-    const judges = judgesFor(site);
-    const chosen = await vscode.window.showQuickPick(judges.map(judge => judge.title), { placeHolder: 'The judge to log in to' });
-    const judge = judges.find(one => one.title === chosen);
+    let judge: Judge | undefined;
+    if (typeof named === 'string') {
+        judge = JUDGES.find(one => one.name === named);
+    } else {
+        const task = currentTask(workspace);
+        const described = task === null ? undefined : tasks.load(workspace, task);
+        const judges = judgesFor(typeof described?.url === 'string' ? described.url : '');
+        const chosen = await vscode.window.showQuickPick(judges.map(one => one.title), { placeHolder: 'The judge to log in to' });
+        judge = judges.find(one => one.title === chosen);
+    }
     if (judge === undefined) {
         return undefined;
     }

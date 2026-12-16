@@ -167,7 +167,7 @@ private class SubmissionsPanel(private val project: Project) : JPanel(BorderLayo
         header.add(time, BorderLayout.EAST)
         card.add(header, BorderLayout.NORTH)
 
-        val status = JBLabel(submission.status.ifBlank { "Submitting" })
+        val status = JBLabel(submission.status.ifBlank { if (submission.login) "Logging in" else "Submitting" })
         status.putClientProperty("html.disable", true)
         if (!outcome.isFinal) {
             status.icon = AllIcons.Process.Step_1
@@ -181,7 +181,7 @@ private class SubmissionsPanel(private val project: Project) : JPanel(BorderLayo
             links.add(ActionLink("Submission") { BrowserUtil.browse(url) })
         }
         if (Web.isWebAddress(submission.problemUrl)) {
-            links.add(ActionLink("Problem") { BrowserUtil.browse(submission.problemUrl) })
+            links.add(ActionLink(if (submission.login) "Judge" else "Problem") { BrowserUtil.browse(submission.problemUrl) })
         }
         if (submission.log.isNotBlank()) {
             links.add(ActionLink(if (submission in expanded) "Hide output" else "Output") {

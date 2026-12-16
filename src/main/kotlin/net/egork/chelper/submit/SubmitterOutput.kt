@@ -31,6 +31,9 @@ class SubmitterOutput(
 ) {
     val isLogin: Boolean get() = login
 
+    /** What is said of a tool that wants what it cannot ask for here. */
+    private fun notLoggedIn(): String = if (login) LOGIN_NOT_ASKED else NOT_LOGGED_IN
+
     /** What is shown until the tool says more. */
     private val starting = if (login) "Logging in" else "Submitting"
 
@@ -117,7 +120,7 @@ class SubmitterOutput(
         if (!waitsForPaste || isOver) {
             return false
         }
-        failed(NOT_LOGGED_IN)
+        failed(notLoggedIn())
         return true
     }
 
@@ -368,9 +371,10 @@ class SubmitterOutput(
             return
         }
         if (login && exitCode == 0) {
-            // a login has no verdict: how the tool ended says whether it worked
+            // A login has no verdict: how the tool ended says whether it worked, and what it said last
+            // says what it did ("Already logged in", which is not looked into, is not "Logged in")
             outcome = Outcome.ACCEPTED
-            status = LOGGED_IN
+            status = lastLine?.takeIf { it.isNotBlank() } ?: LOGGED_IN
             return
         }
         val guess = guessedVerdict
@@ -379,7 +383,7 @@ class SubmitterOutput(
                 outcome = Outcome.FAILED
                 val said = problem ?: lastErrorLine ?: lastLine ?: "submitter exited with status $exitCode"
                 // a submitter that cannot ask through the IDE, wanting a login
-                status = if (said.contains("not a terminal")) NOT_LOGGED_IN else said
+                status = if (said.contains("not a terminal")) notLoggedIn() else said
             }
             guess != null && !sawEvents -> {
                 status = guess.first
@@ -411,6 +415,8 @@ class SubmitterOutput(
         const val NOT_LOGGED_IN = "Not logged in, and this submitter cannot ask for a login here: update it, or " +
             "run `submitter login <address of the problem>` in a terminal"
         const val LOGGED_IN = "Logged in"
+        const val LOGIN_NOT_ASKED = "This submitter cannot ask for a login here: update it, or run `submitter login " +
+            "<judge>` in a terminal, in the directory of the project"
         private const val LOG_LIMIT = 8000
         private const val LINE_LIMIT = 4000
 

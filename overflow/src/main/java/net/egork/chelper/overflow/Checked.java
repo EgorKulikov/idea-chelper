@@ -133,10 +133,16 @@ public final class Checked {
     }
 
     public static int toInt(float a) {
-        return toInt((double) a);
+        if (a != a || a <= -2147483649.0 || a >= 2147483648.0) {
+            throw over("(int) " + a, "int");
+        }
+        return (int) a;
     }
 
     public static long toLong(float a) {
-        return toLong((double) a);
+        if (a != a || a < -9223372036854775808.0 || a >= 9223372036854775808.0) {
+            throw over("(long) " + a, "long");
+        }
+        return (long) a;
     }
 }

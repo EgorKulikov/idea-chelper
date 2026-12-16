@@ -5,6 +5,7 @@ import com.intellij.openapi.actionSystem.ActionManager
 import com.intellij.openapi.application.ReadAction
 import com.intellij.testFramework.fixtures.LightJavaCodeInsightFixtureTestCase
 import net.egork.chelper.checkers.TokenChecker
+import java.io.File
 import net.egork.chelper.codegeneration.MainFileTemplate
 import net.egork.chelper.codegeneration.SolutionGenerator
 import net.egork.chelper.configurations.TaskConfigurationType
@@ -21,7 +22,7 @@ class PluginTest : LightJavaCodeInsightFixtureTestCase() {
         for (id in listOf(
             "newTaskCustom", "editTests", "archiveTask", "deleteTask", "newTask", "copySource",
             "submitTask", "chelperListener", "stressTest", "editProjectProperties", "unarchiveTask", "editTask", "bulkAdd", "CHelper.Group",
-            "updateProjectFiles",
+            "updateProjectFiles", "loginToJudge",
         )) {
             assertNotNull("action $id", actions.getAction(id))
         }
@@ -61,8 +62,10 @@ class PluginTest : LightJavaCodeInsightFixtureTestCase() {
 
     /**
      * What a task uses without calling it by name is kept: the constants of an enum that is only asked for
-     * one by its name (valueOf), and the method of an interface that is called with an argument of
-     * another type than it is declared with, an Integer for an int.
+     * one by its name (valueOf) or for all of them (values), and the method of an interface that is
+     * called with an argument of another type than it is declared with, an Integer for an int. The two
+     * methods of the enum are the compiler's, and writing them out is what used to fail; the rest is what
+     * two old reports were about, and is here so that it stays as it is.
      */
     fun testJavaInlinerKeepsWhatIsUsedIndirectly() {
         myFixture.addFileToProject(
@@ -108,7 +111,7 @@ class PluginTest : LightJavaCodeInsightFixtureTestCase() {
                     monday, tuesday, wednesday, thursday, friday, saturday, sunday
                 }
                 public void solve(int testNumber, Reader in, Writer out) {
-                    int day = Days.valueOf(in.next()).ordinal() + 1;
+                    int day = Days.valueOf(in.next()).ordinal() + 1 + Days.values().length - 7;
                     int level = Level.valueOf(in.next()).ordinal();
                     StringBuilder order = new StringBuilder();
                     Dfs dfs = new Dfs() {
@@ -148,16 +151,35 @@ class PluginTest : LightJavaCodeInsightFixtureTestCase() {
     /**
      * The check for integer overflow of a Java task, as a test run has it: the agent the JVM is given
      * rewrites the classes as they are loaded, whatever Java compiled them (this one, which is new), and
-     * what does not fit throws; what fits, and what has no overflow, is computed as ever.
+     * what does not fit throws; what fits, and what has no overflow, is computed as ever. Every operation
+     * it rewrites is here, in a method, a lambda, a constructor, a method of an interface and another
+     * class; so is what it leaves alone.
      */
     fun testIntegerOverflowIsDetected() {
         val source = """
             import java.util.function.Supplier;
             public class Main {
                 record Pair(int first, long second) {}
-                static int big = Integer.MAX_VALUE, least = Integer.MIN_VALUE, minus = -1;
-                static long huge = Long.MAX_VALUE;
-                static double wide = 1e10, none = Double.NaN, edge = -2147483648.5;
+                interface Shape {
+                    default int twice(int side) {
+                        return side * 2;
+                    }
+                }
+                static class Inner implements Shape {
+                    static int made = small * 3;
+                    final int kept;
+                    Inner(int start) {
+                        kept = start + 1;
+                    }
+                }
+                static int big = Integer.MAX_VALUE, least = Integer.MIN_VALUE, minus = -1, small = 7;
+                static long huge = Long.MAX_VALUE, deep = Long.MIN_VALUE, back = -1;
+                static double wide = 1e10, none = Double.NaN, edge = -2147483648.5, vast = 1e30;
+                static float lofty = 1e10f, immense = 1e30f;
+                @Override
+                public int hashCode() {
+                    return big * 31 + small;
+                }
                 static void say(String name, Supplier<Object> made) {
                     try {
                         System.out.println(name + " " + made.get());
@@ -175,6 +197,11 @@ class PluginTest : LightJavaCodeInsightFixtureTestCase() {
                     i += 10;
                     return i;
                 }
+                static int lowered() {
+                    int i = least;
+                    i--;
+                    return i;
+                }
                 public static void main(String[] args) {
                     say("add", () -> big + 1);
                     say("subtract", () -> least - 1);
@@ -183,33 +210,75 @@ class PluginTest : LightJavaCodeInsightFixtureTestCase() {
                     say("negate", () -> -least);
                     say("count", () -> counted());
                     say("step", () -> stepped());
+                    say("lower", () -> lowered());
                     say("long add", () -> huge + 1);
+                    say("long subtract", () -> deep - 1);
                     say("long multiply", () -> huge * 2);
                     say("long multiply down", () -> (huge / 2 + 1) * -2);
+                    say("long divide", () -> deep / back);
+                    say("long negate", () -> -deep);
                     say("to int", () -> (int) huge);
                     say("to byte", () -> (byte) (minus + 201));
+                    say("to short", () -> (short) big);
                     say("to char", () -> (int) (char) minus);
                     say("double to int", () -> (int) wide);
                     say("nothing to int", () -> (int) none);
                     say("edge to int", () -> (int) edge);
+                    say("double to long", () -> (long) vast);
+                    say("float to int", () -> (int) lofty);
+                    say("float to long", () -> (long) immense);
                     say("fits", () -> (big - 1) / 2 * 2 - (int) (huge % 1000) + (long) minus * big);
+                    say("fits narrowed", () -> -small + (byte) small + (short) small + (long) wide + (int) (lofty / 1e9f) + -back);
                     say("shift", () -> big << 1);
                     say("pair", () -> new Pair(big, huge).first() - 1 + switch (minus) { case -1 -> 1; default -> 0; });
+                    say("hash", () -> new Main().hashCode());
+                    say("of an interface", () -> new Inner(1).twice(big));
+                    say("constructor", () -> new Inner(big).kept);
+                    say("made at the start", () -> Inner.made);
+                    say("another class", () -> Lib.tripled(huge));
+                    for (String name : new String[] {"Future1", "Future2"}) {
+                        try {
+                            Class.forName(name);
+                        } catch (Throwable refused) {
+                            System.out.println(name + " is of no Java there is");
+                        }
+                    }
                 }
             }
         """.trimIndent()
-        val plain = Programs.java(source, "Main", "")
-        assertFalse(plain, plain.contains("!"))
+        val others = mapOf(
+            "Lib.java" to "public class Lib {\n    public static long tripled(long x) {\n        return x * 3;\n    }\n}\n",
+            "Future1.java" to "public class Future1 {\n}\n", "Future2.java" to "public class Future2 {\n}\n",
+            // an older copy of the library that reads classes, as a program may bring one: the agent has its own
+            "org/objectweb/asm/ClassReader.java" to "package org.objectweb.asm;\npublic class ClassReader {\n" +
+                "    public ClassReader(byte[] bytes) {\n        throw new IllegalArgumentException(\"another one\");\n    }\n}\n"
+        )
+        // two classes of a Java that is not there yet, which nothing reads
+        val future: (File) -> Unit = { classes ->
+            for (name in listOf("Future1.class", "Future2.class")) {
+                val bytes = File(classes, name).readBytes()
+                bytes[6] = 0x7F
+                bytes[7] = 0x7F
+                File(classes, name).writeBytes(bytes)
+            }
+        }
+        val plain = Programs.java(source, "Main", "", emptyList(), others, future)
+        assertFalse(plain, plain.contains("!") || plain.contains("CHelper"))
         val agent = com.intellij.openapi.application.PathManager.getJarPathForClass(net.egork.chelper.overflow.Checked::class.java)
         assertNotNull(agent)
+        // the licence of what it is built on goes with it
+        java.util.zip.ZipFile(agent!!).use { jar ->
+            assertTrue(jar.getEntry("META-INF/licences/ASM-LICENSE.txt").let { jar.getInputStream(it).readBytes() }
+                .toString(Charsets.UTF_8).contains("Redistributions in binary form must reproduce"))
+        }
         // as a test run is given it
-        val options = net.egork.chelper.configurations.TaskConfiguration.vmArguments(
-            sampleTask("Main", "Main").let { Task(it.name, it.testType, it.input, it.output, it.tests, it.location, "", it.mainClass,
-                it.taskClass, it.checkerClass, it.checkerParameters, it.testClasses, it.date, it.contestName, it.truncate, it.inputClass,
-                it.outputClass, it.includeLocale, true) }, agent)
+        val checking = sampleTask("Main", "Main").let { Task(it.name, it.testType, it.input, it.output, it.tests, it.location, "", it.mainClass,
+            it.taskClass, it.checkerClass, it.checkerParameters, it.testClasses, it.date, it.contestName, it.truncate, it.inputClass,
+            it.outputClass, it.includeLocale, true) }
+        val options = net.egork.chelper.configurations.TaskConfiguration.vmArguments(checking, agent, "")
         assertTrue("$options", options.contains("-javaagent:$agent"))
-        val checked = Programs.java(source, "Main", "", options)
-        assertEquals("""
+        val ran = Programs.java(source, "Main", "", options, others, future).trim().replace("\r\n", "\n").lines()
+        val expected = """
             add ! int overflow: 2147483647 + 1
             subtract ! int overflow: -2147483648 - 1
             multiply ! int overflow: 2147483647 * 2
@@ -217,19 +286,95 @@ class PluginTest : LightJavaCodeInsightFixtureTestCase() {
             negate ! int overflow: -(-2147483648)
             count ! int overflow: 2147483647 + 1
             step 2147483647
+            lower ! int overflow: -2147483648 - 1
             long add ! long overflow: 9223372036854775807 + 1
+            long subtract ! long overflow: -9223372036854775808 - 1
             long multiply ! long overflow: 9223372036854775807 * 2
             long multiply down -9223372036854775808
+            long divide ! long overflow: -9223372036854775808 / -1
+            long negate ! long overflow: -(-9223372036854775808)
             to int ! int overflow: (int) 9223372036854775807
             to byte ! byte overflow: (byte) 200
+            to short ! short overflow: (short) 2147483647
             to char ! char overflow: (char) -1
             double to int ! int overflow: (int) 1.0E10
             nothing to int ! int overflow: (int) NaN
             edge to int -2147483648
+            double to long ! long overflow: (long) 1.0E30
+            float to int ! int overflow: (int) 1.0E10
+            float to long ! long overflow: (long) 1.0E30
             fits -808
+            fits narrowed 10000000018
             shift -2
             pair 2147483647
-        """.trimIndent(), checked.trim().replace("\r\n", "\n"))
+            hash 2147483624
+            of an interface ! int overflow: 2147483647 * 2
+            constructor ! int overflow: 2147483647 + 1
+            made at the start 21
+            another class ! long overflow: 9223372036854775807 * 3
+            Future1 is of no Java there is
+            Future2 is of no Java there is
+        """.trimIndent().lines()
+        assertEquals(expected.joinToString("\n"), ran.filter { !it.startsWith("CHelper:") }.joinToString("\n"))
+        // a class that could not be read is told of, each one, and the rest is checked all the same
+        val told = ran.filter { it.startsWith("CHelper:") }
+        assertEquals("$told", 2, told.size)
+        assertTrue("$told", told[0].startsWith("CHelper: integer overflow is not checked in Future1: ") &&
+            told[1].startsWith("CHelper: integer overflow is not checked in Future2: "))
+        // what the settings of the project name is left alone, and only that
+        val leaving = net.egork.chelper.configurations.TaskConfiguration.vmArguments(checking, agent, " Lib , no such; thing ")
+        assertTrue("$leaving", leaving.contains("-javaagent:$agent=Lib,nosuchthing"))
+        val left = Programs.java(source, "Main", "", leaving, others, future).trim().replace("\r\n", "\n").lines()
+            .filter { !it.startsWith("CHelper:") }
+        assertEquals(expected.map { if (it.startsWith("another class")) "another class 9223372036854775805" else it }.joinToString("\n"),
+            left.joinToString("\n"))
+    }
+
+    /**
+     * A test run of a task as it is started: the tester with the agent where the task asks for the check, in
+     * the debug build, and without it in the release build and for a Kotlin task. A test whose answer is
+     * what wraps passes without the check and fails with it.
+     */
+    fun testATestRunChecksForOverflow() {
+        val root = com.intellij.openapi.util.io.FileUtil.createTempDirectory("overflow", null)
+        try {
+            File(root, "lib/io").mkdirs()
+            File(root, "main").mkdirs()
+            File(root, "lib/io/Reader.java").writeText("package lib.io;\npublic class Reader {\n    private final java.util.Scanner scanner;\n" +
+                "    public Reader(java.io.InputStream stream) {\n        scanner = new java.util.Scanner(stream);\n    }\n" +
+                "    public int readInt() {\n        return scanner.nextInt();\n    }\n}\n")
+            File(root, "lib/io/Writer.java").writeText("package lib.io;\npublic class Writer {\n    private final java.io.PrintWriter stream;\n" +
+                "    public Writer(java.io.OutputStream stream) {\n        this.stream = new java.io.PrintWriter(stream);\n    }\n" +
+                "    public Writer(java.io.Writer writer) {\n        this.stream = new java.io.PrintWriter(writer);\n    }\n" +
+                "    public void printLine(int x) {\n        stream.println(x);\n    }\n    public void close() {\n        stream.close();\n    }\n}\n")
+            File(root, "main/TaskO.java").writeText("package main;\nimport lib.io.Reader;\nimport lib.io.Writer;\npublic class TaskO {\n" +
+                "    public void solve(int testNumber, Reader in, Writer out) {\n        out.printLine(in.readInt() + in.readInt());\n    }\n}\n")
+            val sources = listOf("lib/io/Reader.java", "lib/io/Writer.java", "main/TaskO.java").map { File(root, it) }
+            val plain = sampleTask("TaskO", "main.TaskO")
+            fun task(failOnOverflow: Boolean) = Task(plain.name, plain.testType, plain.input, plain.output,
+                arrayOf(Test("1 2\n", "3\n", 0), Test("2147483647 1\n", "-2147483648\n", 1)), plain.location, "", plain.mainClass,
+                plain.taskClass, plain.checkerClass, plain.checkerParameters, plain.testClasses, plain.date, plain.contestName,
+                plain.truncate, plain.inputClass, plain.outputClass, plain.includeLocale, failOnOverflow)
+            fun run(task: Task, kotlin: Boolean): String {
+                File(root, "main/TaskO.json").writeText(TaskUtilities.mapper.writeValueAsString(task))
+                val parameters = com.intellij.execution.configurations.JavaParameters()
+                net.egork.chelper.configurations.TaskConfiguration.launch(parameters, task, kotlin, "", null, false)
+                assertEquals("net.egork.chelper.tester.NewTester", parameters.mainClass)
+                assertEquals(!kotlin && task.failOnOverflow && !task.release,
+                    parameters.vmParametersList.list.any { it.startsWith("-javaagent:") })
+                return Programs.javaProject(sources, parameters.mainClass, parameters.programParametersList.list, root,
+                    parameters.vmParametersList.list)
+            }
+            for ((unchecked, kotlin) in listOf(task(false) to false, task(true).setRelease(true) to false, task(true) to true)) {
+                val passed = run(unchecked, kotlin)
+                assertTrue(passed, passed.contains("All tests passed"))
+            }
+            val failed = run(task(true), false)
+            assertFalse(failed, failed.contains("All tests passed"))
+            assertTrue(failed, failed.contains("int overflow: 2147483647 + 1"))
+        } finally {
+            root.deleteRecursively()
+        }
     }
 
     fun testJavaInliner() {
@@ -438,7 +583,7 @@ class PluginTest : LightJavaCodeInsightFixtureTestCase() {
 
         // the debug build checks what the judge does not; the arguments of the task come last and can undo it
         val common = listOf("-Dchelper.colors=true", "-XX:-OmitStackTraceInFastThrow")
-        fun arguments(task: Task, agent: String?) = net.egork.chelper.configurations.TaskConfiguration.vmArguments(task, agent)
+        fun arguments(task: Task, agent: String?) = net.egork.chelper.configurations.TaskConfiguration.vmArguments(task, agent, "")
         fun with(vmArgs: String, failOnOverflow: Boolean) = Task(debug.name, debug.testType, debug.input, debug.output, debug.tests,
             debug.location, vmArgs, debug.mainClass, debug.taskClass, debug.checkerClass, debug.checkerParameters, debug.testClasses,
             debug.date, debug.contestName, debug.truncate, debug.inputClass, debug.outputClass, debug.includeLocale, failOnOverflow)

@@ -4,9 +4,10 @@ import java.net.URI
 
 /**
  * A judge the submitter logs in to: how it is shown, the name `submitter login` takes, what [Web.site]
- * makes of the addresses of its problems, and where it is.
+ * makes of the addresses of its problems, where it is, and, for a judge that shares its site with
+ * another (the three of Yandex), the host its problems are at.
  */
-class Judge(val title: String, val name: String, val site: String, val address: String) {
+class Judge(val title: String, val name: String, val site: String, val address: String, val host: String = "") {
     override fun toString(): String = title
 
     companion object {
@@ -18,8 +19,8 @@ class Judge(val title: String, val name: String, val site: String, val address: 
             Judge("AtCoder", "atcoder", "atcoder", "https://atcoder.jp"),
             Judge("Universal Cup", "ucup", "ucup", "https://contest.ucup.ac"),
             Judge("Yandex Contest", "yandex", "yandex", "https://contest.yandex.com"),
-            Judge("Yandex Contest (new)", "newyandex", "", "https://new.contest.yandex.ru"),
-            Judge("Yandex CodeRun", "coderun", "", "https://coderun.yandex.ru"),
+            Judge("Yandex Contest (new)", "newyandex", "yandex", "https://new.contest.yandex.ru", "new.contest.yandex.ru"),
+            Judge("Yandex CodeRun", "coderun", "yandex", "https://coderun.yandex.ru", "coderun.yandex.ru"),
             Judge("Eolymp", "eolymp", "eolymp", "https://eolymp.com"),
             Judge("Kattis", "kattis", "kattis", "https://open.kattis.com"),
             Judge("Toph", "toph", "toph", "https://toph.co"),
@@ -32,11 +33,16 @@ class Judge(val title: String, val name: String, val site: String, val address: 
             Judge("SamCoding", "samcoding", "samcoding", "https://samcoding.uz"),
         )
 
-        /** The judge of a problem at that address, if it is one of them. */
+        /**
+         * The judge of a problem at that address, if it is one of them: the one whose host it is at, else
+         * the first of its site.
+         */
         @JvmStatic
         fun of(url: String?): Judge? {
+            val host = Web.host(url) ?: return null
+            ALL.firstOrNull { it.host.isNotEmpty() && (host == it.host || host.endsWith("." + it.host)) }?.let { return it }
             val site = Web.site(url)
-            return if (site.isEmpty()) null else ALL.firstOrNull { it.site == site }
+            return if (site.isEmpty()) null else ALL.firstOrNull { it.host.isEmpty() && it.site == site }
         }
     }
 }
@@ -158,7 +164,7 @@ object Web {
     private val SHELLS = setOf("ssh", "cmd", "powershell", "pwsh", "sh", "bash", "zsh", "fish", "dash")
 
     /** Sites the submitter tool knows; for the rest a submission is copied to the clipboard. */
-    private val SUBMITTER_SITES = setOf("codeforces", "codechef", "ucup", "eolymp", "toph", "yandex", "uoj", "kattis",
+    internal val SUBMITTER_SITES = setOf("codeforces", "codechef", "ucup", "eolymp", "toph", "yandex", "uoj", "kattis",
         "atcoder", "luogu", "kep", "repovive", "yosupo", "doj", "samcoding")
     private val TOP_LEVEL = setOf("com", "org", "net", "co", "ac", "me", "ca", "cn", "ru", "jp", "uz", "kr")
 

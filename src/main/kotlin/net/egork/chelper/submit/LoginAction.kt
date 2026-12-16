@@ -1,5 +1,9 @@
 package net.egork.chelper.submit
 
+import com.intellij.execution.RunManager
+import com.intellij.execution.configurations.GeneralCommandLine
+import com.intellij.ide.trustedProjects.TrustedProjects
+import com.intellij.notification.NotificationType
 import com.intellij.openapi.actionSystem.ActionUpdateThread
 import com.intellij.openapi.actionSystem.AnAction
 import com.intellij.openapi.actionSystem.AnActionEvent
@@ -10,6 +14,7 @@ import net.egork.chelper.rust.RustActions
 import net.egork.chelper.rust.RustSettings
 import net.egork.chelper.rust.RustTasks
 import net.egork.chelper.rust.RustWorkspace
+import net.egork.chelper.util.Messenger
 import java.io.File
 import java.util.Properties
 
@@ -30,29 +35,48 @@ class LoginAction : AnAction() {
 
     override fun actionPerformed(e: AnActionEvent) {
         val project = e.project ?: return
+        // The submitter is a program the settings of the project name, and it is given a password: not
+        // for a project that was opened without being trusted
+        if (!TrustedProjects.isProjectTrusted(project)) {
+            Messenger.publishMessage("Nothing was started: the project is not trusted, and its settings say what " +
+                "program logs in", NotificationType.WARNING)
+            return
+        }
         val application = ApplicationManager.getApplication()
-        // the task that is open is asked for here; its description and the settings are files, read elsewhere
-        val workspace = RustWorkspace.of(project)
-        val task = workspace?.let { RustActions.currentTask(it) }
+        // The files of the project are read off the UI thread; which task is open is asked on it
         application.executeOnPooledThread {
-            val url = if (workspace != null && task != null) {
-                RustTasks.load(workspace, task)?.get("url")?.takeIf { it.isJsonPrimitive }?.asString
-            } else {
-                null
+            if (project.isDisposed) {
+                return@executeOnPooledThread
             }
-            val judges = ordered(Judge.of(url))
+            val workspace = RustWorkspace.of(project)
             val submitter = workspace?.settings?.submitterCommand ?: submitterOf(settingsFile(project))
             application.invokeLater({
-                JBPopupFactory.getInstance().createPopupChooserBuilder(judges)
-                    .setTitle("Log In to a Judge")
-                    .setNamerForFiltering { it.title }
-                    .setItemChosenCallback { judge ->
-                        // the submitter is a program that is started: not on the UI thread
-                        application.executeOnPooledThread { login(project, submitter, judge) }
+                val task = workspace?.let { RustActions.currentTask(it) }
+                val selected = if (workspace == null) selectedTaskUrl(project) else null
+                application.executeOnPooledThread {
+                    val url = if (workspace != null && task != null) {
+                        RustTasks.load(workspace, task)?.get("url")?.takeIf { it.isJsonPrimitive }?.asString
+                    } else {
+                        selected
                     }
-                    .createPopup().showCenteredInCurrentWindow(project)
+                    val judges = ordered(Judge.of(url))
+                    application.invokeLater({ choose(project, submitter, judges) }, project.disposed)
+                }
             }, project.disposed)
         }
+    }
+
+    private fun choose(project: Project, submitter: String, judges: List<Judge>) {
+        JBPopupFactory.getInstance().createPopupChooserBuilder(judges)
+            .setTitle("Log In to a Judge")
+            // what is started, said before it is: it is given the answers
+            .setAdText("Runs: " + Submissions.command(submitter).joinToString(" ") + " login <judge>")
+            .setNamerForFiltering { it.title }
+            .setItemChosenCallback { judge ->
+                // the submitter is a program that is started: not on the UI thread
+                ApplicationManager.getApplication().executeOnPooledThread { login(project, submitter, judge) }
+            }
+            .createPopup().showCenteredInCurrentWindow(project)
     }
 
     companion object {
@@ -62,11 +86,31 @@ class LoginAction : AnAction() {
         internal fun ordered(first: Judge?): List<Judge> =
             if (first == null) Judge.ALL else listOf(first) + Judge.ALL.filter { it !== first }
 
-        /** The submitterCommand of a settings file, the tool by its name where there is none. */
+        /**
+         * The address of the Java or Kotlin task whose run configuration is selected, if one is. Those
+         * classes need the Java plugin, which is not in every IDE, so they are not named here: the
+         * configuration is asked for its task, and the task for its address, by their names.
+         */
+        internal fun selectedTaskUrl(project: Project): String? = try {
+            val configuration = RunManager.getInstance(project).selectedConfiguration?.configuration
+            if (configuration?.javaClass?.name == "net.egork.chelper.configurations.TaskConfiguration") {
+                val task = configuration.javaClass.getMethod("getConfiguration").invoke(configuration)
+                task?.javaClass?.getField("url")?.get(task) as? String
+            } else {
+                null
+            }
+        } catch (e: Exception) {
+            null
+        }
+
+        /**
+         * The submitterCommand of a settings file, the tool by its name where there is none. Read as the
+         * settings of a project are everywhere else, see ProjectData and RustSettings.
+         */
         internal fun submitterOf(settings: File?): String {
             val properties = Properties()
             try {
-                settings?.takeIf { it.isFile }?.reader(Charsets.UTF_8)?.use { properties.load(it) }
+                settings?.takeIf { it.isFile }?.inputStream()?.use { properties.load(it) }
             } catch (ignored: Exception) {
                 // settings that cannot be read name no submitter
             }
@@ -74,17 +118,26 @@ class LoginAction : AnAction() {
         }
 
         /**
-         * Starts the login: `<submitter> login <judge>` in the directory of the project, where the submitter
-         * keeps its sessions, on the machine of the IDE, and told that what it has to ask it can ask the IDE.
+         * How the submitter is run for a login: `<submitter> login <judge>` in the directory of the
+         * project, where the submitter keeps its sessions, on the machine of the IDE, and told that what
+         * it has to ask it can ask the IDE.
          */
-        internal fun login(project: Project, submitter: String, judge: Judge) {
+        internal fun commandLine(directory: String?, submitter: String, judge: Judge): GeneralCommandLine {
             val command = Submissions.loginCommand(submitter, judge)
-            val asks = mapOf(Submissions.EVENTS_VARIABLE to Submissions.EVENTS)
-            val workspace = RustWorkspace.of(project)
-            val line = if (workspace != null) workspace.localCommandLine(command, asks) else
-                com.intellij.execution.configurations.GeneralCommandLine(Submissions.onThisMachine(command))
-                    .withCharset(Charsets.UTF_8).withEnvironment(asks).withWorkDirectory(project.basePath)
-            Submissions.of(project).login(judge, line)
+            return GeneralCommandLine(Submissions.onThisMachine(command))
+                .withCharset(Charsets.UTF_8)
+                .withEnvironment(Submissions.environment(command))
+                .withWorkDirectory(directory)
+        }
+
+        /** Starts the login, unless the project has gone meanwhile. */
+        internal fun login(project: Project, submitter: String, judge: Judge) {
+            if (project.isDisposed) {
+                return
+            }
+            // the root of a workspace is that of its project, also where the project is inside WSL
+            val directory = RustWorkspace.of(project)?.rootPath ?: project.basePath
+            Submissions.of(project).login(judge, commandLine(directory, submitter, judge))
         }
     }
 }

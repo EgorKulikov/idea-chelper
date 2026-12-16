@@ -70,7 +70,8 @@ object Programs {
      * Compiles Java sources against the class path of the tests and runs a main class with the given
      * arguments in the given directory; returns what it printed.
      */
-    fun javaProject(sources: List<File>, mainClass: String, arguments: List<String>, directory: File): String {
+    fun javaProject(sources: List<File>, mainClass: String, arguments: List<String>, directory: File,
+                    options: List<String> = emptyList()): String {
         val classes = Files.createTempDirectory("chelper-classes").toFile()
         try {
             val errors = java.io.ByteArrayOutputStream()
@@ -79,8 +80,8 @@ object Programs {
             if (status != 0) {
                 throw AssertionError("The sources do not compile:\n$errors")
             }
-            return runIn(listOf(javaBinary, "-cp", classes.path + File.pathSeparator + classPath, mainClass) + arguments,
-                directory)
+            return runIn(listOf(javaBinary) + options + listOf("-cp", classes.path + File.pathSeparator + classPath, mainClass) +
+                arguments, directory)
         } finally {
             classes.deleteRecursively()
         }
@@ -126,17 +127,28 @@ object Programs {
      * Compiles a Java submission whose public class is `mainClass`, runs it and returns what it printed.
      *
      * @param options for the JVM that runs it
+     * @param others further sources, by their paths
+     * @param prepared called with the directory of the classes once they are compiled
      */
-    fun java(source: String, mainClass: String, input: String, options: List<String> = emptyList()): String {
+    fun java(source: String, mainClass: String, input: String, options: List<String> = emptyList(),
+             others: Map<String, String> = emptyMap(), prepared: (File) -> Unit = {}): String {
         val directory = Files.createTempDirectory("chelper-java").toFile()
         try {
             val file = File(directory, "$mainClass.java")
             file.writeText(source)
+            val further = others.map { (path, text) ->
+                File(directory, path).apply {
+                    parentFile.mkdirs()
+                    writeText(text)
+                }
+            }
             val errors = java.io.ByteArrayOutputStream()
-            val status = ToolProvider.getSystemJavaCompiler().run(null, errors, errors, "-nowarn", "-d", directory.path, file.path)
+            val status = ToolProvider.getSystemJavaCompiler().run(null, errors, errors,
+                *(listOf("-nowarn", "-d", directory.path, file.path) + further.map { it.path }).toTypedArray())
             if (status != 0) {
                 throw AssertionError("The Java submission does not compile:\n$errors\n$source")
             }
+            prepared(directory)
             return run(listOf(javaBinary) + options + listOf("-cp", directory.path, mainClass), input, "Running the Java submission")
         } finally {
             directory.deleteRecursively()

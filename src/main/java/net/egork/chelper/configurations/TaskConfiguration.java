@@ -272,11 +272,9 @@ public class TaskConfiguration extends ModuleBasedConfiguration<JavaRunConfigura
                     parameters.getClassPath().add(runtimeJar);
                 }
                 parameters.setWorkingDirectory(project.getBasePath());
-                parameters.setMainClass("net.egork.chelper.tester.NewTester");
-                String agent = TaskUtilities.isKotlinTask(project, task) ? null
-                        : PathManager.getJarPathForClass(net.egork.chelper.overflow.Checked.class);
-                parameters.getVMParametersList().addAll(vmArguments(task, agent));
-                parameters.getProgramParametersList().addAll(testerArguments(task, tests, stress));
+                net.egork.chelper.ProjectData data = Utilities.getData(project);
+                launch(parameters, task, TaskUtilities.isKotlinTask(project, task),
+                        data == null ? "" : data.overflowUnchecked, tests, stress);
                 return parameters;
             }
         };
@@ -303,14 +301,32 @@ public class TaskConfiguration extends ModuleBasedConfiguration<JavaRunConfigura
     }
 
     /**
+     * What a test run starts, whatever it runs on: the tester, the options of the JVM and what the tester
+     * is told. The check for integer overflow is for Java: what Kotlin compiles to has arithmetic of its
+     * own making in it.
+     *
+     * @param kotlin    whether the task is a Kotlin one
+     * @param unchecked what the check for integer overflow leaves alone, see ProjectData
+     */
+    public static void launch(JavaParameters parameters, Task task, boolean kotlin, String unchecked, int[] tests,
+                              boolean stress) {
+        parameters.setMainClass("net.egork.chelper.tester.NewTester");
+        String agent = kotlin ? null : PathManager.getJarPathForClass(net.egork.chelper.overflow.Checked.class);
+        parameters.getVMParametersList().addAll(vmArguments(task, agent, unchecked));
+        parameters.getProgramParametersList().addAll(testerArguments(task, tests, stress));
+    }
+
+    /**
      * The options of the JVM a task is run with. The debug build checks more than the judge does:
      * assertions are on and, for a task that asks for it, integer overflow is detected. The release build
      * runs as the judge does. The arguments of the task come last, so that they can undo the rest (-da).
      *
      * @param overflowAgent the jar that detects integer overflow (the overflow project, see its Agent), null
      *                      where there is none to use
+     * @param unchecked     the classes it leaves alone, as the settings of the project name them: prefixes
+     *                      separated by commas; what is no part of a class name is dropped from them
      */
-    public static java.util.List<String> vmArguments(Task task, String overflowAgent) {
+    public static java.util.List<String> vmArguments(Task task, String overflowAgent, String unchecked) {
         java.util.List<String> arguments = new java.util.ArrayList<>();
         arguments.add("-Dchelper.colors=true");
         // an exception thrown often enough still comes with its stack trace
@@ -318,7 +334,8 @@ public class TaskConfiguration extends ModuleBasedConfiguration<JavaRunConfigura
         if (!task.release) {
             arguments.add("-ea");
             if (task.failOnOverflow && overflowAgent != null) {
-                arguments.add("-javaagent:" + overflowAgent);
+                String left = unchecked == null ? "" : unchecked.replaceAll("[^A-Za-z0-9_$.,]", "");
+                arguments.add("-javaagent:" + overflowAgent + (left.isEmpty() ? "" : "=" + left));
             }
         }
         for (String parameter : task.vmArgs.split(" ")) {

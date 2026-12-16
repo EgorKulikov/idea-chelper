@@ -3,6 +3,7 @@
 ## Unreleased
 
 - **Log In to a Judge**: has the submitter log in to a judge ahead of a contest, in a terminal.
+- A new project ignores `.submitter_cookies.json`, where the submitter keeps its sessions, for git.
 - The listener takes a task only from a POST with no `Origin`, or with the `Origin` of a browser extension
   (`chrome-extension://`, `moz-extension://`, `safari-web-extension://`): a web page that is open in the
   browser can no longer create tasks in the project: its request is answered 403, and one that is not a

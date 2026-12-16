@@ -349,7 +349,7 @@ object RustActions {
     fun submitterCommandLine(workspace: RustWorkspace, url: String, file: String): com.intellij.execution.configurations.GeneralCommandLine =
         workspace.localCommandLine(Submissions.command(workspace.settings.submitterCommand) +
             listOf(url, workspace.settings.submitLanguage, file),
-            mapOf(Submissions.EVENTS_VARIABLE to Submissions.EVENTS))
+            Submissions.environment(Submissions.command(workspace.settings.submitterCommand)))
 
     /** Edit CHelper Project Settings: where things are in the project; makes a cargo project a Rust project. */
     fun editSettings(project: Project) {

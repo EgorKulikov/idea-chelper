@@ -12,7 +12,7 @@ import * as starter from '../src/starter';
 import * as tasks from '../src/tasks';
 import { debugConfiguration, defaultPython, kill, pythonCommand, runCommand, splitArguments, submissionCommand,
     submissionCopy, submissionPlace, writtenSince,
-    JUDGES, SUBMITTER_SITES, judgesFor, loginCommand, submitterCommand, submitterRefusal, testerEnvironment, testsCommand, testsLeft } from '../src/commands';
+    JUDGES, SUBMITTER_SITES, judgeOf, judgesFor, loginCommand, submitterCommand, submitterRefusal, testerEnvironment, testsCommand, testsLeft } from '../src/commands';
 import { Printed, lineReader, parseMessage, plain, storedTest } from '../src/teamcity';
 import { Listener, answer, isLoopback, parseTask } from '../src/listener';
 
@@ -1857,9 +1857,25 @@ test('names: a member with no directory, the name of a part, and what a restored
     workspace.settings.submitterCommand = '  ';
     assert.equal(new Set(JUDGES.map(judge => judge.name)).size, JUDGES.length);
     assert.deepEqual(judgesFor(''), JUDGES);
-    assert.deepEqual(judgesFor('nowhere'), JUDGES);
-    assert.equal(judgesFor(tasks.site('https://www.codechef.com/problems/FLOW001'))[0], codechef);
-    assert.equal(judgesFor('codechef').length, JUDGES.length);
+    assert.deepEqual(judgesFor('https://example.com/problem/1'), JUDGES);
+    assert.equal(judgesFor('https://www.codechef.com/problems/FLOW001')[0], codechef);
+    assert.equal(judgesFor('https://www.codechef.com/problems/FLOW001').length, JUDGES.length);
+    // the three of Yandex are three logins: each is the judge of its own addresses
+    assert.equal(judgeOf('https://contest.yandex.com/contest/1/problems/A')?.name, 'yandex');
+    assert.equal(judgeOf('https://new.contest.yandex.ru/contests/1/problem?id=2')?.name, 'newyandex');
+    assert.equal(judgeOf('https://coderun.yandex.ru/problem/x')?.name, 'coderun');
+    assert.equal(judgeOf('not an address'), undefined);
+    // the plugin has the same judges: its list is read here, so that neither goes its own way
+    const plugin = [...fs.readFileSync(path.join(__dirname, '..', '..', '..', 'src', 'main', 'kotlin', 'net', 'egork', 'chelper', 'submit', 'Web.kt'), 'utf8')
+        .matchAll(/Judge\("([^"]*)", "([^"]*)", "([^"]*)", "[^"]*"(?:, "([^"]*)")?\)/g)]
+        .map(found => ({ title: found[1], name: found[2], site: found[3], ...(found[4] === undefined ? {} : { host: found[4] }) }));
+    assert.deepEqual(plugin, JUDGES);
+    // and every name is one `submitter login` takes, as its README lists them
+    const taken = ['ac', 'atcoder', 'cf', 'codeforces', 'cc', 'codechef', 'ucup', 'uoj', 'yandex', 'ya', 'toph', 'kattis', 'eolymp', 'eol',
+        'luogu', 'lg', 'coderun', 'cr', 'kep', 'kepuz', 'repovive', 'rv', 'doj', 'samcoding', 'sam', 'newyandex', 'ncy', 'yosupo', 'yj'];
+    for (const judge of JUDGES) {
+        assert.ok(taken.includes(judge.name), judge.name);
+    }
     // every site a submission goes to can be logged in to
     for (const site of SUBMITTER_SITES) {
         assert.ok(JUDGES.some(judge => judge.site === site), site);

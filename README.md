@@ -139,9 +139,15 @@ output class constructors taking an `OutputStream` and a `Writer`, and `close()`
 
 A task is run in the debug build or in the release build. The debug build, the default, runs with
 assertions on (`-ea`) and, for a Java task that asks for it, with integer overflow detection: the `+`, `-`,
-`*`, `/`, unary `-`, `++` and `+=` of `int` and `long`, and the casts to a narrower type, throw an
-`ArithmeticException` that says what was computed where the result does not fit, in the solution and in the
-library it uses, with whatever Java the project has. The release
+`*`, `/`, unary `-`, `++`, `--`, `+=` and `-=` of `int` and `long`, and the casts to a narrower type (`long`
+to `int`, `int` to `byte`, `short` and `char`, `double` and `float` to `int` and `long`), throw an
+`ArithmeticException` that says what was computed where the result does not fit. That is in the solution and
+in the library it uses, as the classes are loaded, so it also stops code that is meant to wrap, a
+`(byte) 200` or a hash: every method `hashCode()` is left alone, and `overflowUnchecked` of
+`chelper.properties` names what else is, prefixes of class names separated by commas
+(`overflowUnchecked=lib.hash.,lib.Random`). What the compiler computes itself, an expression of constants, is
+not checked. It needs Java 11 or newer to run the tests; a class of a Java newer than the check can read is
+left unchecked, and the run says so. The release
 build runs as the judge does, with neither. It is a setting of the task: the **Debug Build / Release Build**
 button on the toolbar switches it for the current task and shows which build is on, and it is among the
 task's settings (Edit Task and the run configuration, advanced). Other options for the JVM are the
@@ -322,7 +328,13 @@ show what submitter printed. The history is kept with the project.
 not at the first submission of a contest, where there is least time for it: some judges keep a session for
 a short time only. It runs `submitter login <judge>` for the judge chosen from a list, the judge of the task
 that is open first, and shows it as a card among the submissions, green once submitter says it is logged in.
-What submitter has to ask for it, it asks through the IDE, as for a submission.
+What submitter has to ask for it, it asks through the IDE, as for a submission. The card says what submitter
+said last: "Already logged in" is its word that it has a session stored, not that the judge still takes it.
+The action is not run in a project that is not trusted, and the list says which program it starts.
+
+Submitter keeps its sessions in `.submitter_cookies.json`, in the directory of the project: whoever has that
+file is logged in as you. A new Rust, C++ or Python project ignores it for git; in an older one, and in a
+Java or Kotlin one, add it to `.gitignore` yourself.
 
 `submitter` has to be on the `PATH`; otherwise set `submitterCommand` in `chelper.properties`. It is a command
 line: quotes keep a path with spaces together, and what follows the program is given to it before the

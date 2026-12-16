@@ -2,7 +2,7 @@ import * as cp from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
 import { Workspace } from './workspace';
-import { Description, disabledTests, load, testNames } from './tasks';
+import { Description, disabledTests, load, site as siteOf, testNames } from './tasks';
 
 /**
  * The commands a project is run by. Building and testing are the business of the project: a cargo
@@ -195,8 +195,12 @@ export function submitterCommand(workspace: Workspace, url: string, file: string
     return [...(submitter.length === 0 ? ['submitter'] : submitter), url, workspace.settings.submitLanguage, file];
 }
 
-/** A judge the submitter logs in to: how it is shown, the name `submitter login` takes, and what `site` makes of its addresses. */
-export interface Judge { title: string; name: string; site: string }
+/**
+ * A judge the submitter logs in to: how it is shown, the name `submitter login` takes, what `site` makes of
+ * the addresses of its problems, and, for a judge that shares its site with another (the three of Yandex),
+ * the host its problems are at.
+ */
+export interface Judge { title: string; name: string; site: string; host?: string }
 
 /** The judges of `submitter login`, as its README lists them. The list of the plugin, Judge.ALL. */
 export const JUDGES: Judge[] = [
@@ -205,8 +209,8 @@ export const JUDGES: Judge[] = [
     { title: 'AtCoder', name: 'atcoder', site: 'atcoder' },
     { title: 'Universal Cup', name: 'ucup', site: 'ucup' },
     { title: 'Yandex Contest', name: 'yandex', site: 'yandex' },
-    { title: 'Yandex Contest (new)', name: 'newyandex', site: '' },
-    { title: 'Yandex CodeRun', name: 'coderun', site: '' },
+    { title: 'Yandex Contest (new)', name: 'newyandex', site: 'yandex', host: 'new.contest.yandex.ru' },
+    { title: 'Yandex CodeRun', name: 'coderun', site: 'yandex', host: 'coderun.yandex.ru' },
     { title: 'Eolymp', name: 'eolymp', site: 'eolymp' },
     { title: 'Kattis', name: 'kattis', site: 'kattis' },
     { title: 'Toph', name: 'toph', site: 'toph' },
@@ -219,9 +223,23 @@ export const JUDGES: Judge[] = [
     { title: 'SamCoding', name: 'samcoding', site: 'samcoding' },
 ];
 
-/** The judges to choose from, the one of that site (see `site` of tasks.ts) first. */
-export function judgesFor(site: string): Judge[] {
-    const first = site === '' ? undefined : JUDGES.find(judge => judge.site === site);
+/**
+ * The judge of a problem at that address, if it is one of them: the one whose host it is at, else the
+ * first of its site. The rule of the plugin, Judge.of.
+ */
+export function judgeOf(url: string): Judge | undefined {
+    const site = siteOf(url);
+    if (site === '') {
+        return undefined;
+    }
+    const host = new URL(url.trim()).hostname.toLowerCase();
+    return JUDGES.find(judge => judge.host !== undefined && (host === judge.host || host.endsWith('.' + judge.host)))
+        ?? JUDGES.find(judge => judge.host === undefined && judge.site === site);
+}
+
+/** The judges to choose from, the one of the problem at that address first. */
+export function judgesFor(url: string): Judge[] {
+    const first = judgeOf(url);
     return first === undefined ? JUDGES : [first, ...JUDGES.filter(judge => judge !== first)];
 }
 

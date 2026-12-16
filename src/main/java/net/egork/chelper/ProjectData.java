@@ -41,6 +41,12 @@ public class ProjectData {
     public String kotlinSubmitLanguage = "Kotlin";
     public String javaSubmitLanguage = "Java";
 
+    /**
+     * What the check for integer overflow leaves alone, edited in chelper.properties: prefixes of class
+     * names, separated by commas ({@code lib.hash.,lib.Random}). For code that is meant to wrap.
+     */
+    public String overflowUnchecked = "";
+
     public ProjectData(String inputClass, String outputClass, String[] excludedPackages, String outputDirectory, String author, String archiveDirectory, String defaultDirectory, String testDirectory, boolean enableUnitTests, boolean failOnIntegerOverflowForNewTasks, int libraryVersion, boolean smartTesting, boolean extensionProposed, String language) {
         this.extensionProposed = extensionProposed;
         this.language = language == null ? "java" : language.trim().toLowerCase();
@@ -77,6 +83,7 @@ public class ProjectData {
         submitterCommand = properties.getProperty("submitterCommand", submitterCommand).trim();
         kotlinSubmitLanguage = properties.getProperty("kotlinSubmitLanguage", kotlinSubmitLanguage).trim();
         javaSubmitLanguage = properties.getProperty("javaSubmitLanguage", javaSubmitLanguage).trim();
+        overflowUnchecked = properties.getProperty("overflowUnchecked", overflowUnchecked).trim();
     }
 
     /**
@@ -87,6 +94,7 @@ public class ProjectData {
             submitterCommand = from.submitterCommand;
             kotlinSubmitLanguage = from.kotlinSubmitLanguage;
             javaSubmitLanguage = from.javaSubmitLanguage;
+            overflowUnchecked = from.overflowUnchecked;
         }
         return this;
     }
@@ -210,6 +218,9 @@ public class ProjectData {
                     properties.setProperty("submitterCommand", submitterCommand);
                     properties.setProperty("kotlinSubmitLanguage", kotlinSubmitLanguage);
                     properties.setProperty("javaSubmitLanguage", javaSubmitLanguage);
+                    if (!overflowUnchecked.isEmpty()) {
+                        properties.setProperty("overflowUnchecked", overflowUnchecked);
+                    }
                     OutputStream outputStream = config.getOutputStream(null);
                     properties.store(outputStream, "");
                     outputStream.close();

@@ -1,2 +1,4 @@
 target/
 *.out
+# the sessions the submitter keeps: what is in it logs in to a judge as you
+.submitter_cookies.json

@@ -802,6 +802,30 @@ export async function run(): Promise<void> {
             assert.equal((await vscode.env.clipboard.readText()).replace(/\r/g, ''), source, 'it is what Copy Submission copies');
         });
 
+        await step('log in', async () => {
+            // the submitter is asked to log in, with the name of the judge, in the folder of the project
+            const marker = path.join(work, 'logged.json');
+            const script = path.join(work, 'login.py');
+            fs.writeFileSync(script, [
+                'import json, os, sys',
+                `with open(${JSON.stringify(marker)}, "w", encoding="utf-8") as marker:`,
+                '    json.dump({"arguments": sys.argv[1:], "directory": os.getcwd()}, marker)',
+                '',
+            ].join('\n'));
+            configure({ submitterCommand: `"${python}" "${script}"` });
+            assert.equal(await execute('chelper.login', 'no such judge'), undefined, 'a judge that is none is not logged in to');
+            const before = ended.length;
+            const command = await execute<string[] | undefined>('chelper.login', 'codechef');
+            assert.deepEqual(command, [python, script, 'login', 'codechef'], 'the command of the login');
+            assert.equal(await terminalEnd('log in to CodeChef', before), 0, 'what the submitter ended with');
+            const logged: { arguments: string[]; directory: string } = JSON.parse(fs.readFileSync(marker, 'utf8'));
+            assert.deepEqual(logged.arguments, ['login', 'codechef'], 'what the submitter was started with');
+            const same = (one: string) => process.platform === 'win32' ? fs.realpathSync(one).toLowerCase() : fs.realpathSync(one);
+            assert.equal(same(logged.directory), same(root), 'where the submitter was started');
+            // it is among the commands of the palette, as every command that is registered for one is
+            assert.ok(extension.packageJSON.contributes.menus.commandPalette.some((entry: { command: string }) => entry.command === 'chelper.login'));
+        });
+
         await step('run in terminal', async () => {
             // a task whose solution reads what is typed: it is run in a terminal, and what is typed there reaches it
             const name = 'typed';

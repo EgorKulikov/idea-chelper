@@ -16,7 +16,7 @@ configurations.compileOnly {
 }
 
 dependencies {
-    bundled("org.ow2.asm:asm:9.10.1")
+    bundled("org.ow2.asm:asm:9.11.1")
 }
 
 java {
@@ -35,6 +35,10 @@ tasks.jar {
     duplicatesStrategy = DuplicatesStrategy.EXCLUDE
     manifest {
         attributes("Premain-Class" to "net.egork.chelper.overflow.Agent")
+    }
+    // the licence of the library goes where the library goes
+    from("licences") {
+        into("META-INF/licences")
     }
     from(bundled.map { zipTree(it) }) {
         exclude("META-INF/*.SF", "META-INF/*.DSA", "META-INF/*.RSA", "META-INF/MANIFEST.MF", "**/module-info.class",

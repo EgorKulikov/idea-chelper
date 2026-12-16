@@ -7,6 +7,7 @@ import com.intellij.util.xmlb.XmlSerializer
 import net.egork.chelper.submit.Judge
 import net.egork.chelper.submit.LoginAction
 import net.egork.chelper.submit.Outcome
+import net.egork.chelper.submit.Submission
 import net.egork.chelper.submit.Submissions
 import net.egork.chelper.submit.SubmitterOutput
 import net.egork.chelper.submit.Web
@@ -128,51 +129,91 @@ class SubmissionsTest : BasePlatformTestCase() {
         assertTrue(output.log.endsWith("Accepted\n"))
     }
 
-    /** A login has no verdict: it has worked if the submitter ended well, and is told of as a login. */
+    /**
+     * A login has no verdict: it has worked if the submitter ended well, it is told of with what the
+     * submitter said last, and it is a card of its own kind among the submissions.
+     */
     fun testLogin() {
         val worked = SubmitterOutput(true)
         assertEquals("Logging in", worked.status)
-        worked.standardOutput("Logging in to codechef\nSession saved\n")
+        worked.standardOutput("Logging in to codechef\nAlready logged in\n")
         worked.finished(0)
         assertEquals(Outcome.ACCEPTED, worked.outcome)
-        assertEquals(SubmitterOutput.LOGGED_IN, worked.status)
+        assertEquals("Already logged in", worked.status)
+        val silent = SubmitterOutput(true)
+        silent.finished(0)
+        assertEquals(Outcome.ACCEPTED, silent.outcome)
+        assertEquals(SubmitterOutput.LOGGED_IN, silent.status)
         val refused = SubmitterOutput(true)
         refused.standardError("Login failed: bad password\n")
         refused.finished(1)
         assertEquals(Outcome.FAILED, refused.outcome)
         assertEquals("Login failed: bad password", refused.status)
+        // a submitter that cannot ask here: what to do instead is said of a login, not of a submission
+        val mute = SubmitterOutput(true)
+        mute.standardError("stdin is not a terminal\n")
+        mute.finished(1)
+        assertEquals(SubmitterOutput.LOGIN_NOT_ASKED, mute.status)
         // a submission that ends well and says no verdict has none
         val submitted = SubmitterOutput()
         submitted.standardOutput("Session saved\n")
         submitted.finished(0)
         assertEquals(Outcome.UNKNOWN, submitted.outcome)
 
-        // the judges: each has a name of its own for the submitter, and the one of a problem is found by its address
+        // The judges: each has a name of its own for the submitter, and is the judge of its own address,
+        // the three of Yandex too; every site a submission goes to can be logged in to
         assertEquals(Judge.ALL.size, Judge.ALL.map { it.name }.toSet().size)
-        assertTrue(Judge.ALL.all { Web.isWebAddress(it.address) })
+        for (judge in Judge.ALL) {
+            assertTrue(judge.title, Web.isWebAddress(judge.address))
+            assertSame(judge.title, judge, Judge.of(judge.address + "/problem/1"))
+        }
+        for (site in Web.SUBMITTER_SITES) {
+            assertTrue(site, Judge.ALL.any { it.site == site })
+        }
         assertEquals("codechef", Judge.of("https://www.codechef.com/problems/FLOW001")?.name)
-        assertEquals("atcoder", Judge.of("https://atcoder.jp/contests/abc001/tasks/abc001_a")?.name)
+        assertEquals("yandex", Judge.of("https://contest.yandex.ru/contest/3/problems/B")?.name)
+        assertEquals("newyandex", Judge.of("https://new.contest.yandex.ru/contests/1/problem?id=2")?.name)
+        assertEquals("coderun", Judge.of("https://coderun.yandex.ru/problem/x")?.name)
         assertNull(Judge.of("https://example.com/problem/1"))
         assertNull(Judge.of(""))
+        assertNull(Judge.of(null))
         val codechef = Judge.of("https://www.codechef.com/problems/FLOW001")!!
         assertEquals(listOf("wsl", "--exec", "submitter", "login", "codechef"), Submissions.loginCommand("wsl --exec submitter", codechef))
         assertEquals(codechef, LoginAction.ordered(codechef)[0])
         assertEquals(Judge.ALL.size, LoginAction.ordered(codechef).size)
         assertEquals(Judge.ALL, LoginAction.ordered(null))
-        // the submitter of a project of any kind is the one its settings name
-        val settings = File(com.intellij.openapi.util.io.FileUtil.createTempDirectory("login", null), "chelper.properties")
+        // the action is there, in the menu of the plugin
+        val actions = com.intellij.openapi.actionSystem.ActionManager.getInstance()
+        assertTrue(actions.getAction("loginToJudge") is LoginAction)
+        assertTrue((actions.getAction("CHelper.Menu") as com.intellij.openapi.actionSystem.DefaultActionGroup)
+            .getChildren(actions).any { it is LoginAction })
+        // The submitter of a project of any kind is the one its settings name, read as the settings are
+        // elsewhere: a letter that is no ASCII is written as Java writes it
+        val directory = com.intellij.openapi.util.io.FileUtil.createTempDirectory("log in", null)
+        val settings = File(directory, "chelper.properties")
         assertEquals("submitter", LoginAction.submitterOf(settings))
-        settings.writeText("submitterCommand=wsl --exec submitter\n")
-        assertEquals("wsl --exec submitter", LoginAction.submitterOf(settings))
-        settings.parentFile.deleteRecursively()
+        settings.writeBytes("submitterCommand=caf\u00e9 --fast\n".toByteArray(Charsets.ISO_8859_1))
+        assertEquals("caf\u00e9 --fast", LoginAction.submitterOf(settings))
+        // how it is started: in the directory of the project, with the judge named, and told that it can ask
+        val line = LoginAction.commandLine(directory.path, "/opt/sub mitter/submitter --fast", codechef)
+        assertEquals(listOf("/opt/sub", "mitter/submitter", "--fast", "login", "codechef"), listOf(line.exePath) + line.parametersList.list)
+        assertEquals(directory, line.workDirectory)
+        assertEquals("ask", line.environment[Submissions.EVENTS_VARIABLE])
+        assertNull(line.environment["WSLENV"])
+        // a submitter inside WSL is given the variable through WSLENV, with what was named there already
+        assertEquals(mapOf(Submissions.EVENTS_VARIABLE to "ask", "WSLENV" to "A/p:B:SUBMITTER_EVENTS/u"),
+            Submissions.environment(listOf("C:\\Windows\\System32\\wsl.exe", "--exec", "submitter"), "A/p:SUBMITTER_EVENTS:B"))
+        assertEquals(mapOf(Submissions.EVENTS_VARIABLE to "ask", "WSLENV" to "SUBMITTER_EVENTS/u"), Submissions.environment(listOf("wsl", "submitter"), null))
+        assertEquals(mapOf(Submissions.EVENTS_VARIABLE to "ask"), Submissions.environment(listOf("submitter"), "A"))
+        directory.deleteRecursively()
 
-        // followed as a submission is, and asked through the same dialogs
+        // followed as a submission is, and asked through the same dialogs, under its own title
         if (!missing("$test: following a login that runs", Tools.noShell())) {
-            val submissions = Submissions.of(project)
+            val submissions = Submissions(project)
             submissions.sound = false
             val asked = ArrayList<String>()
-            submissions.answerer = { _, _, question ->
-                asked.add(question.text)
+            submissions.answerer = { _, title, question ->
+                asked.add("$title: ${question.text}")
                 "secret"
             }
             try {
@@ -183,19 +224,28 @@ class SubmissionsTest : BasePlatformTestCase() {
                 until("the login to end") { login.outcome().isFinal }
                 assertEquals(login.log, Outcome.ACCEPTED, login.outcome())
                 assertEquals("Log in to CodeChef", login.task)
-                assertEquals(SubmitterOutput.LOGGED_IN, login.status)
-                assertEquals(listOf("Enter your password"), asked)
+                assertTrue(login.login)
+                assertEquals("Session saved", login.status)
+                assertEquals(listOf("Log in to CodeChef: Enter your password"), asked)
+                assertEquals("Log in to CodeChef", Submissions.doing(login))
                 submissions.login(codechef, GeneralCommandLine("sh", "-c", "echo 'No such user' >&2; exit 1"))
                 val failed = submissions.submissions[0]
                 until("the login to fail") { failed.outcome().isFinal }
                 assertEquals(Outcome.FAILED, failed.outcome())
                 assertEquals("No such user", failed.status)
+                // kept with the history as a login, without what the submitter printed
+                assertTrue(login.log, login.log.contains("Session saved"))
+                val loaded = XmlSerializer.deserialize(XmlSerializer.serialize(submissions.state), Submissions.Saved::class.java)
+                assertEquals(listOf(true, true), loaded.submissions.map { it.login })
+                assertEquals(listOf("", ""), loaded.submissions.map { it.log })
+                assertEquals(listOf("No such user", "Session saved"), loaded.submissions.map { it.status })
             } finally {
-                submissions.answerer = null
-                // the project is that of the other tests as well
-                submissions.submissions.filter { it.task == Submissions.loginTitle(codechef) }.forEach { submissions.remove(it) }
+                submissions.dispose()
             }
         }
+        val ordinary = Submission()
+        ordinary.task = "A. Sum"
+        assertEquals("Submitting A. Sum", Submissions.doing(ordinary))
     }
 
     fun testFailure() {

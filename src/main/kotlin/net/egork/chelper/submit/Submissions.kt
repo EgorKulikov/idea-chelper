@@ -35,6 +35,9 @@ class Submission {
     var submissionUrl: String? = null
     var log: String = ""
 
+    /** Whether this is no submission but a login to a judge, see [Submissions.login]. */
+    var login: Boolean = false
+
     fun outcome(): Outcome = try {
         Outcome.valueOf(outcome)
     } catch (e: IllegalArgumentException) {
@@ -128,7 +131,10 @@ class Submissions(private val project: Project) : PersistentStateComponent<Submi
             entry.outcome = submission.outcome
             entry.status = submission.status
             entry.submissionUrl = submission.submissionUrl
-            entry.log = submission.log
+            entry.login = submission.login
+            // What a login printed is shown while the IDE runs and is not kept: a judge that refuses one
+            // may say more than belongs in a file of the project
+            entry.log = if (submission.login) "" else submission.log
             copy.submissions.add(entry)
         }
         copy
@@ -211,6 +217,7 @@ class Submissions(private val project: Project) : PersistentStateComponent<Submi
         submission.problemUrl = problemUrl
         submission.time = System.currentTimeMillis()
         submission.status = if (login) "Logging in" else "Submitting"
+        submission.login = login
         val dropped = ArrayList<Running>()
         synchronized(lock) {
             // a build that finishes after the project was closed submits nothing
@@ -323,7 +330,9 @@ class Submissions(private val project: Project) : PersistentStateComponent<Submi
             submission.submissionUrl = output.submissionUrl
             submission.log = output.log.toString()
             submission.outcome = output.outcome.name
-            if (output.outcome.isFinal && entry.announced.compareAndSet(false, true)) {
+            if (output.outcome.isFinal && entry.announced.compareAndSet(false, true) &&
+                // a login that worked is no verdict, and does not sound like one
+                !(output.isLogin && output.outcome == Outcome.ACCEPTED)) {
                 announce = output.outcome
             }
         }
@@ -365,7 +374,7 @@ class Submissions(private val project: Project) : PersistentStateComponent<Submi
             val waiting = { synchronized(lock) { !disposed && running[submission] === entry && !entry.output.isOver } }
             val custom = answerer
             val reply = if (custom != null) custom(project, submission.task, question) else
-                ask(project, if (entry.output.isLogin) submission.task else "Submitting ${submission.task}", question, waiting)
+                ask(project, doing(submission), question, waiting)
             // an answer that cannot be one is no answer: the tool says what it makes of that
             val line = question.line(reply) ?: "null"
             ApplicationManager.getApplication().executeOnPooledThread {
@@ -469,6 +478,30 @@ class Submissions(private val project: Project) : PersistentStateComponent<Submi
             }
         }
         private const val LIMIT = 200
+
+        /** What the tool of a card was started for, the title of what it asks. */
+        internal fun doing(submission: Submission): String =
+            if (submission.login) submission.task else "Submitting ${submission.task}"
+
+        /**
+         * What the submitter is told through its environment: that what it has to ask it can ask the IDE.
+         * A submitter that is run inside WSL from Windows (`wsl --exec submitter`) gets no variable of
+         * Windows unless WSLENV names it, so it is named there.
+         *
+         * @param command the words of the submitter, see [command]
+         * @param inherited the WSLENV the IDE has itself
+         */
+        @JvmStatic
+        @JvmOverloads
+        fun environment(command: List<String>, inherited: String? = System.getenv("WSLENV")): Map<String, String> {
+            val asks = mutableMapOf(EVENTS_VARIABLE to EVENTS)
+            val program = command.firstOrNull()?.substringAfterLast('/')?.substringAfterLast('\\')?.lowercase()?.removeSuffix(".exe")
+            if (program == "wsl") {
+                val named = (inherited ?: "").split(':').filter { it.isNotBlank() && it.substringBefore('/') != EVENTS_VARIABLE }
+                asks["WSLENV"] = (named + "$EVENTS_VARIABLE/u").joinToString(":")
+            }
+            return asks
+        }
 
         /** What a login to a judge is called among the submissions. */
         fun loginTitle(judge: Judge): String = "Log in to ${judge.title}"

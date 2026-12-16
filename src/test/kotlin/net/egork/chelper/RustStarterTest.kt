@@ -54,7 +54,9 @@ class RustStarterTest : JavaCodeInsightFixtureTestCase() {
             assertTrue(manifest, manifest.contains("    \"$crate\",\n"))
             assertTrue(File(root, "$crate/Cargo.toml").isFile)
         }
-        assertEquals("target/\n*.out\n", File(root, ".gitignore").readText())
+        // what is built, what a run leaves, and where the submitter keeps its sessions
+        assertEquals("target/\n*.out\n# the sessions the submitter keeps: what is in it logs in to a judge as you\n.submitter_cookies.json\n",
+            File(root, ".gitignore").readText())
         assertEquals(listOf("brute", "checker", "extra_tests", "interactor", "run_twice", "stress"), RustTaskSettings.parts(workspace))
         // the tester is a program that runs a solution as a process, and the parts of a task are programs too
         assertTrue(workspace.processTester)

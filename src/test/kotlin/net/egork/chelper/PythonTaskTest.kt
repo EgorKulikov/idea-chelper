@@ -1087,7 +1087,9 @@ class PythonTaskTest : JavaCodeInsightFixtureTestCase() {
      * brute. Without an interactor there is nobody to talk to the solution, and that is said.
      */
     fun testStressOfAnInteractiveTask() {
-        val tested = stressed(task.replace("\"interactive\": false", "\"interactive\": true")) ?: return
+        // (with time to spare: two programs are started for every test, which a machine that is busy takes its time for)
+        val tested = stressed(task.replace("\"interactive\": false", "\"interactive\": true")
+            .replace("\"timeLimit\": 1000", "\"timeLimit\": 20000")) ?: return
         val three = mapOf("CHELPER_STRESS_WORKERS" to "3")
         val none = tested.stress()
         assertTrue(none, none.contains("An interactive task needs an interactor to be stress tested"))

@@ -226,7 +226,7 @@ class CppTaskTest : JavaCodeInsightFixtureTestCase() {
             "struct Unused {\n    int x;\n};\n#endif\n")
         val main = File(root, "tasks/a_sum/main.cpp")
         val before = main.readText()
-        main.writeText(before.replaceFirst("using namespace std;\n", "using namespace std;\n\n#include \"add.hpp\"\n" +
+        rewrite(main, before.replaceFirst("using namespace std;\n", "using namespace std;\n\n#include \"add.hpp\"\n" +
             "#ifdef LOCAL\n#define LOG(x) cerr << x << endl\n#else\n#define LOG(x)\n#endif\n")
             .replaceFirst("    \n", "    long long a, b;\n    cin >> a >> b;\n    LOG(a);\n    cout << add(a, b) << \"\\n\";\n"))
         fun run(environment: Map<String, String> = emptyMap(), succeeds: Boolean = true): String {
@@ -298,10 +298,10 @@ class CppTaskTest : JavaCodeInsightFixtureTestCase() {
         }
         // a generator that fails is told of as it is when it is started for the test alone; and what a
         // solution has in its globals is not there for the next test, each is run by a program of its own
-        File(root, "tasks/a_sum/stress.cpp").writeText("#include <iostream>\n#include <cstdlib>\nint main(int, char** argv) {\n" +
+        rewrite(File(root, "tasks/a_sum/stress.cpp"), "#include <iostream>\n#include <cstdlib>\nint main(int, char** argv) {\n" +
             "    if (std::atoi(argv[1]) == 40) {\n        return 7;\n    }\n" +
             "    std::cout << 1 << \"\\n\" << argv[1] << \" 1\\n\";\n}\n")
-        File(root, "tasks/a_sum/brute.cpp").writeText("#include <iostream>\nint runs = 0;\nint main() {\n    int t;\n    long long a, b;\n" +
+        rewrite(File(root, "tasks/a_sum/brute.cpp"), "#include <iostream>\nint runs = 0;\nint main() {\n    int t;\n    long long a, b;\n" +
             "    std::cin >> t >> a >> b;\n    std::cout << (runs++ > 0 ? 0 : a + b) << \"\\n\";\n}\n")
         val unmade = run(mapOf("CHELPER_STRESS" to "1"), false)
         assertTrue(unmade, unmade.contains("The generator failed on test 40: exit code 7"))
@@ -310,9 +310,26 @@ class CppTaskTest : JavaCodeInsightFixtureTestCase() {
         File(root, "tasks/a_sum/brute.cpp").delete()
         File(root, "tasks/a_sum/stress.cpp").delete()
         RustTaskSettings.createPart(workspace, "a_sum", "stress")
-        main.writeText(before)
+        rewrite(main, before)
         File(root, "output").deleteRecursively()
         File(root, "tasks/a_sum/tests").listFiles()!!.filter { it.name.endsWith(".out") }.forEach { it.delete() }
+    }
+
+    /**
+     * What was built of a source goes when the source is written anew. The build goes by the times of
+     * the files, and the runs here take no time: where those times are whole seconds (the make of
+     * macOS), or the clock is set back now and then (a virtual machine that is kept in step with its
+     * host), what was built a moment ago is not older than what is written now, and would not be built
+     * again.
+     */
+    private fun rewrite(file: File, text: String) {
+        file.writeText(text)
+        val part = file.nameWithoutExtension
+        val program = if (part == "main") "a_sum" else "a_sum_$part"
+        File(root, "build").walkTopDown().filter {
+            it.isFile && ((it.parentFile.name == "bin" && it.nameWithoutExtension == program) ||
+                (it.name.startsWith("$part.cpp.o") && it.path.replace('\\', '/').contains("/$program.dir/")))
+        }.toList().forEach { it.delete() }
     }
 
     /**
@@ -322,19 +339,7 @@ class CppTaskTest : JavaCodeInsightFixtureTestCase() {
      */
     private fun stressRules(workspace: RustWorkspace) {
         val windows = System.getProperty("os.name").lowercase().contains("win")
-        // What was built of a source goes when the source is written anew. The build goes by the
-        // times of the files, and the runs here take no time: on a machine whose clock is set back
-        // now and then (a virtual one that is kept in step with its host) what was built a moment
-        // ago is newer than what is written now, and would not be built again
-        fun write(file: File, text: String) {
-            file.writeText(text)
-            val part = file.nameWithoutExtension
-            val program = if (part == "main") "a_sum" else "a_sum_$part"
-            File(root, "build").walkTopDown().filter {
-                it.isFile && ((it.parentFile.name == "bin" && it.nameWithoutExtension == program) ||
-                    (it.name.startsWith("$part.cpp.o") && it.path.replace('\\', '/').contains("/$program.dir/")))
-            }.toList().forEach { it.delete() }
-        }
+        fun write(file: File, text: String) = rewrite(file, text)
         val main = File(root, "tasks/a_sum/main.cpp")
         val solved = main.readText()
         // a file a program of the task leaves to say what it came to

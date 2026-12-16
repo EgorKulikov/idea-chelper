@@ -55,7 +55,8 @@
 //     CHELPER_TESTS       the names of the tests to run, comma separated; all without it
 //     CHELPER_SKIP_TESTS  the names of the tests that are switched off
 //     CHELPER_STRESS      generate tests until one fails, and keep that one as a test. Several are
-//                         run at the same time, ten unless CHELPER_STRESS_WORKERS says how many
+//                         run at the same time, ten (fewer on a machine with fewer cores)
+//                         unless CHELPER_STRESS_WORKERS says how many
 //                         (1 to 32), each by a worker with files of its own, so the test that
 //                         fails need not be the one with the smallest number. (One at a time
 //                         for a task with an interactor.) Where a program can be copied as it
@@ -797,13 +798,21 @@ public:
             bool serve = false)
         : group(group) {
         int child_in = -1, child_out = -1, child_err = -1;
+        // a stream that cannot be made: the program is not started with what the tester has in its place
+        std::string unmade;
+        auto made = [&](int descriptor, const std::string& what) {
+            if (descriptor < 0 && unmade.empty()) {
+                unmade = what + ": " + std::strerror(errno);
+            }
+            return descriptor;
+        };
         // every descriptor is closed in the programs started: an end of a pipe left open in another
         // program would keep its reader from ever seeing the end
         if (in.kind == Stream::FILE) {
-            child_in = open(in.path.c_str(), O_RDONLY | O_CLOEXEC);
+            child_in = made(open(in.path.c_str(), O_RDONLY | O_CLOEXEC), in.path);
         } else if (in.kind == Stream::PIPE) {
             int ends[2];
-            if (closing_pipe(ends)) {
+            if (made(closing_pipe(ends) ? 0 : -1, "a pipe") == 0) {
                 // this end only: the program reads its input as ever
                 fcntl(ends[1], F_SETFL, fcntl(ends[1], F_GETFL) | O_NONBLOCK);
                 child_in = ends[0];
@@ -811,22 +820,36 @@ public:
             }
         }
         if (out.kind == Stream::FILE) {
-            child_out = open(out.path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+            child_out = made(open(out.path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644), out.path);
         } else if (out.kind == Stream::PIPE) {
             int ends[2];
-            if (closing_pipe(ends)) {
+            if (made(closing_pipe(ends) ? 0 : -1, "a pipe") == 0) {
                 from_output = ends[0];
                 child_out = ends[1];
             }
         }
         if (err.kind == Stream::FILE) {
-            child_err = open(err.path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+            child_err = made(open(err.path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644), err.path);
         } else if (err.kind == Stream::PIPE) {
             int ends[2];
-            if (closing_pipe(ends)) {
+            if (made(closing_pipe(ends) ? 0 : -1, "a pipe") == 0) {
                 from_error = ends[0];
                 child_err = ends[1];
             }
+        }
+        if (!unmade.empty()) {
+            for (int descriptor : {child_in, child_out, child_err}) {
+                if (descriptor != -1) {
+                    close(descriptor);
+                }
+            }
+            close_handle(to_input);
+            close_handle(from_output);
+            close_handle(from_error);
+            not_started = unmade;
+            description = "it could not be started: " + command[0] + " (" + unmade + ")";
+            finished = true;
+            return;
         }
         std::vector<char*> arguments;
         for (const std::string& argument : command) {
@@ -908,8 +931,14 @@ public:
                 if (!environment.empty()) {
                     environ = environment.data();
                 }
-                // a program that is not a path is looked for where the shell would
-                execvp(arguments[0], arguments.data());
+                // A program that is not a path is looked for where the shell would. One that is a
+                // path is not: looking takes a lock of the C library on some systems, which another
+                // thread of the tester may have held when this copy of it was made
+                if (std::strchr(arguments[0], '/') != nullptr) {
+                    execv(arguments[0], arguments.data());
+                } else {
+                    execvp(arguments[0], arguments.data());
+                }
             }
             int error = errno;
             if (failure[1] != -1) {
@@ -3213,13 +3242,13 @@ static std::string produce(const std::vector<std::string>& command, const Stream
 /// How a generated test failed: it could not be made, and `problem` says why, or the solution did
 /// not pass it, and that is the verdict.
 struct Failed {
-    bool made = false;
+    bool unmade = false;
     std::string problem;
     Verdict verdict;
 
     static Failed not_made(const std::string& problem) {
         Failed failed;
-        failed.made = true;
+        failed.unmade = true;
         failed.problem = problem;
         return failed;
     }
@@ -3328,7 +3357,7 @@ private:
 /// alone, and has passed if it is in time then.
 static std::optional<Failed> stress_among(const Task& worker, Calm* calm, long long number) {
     std::optional<Failed> failed = stress_test(worker, number);
-    if (failed && !failed->made && failed->verdict.kind == Verdict::TIME_LIMIT && calm != nullptr && calm->many()) {
+    if (failed && !failed->unmade && failed->verdict.kind == Verdict::TIME_LIMIT && calm != nullptr && calm->many()) {
         Calm::Alone alone(calm);
         Verdict again = run_test(worker, worker.scratch / "stress.in", worker.scratch / "stress.ans",
                                  worker.scratch / "stress.out");
@@ -3625,6 +3654,7 @@ static std::optional<Failed> served_test(const Task& worker, Served& served, lon
     }
     found.message += (found.message.empty() ? "" : ", ") + std::string(NOT_AGAIN);
     found.output = alone.output;
+    found.milliseconds = alone.milliseconds;
     return Failed::run(found);
 }
 
@@ -3761,7 +3791,7 @@ static bool run_stress(const Task& task) {
     if (!found) {
         return true;
     }
-    if (found->made) {
+    if (found->unmade) {
         return fail(found->problem);
     }
     const Task& worker = worker_of(found_by);

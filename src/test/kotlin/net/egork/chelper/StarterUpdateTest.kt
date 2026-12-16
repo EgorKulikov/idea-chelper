@@ -121,6 +121,17 @@ class StarterUpdateTest : TestCase() {
         val settings = settings(Language.CPP)
         RustStarter.create(root.toPath(), settings)
         val given = { _: String, text: String -> text == "// old\n" }
+        // a project of before tools/serve.cpp was there: it comes with the files that use it
+        File(root, "tools/tester.cpp").writeText("// old\n")
+        File(root, "CMakeLists.txt").writeText("// old\n")
+        File(root, "tools/serve.cpp").delete()
+        val before = RustStarter.outdated(root.toPath(), settings, given)
+        assertEquals(listOf("CMakeLists.txt", "tools/tester.cpp"), names(before.stale))
+        assertEquals(listOf("tools/serve.cpp"), names(before.added))
+        assertEquals(listOf("CMakeLists.txt", "tools/serve.cpp", "tools/tester.cpp"),
+            RustStarter.update(root.toPath(), settings, given).sorted())
+        assertTrue(File(root, "tools/serve.cpp").readText().contains("CHELPER_SERVE"))
+        assertFalse(RustStarter.outdated(root.toPath(), settings, given).hasUpdates)
         File(root, "tools/tester.cpp").writeText("// old\n")
         assertEquals(listOf("tools/tester.cpp"), names(RustStarter.outdated(root.toPath(), settings, given).stale))
         File(root, "CMakeLists.txt").appendText("# mine\n")

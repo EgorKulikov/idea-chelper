@@ -2198,7 +2198,10 @@ def produce(task, command, input, output, limit):
 # as the program has it run, with the arguments and the output of the program, and whatever it makes
 # up as it is imported (a seed, a thread) is the copy's own. A program after whose imports more than
 # one thread runs cannot be copied and is not asked this way: it ends with 3 before it is ready, as
-# does one whose imports read the standard input.
+# does one whose imports read the standard input, and one that has a file on its path with the name
+# of a module of Python that is imported already, by this tool for itself or with the imports of the
+# program (a bisect.py next to the solution): a copy would have the module of Python, where the
+# program started alone has its own.
 #
 # A program that is asked and loses the one who asks (the end of its standard input) while a copy
 # runs stops the copy and ends: where the system does not end it with the tool, nothing else would.
@@ -2921,15 +2924,54 @@ def of_python(name, find):
             return True
         if not origin:
             return False
-        origin = os.path.realpath(origin)
-        homes = [os.path.dirname(os.path.realpath(os.__file__))]
-        homes += [os.path.realpath(entry) for entry in sys.path if os.path.basename(entry) == "lib-dynload"]
-        for home in homes:
-            if origin.startswith(home + os.sep):
-                inside = origin[len(home) + 1:].split(os.sep)
-                return "site-packages" not in inside and "dist-packages" not in inside
+        return at_home(origin)
     except BaseException:
         pass
+    return False
+
+
+def at_home(origin):
+    """Whether a file is where the modules of Python itself are, and is not one that was installed."""
+    origin = os.path.realpath(origin)
+    homes = [os.path.dirname(os.path.realpath(os.__file__))]
+    homes += [os.path.realpath(entry) for entry in sys.path if os.path.basename(entry) == "lib-dynload"]
+    for home in homes:
+        if origin.startswith(home + os.sep):
+            inside = origin[len(home) + 1:].split(os.sep)
+            return "site-packages" not in inside and "dist-packages" not in inside
+    return False
+
+
+def not_its_own(before):
+    """Whether a module that is imported here is not the one the program has when it is started alone.
+    This tool has imported modules of Python for itself (copy, json, queue, tempfile and what they
+    import: random, bisect), and a module that is there is not looked for again: a copy would be given
+    it where the program has a file of the project that has its name, a bisect.py next to the solution
+    or in the library, and would be another program than the one that is tested. So every module that
+    is there is looked for the way the program would find it, on the path of the program, and has to be
+    the one that is found. The ones that are part of the Python itself, and not files, are found before
+    any file by every program. `before` are the modules that were there before the ones the program
+    names were imported: what came with those has to be of Python too, and not a file of the project
+    that one of them imports under the name of another, which is left to the copies like every module
+    of the project."""
+    for name, module in list(sys.modules.items()):
+        origin = getattr(getattr(module, "__spec__", None), "origin", None)
+        if "." in name or not origin or origin in ("built-in", "frozen"):
+            continue
+        try:
+            found = None
+            for finder in sys.meta_path:
+                find = getattr(finder, "find_spec", None)
+                found = find(name, None) if find else None
+                if found is not None:
+                    break
+            theirs = found.origin if found else None
+            if not theirs or theirs != origin and os.path.realpath(theirs) != os.path.realpath(origin):
+                return True
+            if name not in before and not at_home(origin):
+                return True
+        except BaseException:
+            return True
     return False
 
 
@@ -2974,6 +3016,7 @@ def serve(role, program):
     import weakref
     import _io
     sys.argv = [path]
+    before = set(sys.modules)
     for name, taken in leading_imports(source, path):
         if not of_python(name, importlib.util.find_spec):
             continue
@@ -2995,6 +3038,10 @@ def serve(role, program):
         os._exit(UNREADY)
     if threading.active_count() > 1:
         # a copy is a copy of this one thread: what another one was doing is cut off in it, mid-way
+        os._exit(UNREADY)
+    if not_its_own(before):
+        # a file of the project has the name of a module that is here already: the program is started
+        # for every test, and finds its own
         os._exit(UNREADY)
     os.dup2(requests, 0)
     os.close(requests)

@@ -24,6 +24,9 @@
 //     ##chelper failed <how>                    it ended otherwise
 //     ##chelper lost <why>                      the test was not run
 //
+// A program whose requests have ended (the other end of its standard input is closed) stops the copy
+// it is waiting for and ends: who tries this by hand keeps the input open until the last answer.
+//
 // Without CHELPER_SERVE nothing here does anything. Not for Windows, which has no fork: there, and
 // where this file is not linked in, the tester starts the programs for every test.
 #include <cstdlib>
@@ -38,6 +41,7 @@
 #ifdef __linux__
 #include <sys/prctl.h>
 #endif
+#include <sys/ioctl.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -110,8 +114,10 @@ bool chelper_await(pid_t copy, int* status) {
         if (ended < 0 || chelper_told[0] < 0) {
             continue;
         }
-        // until the copy ends or the other end of the standard input is closed
-        struct pollfd waited[2] = {{0, 0, 0}, {chelper_told[0], POLLIN, 0}};
+        // Until the copy ends or the other end of the standard input is closed: the input can
+        // be read then, and there is nothing to read. (Asked for as something to read, not as a
+        // closed end alone, which not every system tells of by itself.)
+        struct pollfd waited[2] = {{0, POLLIN, 0}, {chelper_told[0], POLLIN, 0}};
         if (poll(waited, 2, 1000) <= 0) {
             continue;
         }
@@ -119,7 +125,15 @@ bool chelper_await(pid_t copy, int* status) {
             char marks[16];
             (void) !read(chelper_told[0], marks, sizeof(marks));
         }
-        if ((waited[0].revents & (POLLHUP | POLLERR | POLLNVAL)) != 0) {
+        if (waited[0].revents != 0) {
+            int unread = 0;
+            if (ioctl(0, FIONREAD, &unread) == 0 && unread > 0) {
+                // a request that came before its turn: the tester sends none, somebody who tries
+                // this by hand does. It is read once the copy has ended, which is waited for plainly
+                while ((ended = waitpid(copy, status, 0)) < 0 && errno == EINTR) {
+                }
+                return ended == copy;
+            }
             kill(copy, SIGKILL);
             _exit(0);
         }

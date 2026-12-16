@@ -485,14 +485,14 @@ class PythonTaskTest : JavaCodeInsightFixtureTestCase() {
 
         // several tests at a time, whether the programs are asked or started: the generator never comes to
         // an end on test 1 and fails on test 2, which another worker comes to at once; and the one that
-        // waits for test 1 is not waited for
+        // waits for test 1 is not waited for. Two workers, said: a machine with one processor has one
         File(directory, "brute.py").delete()
         File(directory, "main.py").writeText(sum)
         File(directory, "stress.py").writeText(lines("import sys", "import time", "if sys.argv[1] == \"1\":",
             "    time.sleep(30)", "if sys.argv[1] == \"2\":", "    sys.exit(7)", "print(sys.argv[1], 1)"))
         for (way in if (asked) listOf(asEver, started) else listOf(asEver)) {
             val began = System.nanoTime()
-            val together = stress(way)
+            val together = stress(way + mapOf("CHELPER_STRESS_WORKERS" to "2"))
             val took = TimeUnit.NANOSECONDS.toSeconds(System.nanoTime() - began)
             assertTrue(together, together.contains("The generator failed on test 2: exit code 7"))
             assertTrue("$took s: $together", took < 20)
@@ -545,11 +545,11 @@ class PythonTaskTest : JavaCodeInsightFixtureTestCase() {
         }
     }
 
-    /** The project with that task, where tasks can be run here; null where not. */
-    private fun stressed(): Stressed? {
+    /** The project with that task, or with the one that is described, where tasks can be run here; null where not. */
+    private fun stressed(description: String = task): Stressed? {
         RustActions.configure(project, python(), true)
         val workspace = RustWorkspace.of(project)!!
-        assertEquals("a_sum", RustTasks.create(workspace, RustTasks.parse(task)).task)
+        assertEquals("a_sum", RustTasks.create(workspace, RustTasks.parse(description)).task)
         return if (canRun()) Stressed(workspace) else null
     }
 
@@ -705,6 +705,136 @@ class PythonTaskTest : JavaCodeInsightFixtureTestCase() {
             assertFalse(lost, lost.contains("Generated test") || lost.contains("in the stress run only"))
             assertEquals(emptyList<File>(), tested.kept())
             assertTrue("the solution was asked, and ended the program that is asked", killed.isFile)
+        }
+    }
+
+    /**
+     * A file of the project that has the name of a module of Python is the module the program gets, in a
+     * stress run as everywhere: the tool has imported bisect for itself, and a copy of it would be given that
+     * one. With the real bisect_left the solution is wrong on every test.
+     */
+    fun testStressWithAModuleOfTheProjectNamedAsOneOfPython() {
+        val tested = stressed() ?: return
+        tested.write("brute", tested.sum)
+        tested.write("bisect", tested.lines("def bisect_left(a, x):", "    return 1"))
+        tested.write("main", tested.lines("from bisect import bisect_left", "a, b = map(int, input().split())",
+            "print(a + bisect_left([], b))"))
+        for (way in listOf<Map<String, String>>(emptyMap(), tested.oneWorker, tested.started)) {
+            tested.assertGaveUp(tested.stress(way))
+        }
+    }
+
+    /**
+     * A solution that took too long among the others is run once more with no other test beside it, and it is
+     * that run that tells. The first test of every one of the three workers is a slow one, so that no worker
+     * comes to anything else before the slow ones are settled, however fast the machine is: all three want to
+     * be alone at the same time, and a run in which they waited for each other for ever is stopped as one that
+     * did not end.
+     */
+    fun testStressTimeLimit() {
+        val tested = stressed(task.replace("\"timeLimit\": 1000", "\"timeLimit\": 500")) ?: return
+        assertTrue(File(tested.directory, "task.json").readText().contains("500"))
+        val three = mapOf("CHELPER_STRESS_WORKERS" to "3")
+        if (tested.asked) {
+            // too slow only as a copy of the program that is asked, see COPY: started for the test alone it is
+            // in time (and leaves a file to say that it was), the test has passed and the run goes on
+            val alone = File(tested.directory, "alone")
+            tested.write("main", tested.lines("import os", "import sys", "import time", "a, b = map(int, input().split())",
+                "if a <= 3:", "    if $COPY:", "        time.sleep(1)", "    else:",
+                "        open(os.path.join(os.path.dirname(os.path.abspath(__file__)), \"alone\"), \"w\").close()",
+                "print(a + b)"))
+            tested.assertGaveUp(tested.stress(three))
+            assertTrue("the solution was run once more, started for the test", alone.isFile)
+            alone.delete()
+        }
+        // too slow however it is run: that is the test that is kept, and nothing says "in the stress run only"
+        tested.write("main", tested.lines("import time", "a, b = map(int, input().split())", "if a <= 3:",
+            "    time.sleep(1)", "print(a + b)"))
+        for (way in listOf(three, three + tested.started)) {
+            val slow = tested.stress(way)
+            val found = Regex("Generated test ([1-3]) failed and is now test _1: Time Limit").find(slow)
+            assertNotNull(slow, found)
+            assertFalse(slow, slow.contains("in the stress run only") || slow.contains("The generator failed"))
+            assertEquals(listOf("_1.in"), tested.kept().map { it.name })
+            assertEquals("${found!!.groupValues[1]} 1\n", File(tested.directory, "tests/_1.in").readText().replace("\r\n", "\n"))
+        }
+    }
+
+    /**
+     * What a solution did that is no wrong answer is told the same whether the solution was a copy of the
+     * program that is asked or was started for the test: one that is ended by a signal, and one that prints
+     * more than a solution may. By one worker, which comes to test 3 before it comes to anything after it.
+     */
+    fun testStressVerdicts() {
+        val tested = stressed() ?: return
+        val crashed = tested.lines("import os", "import signal", "a, b = map(int, input().split())", "if a == 3:",
+            "    os.kill(os.getpid(), signal.SIGSEGV)", "print(a + b)")
+        val printed = tested.lines("import sys", "a, b = map(int, input().split())", "if a == 3:",
+            "    sys.stdout.write(\"x\" * (65 << 20))", "print(a + b)")
+        // there is no signal on Windows: the program is ended, and what it ended with is its number
+        val signal = if (tested.asked) "Runtime Error (signal 11 (segmentation fault))" else "Runtime Error (exit code "
+        for ((solution, verdict) in listOf(crashed to signal, printed to "Runtime Error (the solution printed more than 64 MiB)")) {
+            tested.write("main", solution)
+            for (way in listOf(tested.oneWorker, tested.oneWorker + tested.started)) {
+                val failed = tested.stress(way)
+                assertTrue(failed, failed.contains("Generated test 3 failed and is now test _1: $verdict"))
+                assertFalse(failed, failed.contains("in the stress run only") || failed.contains("The generator failed"))
+                assertEquals(listOf("_1.in"), tested.kept().map { it.name })
+                assertEquals("3 1\n", File(tested.directory, "tests/_1.in").readText().replace("\r\n", "\n"))
+            }
+        }
+    }
+
+    /**
+     * The test that is kept is the one that failed, as it was made, and not one the generator was asked for
+     * again: the generator prints something else every time it is run, the number of its process. The solution
+     * fails on every test, and as a copy of the program that is asked (see COPY) leaves what it has read in a
+     * file named by the test, which is what the test that is kept has to be.
+     */
+    fun testStressKeepsTheTestThatFailed() {
+        val tested = stressed() ?: return
+        tested.write("stress", tested.lines("import os", "import sys", "print(sys.argv[1], os.getpid())"))
+        tested.write("main", tested.lines("import os", "import sys", "text = sys.stdin.read()", "a, b = map(int, text.split())",
+            "if b > 0:", "    if $COPY:",
+            "        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), \"seen%d\" % a), \"w\") as seen:",
+            "            seen.write(text)", "    sys.exit(1)", "print(a + b)"))
+        for (way in listOf<Map<String, String>>(emptyMap(), tested.oneWorker, tested.started)) {
+            tested.directory.listFiles()!!.filter { it.name.startsWith("seen") }.forEach { it.delete() }
+            val failed = tested.stress(way)
+            val found = Regex("Generated test (\\d+) failed and is now test _1: Runtime Error \\(exit code 1\\)").find(failed)
+            assertNotNull(failed, found)
+            assertFalse(failed, failed.contains("in the stress run only"))
+            val number = found!!.groupValues[1]
+            val kept = File(tested.directory, "tests/_1.in").readText()
+            val numbers = kept.trim().split(" ")
+            assertEquals(kept, listOf(number), numbers.take(1))
+            assertTrue(kept, numbers.size == 2 && numbers[1].toLong() > 0)
+            if (tested.asked && way !== tested.started) {
+                assertEquals(File(tested.directory, "seen$number").readText(), kept)
+            }
+        }
+    }
+
+    /**
+     * Programs that are not what a copy is made of without care are run right all the same: one whose module
+     * of the project reads the test as it is imported, one whose module starts a thread as it is imported
+     * (each copy imports the module itself), and one that leaves a thread running that prints the answer when
+     * the program has come to its end, which a copy waits for before it writes what was printed.
+     */
+    fun testStressWithImportsAndThreads() {
+        val tested = stressed() ?: return
+        tested.write("brute", tested.sum)
+        File(root, "library/first.py").writeText(tested.lines("import sys", "LINE = sys.stdin.readline()"))
+        File(root, "library/ticker.py").writeText(tested.lines("import queue", "import threading", "said = queue.Queue()",
+            "threading.Thread(target=lambda: said.put(1), daemon=True).start()"))
+        val reads = tested.lines("from library.first import LINE", "a, b = map(int, LINE.split())", "print(a + b)")
+        val ticks = tested.lines("from library.ticker import said", "a, b = map(int, input().split())",
+            "print(a + b + said.get() - 1)")
+        val late = tested.lines("import threading", "import time", "a, b = map(int, input().split())", "", "",
+            "def late():", "    time.sleep(0.02)", "    print(a + b)", "", "", "threading.Thread(target=late).start()")
+        for (solution in listOf(reads, ticks, late)) {
+            tested.write("main", solution)
+            tested.assertGaveUp(tested.stress())
         }
     }
 

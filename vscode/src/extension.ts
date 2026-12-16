@@ -7,7 +7,7 @@ import { Properties } from './properties';
 import * as tasks from './tasks';
 import * as starter from './starter';
 import { SUBMITTER_SITES, debugBuildCommand, debugConfiguration, fromRoot, kill, runCommand, submissionCommand, submissionCopy,
-    submissionPlace, submitterCommand, submitterRefusal, testerEnvironment, testsCommand, writtenSince } from './commands';
+    submissionPlace, judgesFor, loginCommand, submitterCommand, submitterRefusal, testerEnvironment, testsCommand, writtenSince } from './commands';
 import { Listener } from './listener';
 import { DRAIN, Failure, Testing } from './testing';
 import { plain } from './teamcity';
@@ -695,6 +695,33 @@ async function copySubmission(): Promise<void> {
 }
 
 /**
+ * Logs in to a judge now, ahead of a contest, and not at the first submission: some judges keep a session
+ * for a short time only. The login is the submitter's, in a terminal, where it asks what it has to. The
+ * judge of the task that is open comes first. Resolves to the command that was started, or to nothing.
+ */
+async function login(): Promise<string[] | undefined> {
+    const workspace = requireProject();
+    if (workspace === null) {
+        return undefined;
+    }
+    const task = currentTask(workspace);
+    const described = task === null ? undefined : tasks.load(workspace, task);
+    const site = tasks.site(typeof described?.url === 'string' ? described.url : '');
+    const judges = judgesFor(site);
+    const chosen = await vscode.window.showQuickPick(judges.map(judge => judge.title), { placeHolder: 'The judge to log in to' });
+    const judge = judges.find(one => one.title === chosen);
+    if (judge === undefined) {
+        return undefined;
+    }
+    try {
+        return await inTerminal(workspace, `log in to ${judge.title}`, loginCommand(workspace, judge), {});
+    } catch (error) {
+        report(error, 'Could not log in');
+        return undefined;
+    }
+}
+
+/**
  * Submits the solution of a task: has its submission written, and starts the submitter of the project on
  * it in a terminal. Resolves to the command that was started there, as the name of the program and its
  * arguments, or to nothing if none was.
@@ -1053,6 +1080,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<Api> {
         'chelper.debug': () => debug(),
         'chelper.copySubmission': copySubmission,
         'chelper.submit': submit,
+        'chelper.login': login,
         'chelper.addPart': addPart,
         'chelper.setInteractor': setInteractor,
         'chelper.addTest': addTest,

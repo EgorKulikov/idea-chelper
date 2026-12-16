@@ -12,7 +12,7 @@ import * as starter from '../src/starter';
 import * as tasks from '../src/tasks';
 import { debugConfiguration, defaultPython, kill, pythonCommand, runCommand, splitArguments, submissionCommand,
     submissionCopy, submissionPlace, writtenSince,
-    submitterCommand, submitterRefusal, testerEnvironment, testsCommand, testsLeft } from '../src/commands';
+    JUDGES, SUBMITTER_SITES, judgesFor, loginCommand, submitterCommand, submitterRefusal, testerEnvironment, testsCommand, testsLeft } from '../src/commands';
 import { Printed, lineReader, parseMessage, plain, storedTest } from '../src/teamcity';
 import { Listener, answer, isLoopback, parseTask } from '../src/listener';
 
@@ -1849,6 +1849,21 @@ test('names: a member with no directory, the name of a part, and what a restored
     assert.deepEqual(submitterCommand(workspace, address, 'main.rs'), ['/opt/submitter', address, 'rust', 'main.rs']);
     workspace.settings.submitterCommand = '  ';
     assert.deepEqual(submitterCommand(workspace, address, 'main.rs'), ['submitter', address, 'rust', 'main.rs']);
+    // a login ahead of a contest is the submitter's as well; the judge of the task that is open comes first
+    const codechef = JUDGES.find(judge => judge.name === 'codechef')!;
+    assert.deepEqual(loginCommand(workspace, codechef), ['submitter', 'login', 'codechef']);
+    workspace.settings.submitterCommand = 'wsl --exec submitter';
+    assert.deepEqual(loginCommand(workspace, codechef), ['wsl', '--exec', 'submitter', 'login', 'codechef']);
+    workspace.settings.submitterCommand = '  ';
+    assert.equal(new Set(JUDGES.map(judge => judge.name)).size, JUDGES.length);
+    assert.deepEqual(judgesFor(''), JUDGES);
+    assert.deepEqual(judgesFor('nowhere'), JUDGES);
+    assert.equal(judgesFor(tasks.site('https://www.codechef.com/problems/FLOW001'))[0], codechef);
+    assert.equal(judgesFor('codechef').length, JUDGES.length);
+    // every site a submission goes to can be logged in to
+    for (const site of SUBMITTER_SITES) {
+        assert.ok(JUDGES.some(judge => judge.site === site), site);
+    }
 
     // an & of an address would end the command for the shell `wsl` runs its command line through: with
     // --exec it runs no shell, and without it the address is refused, with what to do said

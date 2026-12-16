@@ -55,8 +55,8 @@ class Submissions(private val project: Project) : PersistentStateComponent<Submi
     }
 
     /** A submitter that is still running. */
-    private class Running(val handler: OSProcessHandler) {
-        val output = SubmitterOutput()
+    private class Running(val handler: OSProcessHandler, login: Boolean) {
+        val output = SubmitterOutput(login)
 
         /**
          * The number of the wait for a paste that was noticed last, see [SubmitterOutput.pasteWaits]: every
@@ -196,12 +196,21 @@ class Submissions(private val project: Project) : PersistentStateComponent<Submi
      * Runs the submitter with the given command line (the SUBMITTER_EVENTS variable should be set in it)
      * and shows the submission in the tool window.
      */
-    fun submit(task: String, problemUrl: String, commandLine: GeneralCommandLine) {
+    fun submit(task: String, problemUrl: String, commandLine: GeneralCommandLine) = start(task, problemUrl, commandLine, false)
+
+    /**
+     * Logs in to a judge ahead of the submissions: runs `submitter login <judge>` with the given command
+     * line and shows it among the submissions, where it asks what it has to as a submission does. It has
+     * no verdict: it is done when the submitter ends, and has worked if that ended well.
+     */
+    fun login(judge: Judge, commandLine: GeneralCommandLine) = start(loginTitle(judge), judge.address, commandLine, true)
+
+    private fun start(task: String, problemUrl: String, commandLine: GeneralCommandLine, login: Boolean) {
         val submission = Submission()
         submission.task = task
         submission.problemUrl = problemUrl
         submission.time = System.currentTimeMillis()
-        submission.status = "Submitting"
+        submission.status = if (login) "Logging in" else "Submitting"
         val dropped = ArrayList<Running>()
         synchronized(lock) {
             // a build that finishes after the project was closed submits nothing
@@ -225,7 +234,7 @@ class Submissions(private val project: Project) : PersistentStateComponent<Submi
                 changed()
                 return
             }
-            val entry = Running(OSProcessHandler(commandLine))
+            val entry = Running(OSProcessHandler(commandLine), login)
             started?.invoke(submission, entry.handler)
             val late = synchronized(lock) {
                 val gone = disposed || !listed(submission)
@@ -356,7 +365,7 @@ class Submissions(private val project: Project) : PersistentStateComponent<Submi
             val waiting = { synchronized(lock) { !disposed && running[submission] === entry && !entry.output.isOver } }
             val custom = answerer
             val reply = if (custom != null) custom(project, submission.task, question) else
-                ask(project, submission.task, question, waiting)
+                ask(project, if (entry.output.isLogin) submission.task else "Submitting ${submission.task}", question, waiting)
             // an answer that cannot be one is no answer: the tool says what it makes of that
             val line = question.line(reply) ?: "null"
             ApplicationManager.getApplication().executeOnPooledThread {
@@ -436,10 +445,11 @@ class Submissions(private val project: Project) : PersistentStateComponent<Submi
         /**
          * The dialog for a question of the submitter; null if the user gave no answer.
          *
+         * @param doing what the tool was started for, the title of the dialog
          * @param waiting whether the tool still waits for the answer
          */
-        private fun ask(project: Project, task: String, question: SubmitterOutput.Question, waiting: () -> Boolean): String? {
-            val title = if (question.site.isEmpty()) "Submitting $task" else "Submitting $task: ${question.site}"
+        private fun ask(project: Project, doing: String, question: SubmitterOutput.Question, waiting: () -> Boolean): String? {
+            val title = if (question.site.isEmpty()) doing else "$doing: ${question.site}"
             val text = listOf(question.detail, question.text).filter { it.isNotBlank() }.joinToString("\n\n")
             val message = literal(text)
             return when (question.kind) {
@@ -459,6 +469,13 @@ class Submissions(private val project: Project) : PersistentStateComponent<Submi
             }
         }
         private const val LIMIT = 200
+
+        /** What a login to a judge is called among the submissions. */
+        fun loginTitle(judge: Judge): String = "Log in to ${judge.title}"
+
+        /** `<submitter> login <judge>`, the words of a login after those of the submitter. */
+        @JvmStatic
+        fun loginCommand(submitterCommand: String, judge: Judge): List<String> = command(submitterCommand) + listOf("login", judge.name)
 
         /**
          * The command with its program named in full, on Windows: the platform runs a command line inside

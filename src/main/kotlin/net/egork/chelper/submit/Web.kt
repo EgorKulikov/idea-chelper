@@ -2,6 +2,45 @@ package net.egork.chelper.submit
 
 import java.net.URI
 
+/**
+ * A judge the submitter logs in to: how it is shown, the name `submitter login` takes, what [Web.site]
+ * makes of the addresses of its problems, and where it is.
+ */
+class Judge(val title: String, val name: String, val site: String, val address: String) {
+    override fun toString(): String = title
+
+    companion object {
+        /** The judges of `submitter login`, as its README lists them. The list of the extension, JUDGES of commands.ts. */
+        @JvmField
+        val ALL = listOf(
+            Judge("Codeforces", "codeforces", "codeforces", "https://codeforces.com"),
+            Judge("CodeChef", "codechef", "codechef", "https://www.codechef.com"),
+            Judge("AtCoder", "atcoder", "atcoder", "https://atcoder.jp"),
+            Judge("Universal Cup", "ucup", "ucup", "https://contest.ucup.ac"),
+            Judge("Yandex Contest", "yandex", "yandex", "https://contest.yandex.com"),
+            Judge("Yandex Contest (new)", "newyandex", "", "https://new.contest.yandex.ru"),
+            Judge("Yandex CodeRun", "coderun", "", "https://coderun.yandex.ru"),
+            Judge("Eolymp", "eolymp", "eolymp", "https://eolymp.com"),
+            Judge("Kattis", "kattis", "kattis", "https://open.kattis.com"),
+            Judge("Toph", "toph", "toph", "https://toph.co"),
+            Judge("UOJ", "uoj", "uoj", "https://uoj.ac"),
+            Judge("Luogu", "luogu", "luogu", "https://www.luogu.com.cn"),
+            Judge("Library Checker", "yosupo", "yosupo", "https://judge.yosupo.jp"),
+            Judge("KEP.uz", "kep", "kep", "https://kep.uz"),
+            Judge("Repovive", "repovive", "repovive", "https://repovive.com"),
+            Judge("DOJ", "doj", "doj", "https://doj.kr"),
+            Judge("SamCoding", "samcoding", "samcoding", "https://samcoding.uz"),
+        )
+
+        /** The judge of a problem at that address, if it is one of them. */
+        @JvmStatic
+        fun of(url: String?): Judge? {
+            val site = Web.site(url)
+            return if (site.isEmpty()) null else ALL.firstOrNull { it.site == site }
+        }
+    }
+}
+
 object Web {
     /**
      * Whether the text is an http(s) address with a host. Addresses of problems and submissions come from

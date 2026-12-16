@@ -75,6 +75,9 @@
             <keyboard-shortcut keymap="$default" first-keystroke="alt F9"/>
         </action>
 
+        <action id="loginToJudge" class="net.egork.chelper.submit.LoginAction" text="Log In to a Judge"
+                description="Has the submitter tool log in to a judge now, ahead of a contest"/>
+
         <action id="editTests" class="net.egork.chelper.EditTestsDispatch" text="Edit Tests"
                 description="Edit tests for current task" icon="/icons/editTests.png">
             <keyboard-shortcut keymap="$default" first-keystroke="alt F5"/>
@@ -116,6 +119,7 @@
 
         <group id="CHelper.Menu" text="CHelper" popup="true">
             <reference ref="CHelper.Group"/>
+            <reference ref="loginToJudge"/>
             <reference ref="updateProjectFiles"/>
             <add-to-group group-id="ToolsMenu" anchor="last"/>
         </group>

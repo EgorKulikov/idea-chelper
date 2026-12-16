@@ -195,6 +195,42 @@ export function submitterCommand(workspace: Workspace, url: string, file: string
     return [...(submitter.length === 0 ? ['submitter'] : submitter), url, workspace.settings.submitLanguage, file];
 }
 
+/** A judge the submitter logs in to: how it is shown, the name `submitter login` takes, and what `site` makes of its addresses. */
+export interface Judge { title: string; name: string; site: string }
+
+/** The judges of `submitter login`, as its README lists them. The list of the plugin, Judge.ALL. */
+export const JUDGES: Judge[] = [
+    { title: 'Codeforces', name: 'codeforces', site: 'codeforces' },
+    { title: 'CodeChef', name: 'codechef', site: 'codechef' },
+    { title: 'AtCoder', name: 'atcoder', site: 'atcoder' },
+    { title: 'Universal Cup', name: 'ucup', site: 'ucup' },
+    { title: 'Yandex Contest', name: 'yandex', site: 'yandex' },
+    { title: 'Yandex Contest (new)', name: 'newyandex', site: '' },
+    { title: 'Yandex CodeRun', name: 'coderun', site: '' },
+    { title: 'Eolymp', name: 'eolymp', site: 'eolymp' },
+    { title: 'Kattis', name: 'kattis', site: 'kattis' },
+    { title: 'Toph', name: 'toph', site: 'toph' },
+    { title: 'UOJ', name: 'uoj', site: 'uoj' },
+    { title: 'Luogu', name: 'luogu', site: 'luogu' },
+    { title: 'Library Checker', name: 'yosupo', site: 'yosupo' },
+    { title: 'KEP.uz', name: 'kep', site: 'kep' },
+    { title: 'Repovive', name: 'repovive', site: 'repovive' },
+    { title: 'DOJ', name: 'doj', site: 'doj' },
+    { title: 'SamCoding', name: 'samcoding', site: 'samcoding' },
+];
+
+/** The judges to choose from, the one of that site (see `site` of tasks.ts) first. */
+export function judgesFor(site: string): Judge[] {
+    const first = site === '' ? undefined : JUDGES.find(judge => judge.site === site);
+    return first === undefined ? JUDGES : [first, ...JUDGES.filter(judge => judge !== first)];
+}
+
+/** What logs in to a judge ahead of the submissions: `<submitter> login <judge>`. */
+export function loginCommand(workspace: Workspace, judge: Judge): string[] {
+    const submitter = splitArguments(workspace.settings.submitterCommand);
+    return [...(submitter.length === 0 ? ['submitter'] : submitter), 'login', judge.name];
+}
+
 /**
  * Why an address cannot be handed to the submitter of the project, or null if it can: an `&` in it would
  * end the command for a shell and start another, and `wsl` without `--exec` (or `-e`) runs what it is

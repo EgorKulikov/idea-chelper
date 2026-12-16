@@ -25,12 +25,20 @@ enum class Outcome {
  * what counts. For one that does not, the same is read off what it shows to a person: a status line
  * redrawn in place and a final line, coloured when the output has colours.
  */
-class SubmitterOutput {
+class SubmitterOutput(
+    /** Whether the tool was started to log in to a judge and not to submit: it ends without a verdict then. */
+    private val login: Boolean = false
+) {
+    val isLogin: Boolean get() = login
+
+    /** What is shown until the tool says more. */
+    private val starting = if (login) "Logging in" else "Submitting"
+
     /** What the tool printed, as a person would see it at the end: redrawn status lines collapsed. */
     val log = StringBuilder()
     var submissionUrl: String? = null
         private set
-    var status: String = "Submitting"
+    var status: String = starting
         private set
     var outcome: Outcome = Outcome.PENDING
         private set
@@ -95,7 +103,7 @@ class SubmitterOutput {
      */
     fun answered(): Boolean {
         if (!outcome.isFinal && question == null && status == "Waiting for your answer") {
-            status = "Submitting"
+            status = starting
         }
         return true
     }
@@ -359,6 +367,12 @@ class SubmitterOutput {
         if (outcome.isFinal) {
             return
         }
+        if (login && exitCode == 0) {
+            // a login has no verdict: how the tool ended says whether it worked
+            outcome = Outcome.ACCEPTED
+            status = LOGGED_IN
+            return
+        }
         val guess = guessedVerdict
         when {
             exitCode != 0 -> {
@@ -396,6 +410,7 @@ class SubmitterOutput {
         const val PASTE_PROMPT = "Paste the JSON cookies array:"
         const val NOT_LOGGED_IN = "Not logged in, and this submitter cannot ask for a login here: update it, or " +
             "run `submitter login <address of the problem>` in a terminal"
+        const val LOGGED_IN = "Logged in"
         private const val LOG_LIMIT = 8000
         private const val LINE_LIMIT = 4000
 

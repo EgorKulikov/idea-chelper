@@ -331,7 +331,8 @@ public class SolutionGenerator {
             source.append("\n");
         }
         for (PsiMethod method : aClass.getMethods()) {
-            if (!toInline.contains(method)) {
+            // values and valueOf of an enum are the compiler's: they are called, and have no source to write
+            if (!toInline.contains(method) || method instanceof SyntheticElement) {
                 continue;
             }
             PsiModifierList fieldModifierList = method.getModifierList();

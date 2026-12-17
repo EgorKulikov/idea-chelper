@@ -1,7 +1,9 @@
 # Publishing the plugin and the extension
 
-Status on 2026-12-11: the Gradle configuration and the workflow are written, nothing has run, nothing is
-pushed or published. The steps under "To do" need accounts and secrets only the owner can set up.
+Status on 2026-12-17: 5.1.5 was the first version the workflow published: the extension to the Visual
+Studio Marketplace, and the files to a GitHub release (its plugin had been uploaded by hand). The token of
+JetBrains Marketplace and the signing key are secrets of the environment `release` since then, so the next
+tag uploads the plugin too; that step has not run yet. Open VSX is not set up.
 
 ## How it works
 
@@ -33,9 +35,9 @@ A marketplace whose secret or switch is missing is skipped, so the steps below c
 
 ### JetBrains Marketplace
 
-- [ ] Create a token at <https://plugins.jetbrains.com/author/me/tokens> and add it to the repository as
-      the secret `PUBLISH_TOKEN`.
-- [ ] Optional, signing (an unsigned plugin shows a warning when it is installed). Generate a key and a
+- [x] Create a token at <https://plugins.jetbrains.com/author/me/tokens> and add it as the secret
+      `PUBLISH_TOKEN` (of the environment `release`).
+- [x] Optional, signing (an unsigned plugin shows a warning when it is installed). Generate a key and a
       certificate:
 
       ```
@@ -56,10 +58,10 @@ cannot be uploaded twice. Updates reach users after JetBrains has verified them.
 
 - [x] Create a publisher at <https://marketplace.visualstudio.com/manage>.
 - [x] Put its id into `vscode/package.json` as `publisher` (`EgorKulikov`).
-- [ ] In the publisher, Trusted Publishing → Create: repository owner `EgorKulikov`, repository
+- [x] In the publisher, Trusted Publishing → Create: repository owner `EgorKulikov`, repository
       `idea-chelper`, workflow `publish.yml`, environment `release` (the job that publishes runs in the
       environment of that name, see "Who may publish", and the Marketplace checks it).
-- [ ] Set the repository variable `VSCODE_MARKETPLACE` to `true`.
+- [x] Set the repository variable `VSCODE_MARKETPLACE` to `true`.
 
 No token is involved: the workflow proves who it is (`id-token: write`, `vsce publish --oidc`). That option
 came with vsce 4, which needs Node 22; the workflow runs that version by name (`npx @vscode/vsce@4.1.1`),
@@ -74,9 +76,8 @@ Microsoft's blog (the Visual Studio Code documentation still says December 1, 20
 - [ ] A token at <https://open-vsx.org/user-settings/tokens>; add it as the secret `OVSX_TOKEN`.
 - [ ] `npx ovsx create-namespace <publisher id> -p <token>`.
 
-Not confirmed, as nothing of this has run: that `ovsx publish` takes `--pre-release`, and the whole of the
-Trusted Publishing step. If it does not, the workflow step for a beta fails
-and that flag has to go.
+Not confirmed, as it has not run: that `ovsx publish` takes `--pre-release`. If it does not, the workflow
+step for a beta fails and that flag has to go.
 
 ### Before the first release of the extension
 

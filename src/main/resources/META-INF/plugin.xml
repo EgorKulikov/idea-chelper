@@ -26,6 +26,14 @@
             <li>Submission from the IDE through the submitter tool.</li>
             <li>A new archive layout: one directory for each task, with its tests.</li>
         </ul>
+        <p>New in 5.1.5:</p>
+        <ul>
+            <li>Log In to a Judge: the submitter logs in ahead of a contest.</li>
+            <li>Integer overflow detection of the plugin's own, which works on current Java
+                (the overflowUnchecked property names classes to leave alone).</li>
+            <li>C++ and Python: a stress run starts the programs of a task once, and is much faster.</li>
+            <li>The Java inliner takes a task that uses valueOf or values of an enum.</li>
+        </ul>
     ]]></change-notes>
 
     <depends>com.intellij.modules.platform</depends>

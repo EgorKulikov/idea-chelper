@@ -716,7 +716,9 @@ class CppTaskTest : JavaCodeInsightFixtureTestCase() {
             }
             // (programs that are started for every test are there for a moment each)
             assertTrue("the tester and the programs of the task: $started", started.size >= (if (asked.isEmpty()) 3 else 1))
-            val tester = started.filter { it.info().command().orElse("").contains("chelper_tester") }
+            // (a program it is starting is a copy of the tester for a moment, until it is the program)
+            val testers = started.filter { it.info().command().orElse("").contains("chelper_tester") }
+            val tester = testers.filter { one -> testers.none { it.pid() == one.parent().map { parent -> parent.pid() }.orElse(-1) } }
             assertEquals("$started", 1, tester.size)
             // the directory of its files is there, to be gone
             val temporary = File(System.getenv("TMPDIR") ?: "/tmp")

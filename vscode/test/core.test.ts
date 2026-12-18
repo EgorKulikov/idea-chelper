@@ -10,7 +10,7 @@ import { Properties } from '../src/properties';
 import { LANGUAGES, Settings, Workspace, isMemoryLimit, language, replaceFile } from '../src/workspace';
 import * as starter from '../src/starter';
 import * as tasks from '../src/tasks';
-import { debugConfiguration, defaultPython, kill, pythonCommand, runCommand, splitArguments, submissionCommand,
+import { debugConfiguration, recordDirectory, recordedRun, defaultPython, kill, pythonCommand, runCommand, splitArguments, submissionCommand,
     submissionCopy, submissionPlace, writtenSince,
     JUDGES, SUBMITTER_SITES, judgeOf, judgesFor, loginCommand, submitterCommand, submitterRefusal, testerEnvironment, testsCommand, testsLeft } from '../src/commands';
 import { Printed, lineReader, parseMessage, plain, storedTest } from '../src/teamcity';
@@ -540,6 +540,17 @@ test('how a task is debugged', () => {
     assert.deepEqual(debugConfiguration(python, 'a', null, false, 'win32').args, ['debug', 'a']);
     const debugpy = debugConfiguration(python, 'a', null, false, 'linux');
     assert.deepEqual([debugpy.type, debugpy.args, debugpy.cwd], ['debugpy', [], python.root]);
+    // a run of a run twice task reads what the tester left of it, and its session says which run it is
+    assert.equal(recordDirectory(cpp, 'a'), 'build/chelper_debug/a');
+    assert.equal(recordDirectory(project('rust'), 'a'), 'target/chelper_debug/a');
+    const second = recordedRun(cpp, 'a', '1', 2);
+    assert.equal(second, path.join(cpp.root, 'build', 'chelper_debug', 'a', '1.2.in'));
+    const run = debugConfiguration(cpp, 'a', '1', true, 'linux', second, 2);
+    assert.deepEqual([run.name, run.stdio], ['CHelper: a, run 2', [second, null, null]]);
+    assert.equal(lldb.name, 'CHelper: a');
+    assert.deepEqual(debugConfiguration(cpp, 'a', '1', false, 'linux', second, 2).args, ['<', second]);
+    assert.deepEqual(debugConfiguration(python, 'a', '1', false, 'win32', second, 2).args, ['debug', 'a', '1', second]);
+    assert.deepEqual(debugConfiguration(python, 'a', '1', false, 'linux', second, 2).args, ['<', second]);
     assert.deepEqual(pythonCommand(python, 'win32'), ['python']);
     python.settings.arguments = 'py -3';
     assert.deepEqual(runCommand(python, 'a', null, true, 'linux'), ['py', '-3', 'tools/chelper.py', 'run', 'a']);

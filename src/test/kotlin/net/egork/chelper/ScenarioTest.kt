@@ -444,6 +444,20 @@ class ScenarioTest : JavaCodeInsightFixtureTestCase() {
                     assertEquals("$what\n${ran.output}", it.asString, text(File(tests, "1.out")))
                 }
             }
+            // what Debug has the runs of the solution read: what the tester leaves of every run
+            case.get("runs")?.let { runs ->
+                val configuration = RustSupport.configuration(project, task!!, false).configuration as RustTaskConfiguration
+                assertTrue(what, net.egork.chelper.rust.RustDebugRunner.runsApart(configuration, workspace))
+                // (one that an earlier Debug left is not taken for one of this)
+                val stale = workspace.root.resolve(net.egork.chelper.rust.RustDebugRunner.recordDirectory(workspace, task!!)).resolve("1.3.in")
+                Files.createDirectories(stale.parent)
+                Files.writeString(stale, "left")
+                Files.writeString(stale.resolveSibling("1.1.in"), "left")
+                val recorded = net.egork.chelper.rust.RustDebugRunner.recordRuns(configuration, workspace, "1", null, tools)
+                assertEquals("$what: what the runs were sent", strings(runs.asJsonArray), recorded.map { text(it.toFile()) })
+                assertEquals(what, (1..recorded.size).map { "1.$it.in" }, recorded.map { it.fileName.toString() })
+                Files.deleteIfExists(stale)
+            }
         }
         kept(language, tools, workspace, section.getAsJsonObject("kept"))
     }
@@ -510,7 +524,7 @@ class ScenarioTest : JavaCodeInsightFixtureTestCase() {
         /** The keys a case of the interactions can have, see e2e/README.md: a walk fails on any other. */
         val CASE_KEYS = setOf("name", "create", "interaction", "command", "timeLimit", "parts", "is", "input", "answer", "part",
             "partEdits", "files", "stale", "outDirectory", "typed", "passes", "has", "hasOn", "jvmHas", "lacks", "out", "gone",
-            "seconds", "needs", "slow", "jvm", "kept", "memoryLimit", "stress")
+            "seconds", "needs", "slow", "jvm", "kept", "memoryLimit", "stress", "runs")
     }
 
     /** The submission built and run by itself, away from the project, on the first test. */

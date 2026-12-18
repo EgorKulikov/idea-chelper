@@ -9,7 +9,8 @@ can you:
     python tools/chelper.py check <directory>   run the tests of the task in a directory, wherever it is,
                                                 with no submission written: what `tests` runs each task by
     python tools/chelper.py inline <file>       print a file with what it imports put in
-    python tools/chelper.py debug <task> [test] run the solution in this process, reading that test:
+    python tools/chelper.py debug <task> [test [file]] run the solution in this process, reading that test
+                                                (or the file, in its place):
                                                 what the debugger of an IDE is started on
 
 A task is a directory of the tasks directory with a main.py, the solution, and its optional parts
@@ -66,6 +67,10 @@ What the IDE asks for comes through the environment:
     CHELPER_TEAMCITY    tests are also reported as TeamCity service messages (a test tree)
     CHELPER_TESTS       the names of the tests to run, comma separated; all without it
     CHELPER_SKIP_TESTS  the names of the tests that are switched off
+    CHELPER_RUN_INPUTS  a directory: what an interactor sent every run of the solution on a test is left
+                        there, as <test>.<run>.in. A debugger, which starts the solution by itself,
+                        gives it that: Debug of a run twice task runs the test this way first, and then
+                        debugs one run after the other
     CHELPER_STRESS      generate tests until one fails, and keep that one as a test
     CHELPER_STRESS_WORKERS  how many generated tests are run at a time, 1 to 32; without it 10, or as
                             many as the machine has processors where those are fewer
@@ -1365,9 +1370,11 @@ class Dialogue:
     of the run and written to the interactor by one thread, in order, so that neither a solution that
     prints a lot nor an interactor that does not read holds up the watch that is kept on both."""
 
-    def __init__(self, task, interactor, capture, solution, named):
+    def __init__(self, task, interactor, capture, solution, named, record=None):
         self.task = task
         self.interactor = interactor
+        # where what every run is sent is left, if it is: the file of a run is this, its number and ".in"
+        self.record = record
         # the file what a run of the solution prints is kept in: the last run is what is left there
         self.capture = capture
         # how the solution is started: the command, the environment, the directory
@@ -1444,6 +1451,12 @@ class Dialogue:
             command, environment, directory = self.solution
             number = len(self.runs) + 1
             capture = None
+            if self.record:
+                # a run that is sent nothing has a file too
+                try:
+                    open("%s%d.in" % (self.record, number), "wb").close()
+                except OSError:
+                    self.record = None
             try:
                 if self.capture:
                     capture = open(self.capture, "wb")
@@ -1599,6 +1612,12 @@ class Dialogue:
 
         def forward(data):
             echo.add(data)
+            if self.record:
+                try:
+                    with open("%s%d.in" % (self.record, self.runs[-1].number), "ab") as kept:
+                        kept.write(data)
+                except OSError:
+                    self.record = None
             send(self.runs[-1].solution.stdin, data)
 
         pending = b""
@@ -1906,7 +1925,14 @@ def run_dialogue(task, input, answer, output, solution=None):
                        % (written, error.strerror or error))
     solution = solution or (task.command(task.main), task.environment, None)
     last_run = task.scratch / "last_run.out"
-    verdict = Dialogue(task, interactor, last_run if twice else None, solution, twice).wait()
+    record = None
+    if os.environ.get("CHELPER_RUN_INPUTS"):
+        try:
+            os.makedirs(os.environ["CHELPER_RUN_INPUTS"], exist_ok=True)
+            record = os.path.join(os.environ["CHELPER_RUN_INPUTS"], Path(input).stem + ".")
+        except OSError:
+            pass
+    verdict = Dialogue(task, interactor, last_run if twice else None, solution, twice, record).wait()
     if twice and verdict.kind == Verdict.OK:
         elapsed = verdict.milliseconds
         try:
@@ -4381,9 +4407,10 @@ def action_run(settings, name):
         task.close()
 
 
-def action_debug(settings, name, test):
+def action_debug(settings, name, test, given=None):
     """The solution run as the program itself, in this process and not in one of its own, so that a
-    debugger that was started on this tool is in it. It reads the test, if one is named."""
+    debugger that was started on this tool is in it. It reads the test, if one is named; or the file
+    that is given in its place: what a run of the solution was sent, see CHELPER_RUN_INPUTS."""
     task = find_task(settings, name)
     task.close()
     import runpy
@@ -4391,7 +4418,9 @@ def action_debug(settings, name, test):
     sys.path.insert(0, str(settings.root))
     sys.path.insert(0, str(task.directory))
     sys.argv = [str(task.main)]
-    if test is not None:
+    if given is not None:
+        sys.stdin = open(given, "r", encoding="utf-8")
+    elif test is not None:
         sys.stdin = open(task.tests / (test + settings.input_extension), "r", encoding="utf-8")
     runpy.run_path(str(task.main), run_name="__main__")
     return True
@@ -4518,8 +4547,9 @@ def main(arguments):
         return action_check(settings, arguments[1])
     if action == "submission" and len(arguments) == 2:
         return action_submission(settings, arguments[1])
-    if action == "debug" and len(arguments) in (2, 3):
-        return action_debug(settings, arguments[1], arguments[2] if len(arguments) == 3 else None)
+    if action == "debug" and len(arguments) in (2, 3, 4):
+        return action_debug(settings, arguments[1], arguments[2] if len(arguments) >= 3 else None,
+                            arguments[3] if len(arguments) == 4 else None)
     if action == "tests" and len(arguments) == 1:
         return action_tests(settings)
     if action == "inline" and len(arguments) == 2:

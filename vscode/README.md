@@ -84,7 +84,11 @@ with a message and leaves it as it is.
   starts such a task in a terminal too, and the Testing view shows its tests as skipped, with a line that
   says why.
 - **Debug Task** starts the debugger of the language on the solution with the first test: CodeLLDB for
-  Rust, the Python Debugger for Python, CodeLLDB or the C/C++ extension for C++.
+  Rust, the Python Debugger for Python, CodeLLDB or the C/C++ extension for C++. The runs of a run twice
+  task are debugged one after the other, a session each: the test is run by the tester first, which leaves
+  what every run of the solution is sent (`target/chelper_debug/<task>/` or `build/chelper_debug/<task>/`),
+  the first run reads "first" and the test, and once it has ended with 0 the second one reads what the
+  first printed. A project whose tester is older needs **Update Project Files** for that.
 - **Switch Between Debug and Release Build** is kept per task, in its `task.json` (Rust and C++). A
   `task.json` that cannot be read is not written over: the error says so.
 

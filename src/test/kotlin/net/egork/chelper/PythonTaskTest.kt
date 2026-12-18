@@ -128,6 +128,12 @@ class PythonTaskTest : JavaCodeInsightFixtureTestCase() {
         assertEquals("debug a_sum 1", options["PARAMETERS"])
         assertNull(options["REDIRECT_INPUT"])
         assertEquals("debug a_sum", RustDebugRunner.pythonOptions(workspace, "a_sum", null)["PARAMETERS"])
+        // a run of a run twice task reads what the tester left of it, in the place of the test
+        val sent = File(root, "build/chelper_debug/a_sum/1.2.in").toPath()
+        assertEquals(listOf("debug", "a_sum", "1", sent.toString()),
+            com.intellij.util.execution.ParametersListUtil.parse(RustDebugRunner.pythonOptions(workspace, "a_sum", "1", sent)["PARAMETERS"]!!))
+        assertEquals("build/chelper_debug/a_sum", RustDebugRunner.recordDirectory(workspace, "a_sum"))
+        assertFalse(RustDebugRunner.runsApart(configuration, workspace))
         // a project whose tool is older is debugged as a script, the IDE giving it the test
         val tool = File(root, "tools/chelper.py")
         val current = tool.readText()
@@ -136,6 +142,7 @@ class PythonTaskTest : JavaCodeInsightFixtureTestCase() {
         assertEquals(File(root, "tasks/a_sum/main.py"), File(older["SCRIPT_NAME"]!!))
         assertEquals("true", older["REDIRECT_INPUT"])
         assertEquals(File(root, "tasks/a_sum/tests/1.in"), File(older["INPUT_FILE"]!!))
+        assertEquals(sent.toFile(), File(RustDebugRunner.pythonOptions(workspace, "a_sum", "1", sent)["INPUT_FILE"]!!))
         tool.writeText(current)
 
         real(workspace)

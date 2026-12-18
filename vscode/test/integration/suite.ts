@@ -4,7 +4,7 @@ import * as fs from 'fs';
 import * as http from 'http';
 import * as path from 'path';
 import * as vscode from 'vscode';
-import { defaultPython } from '../../src/commands';
+import { defaultPython, recordedRun } from '../../src/commands';
 import { plain } from '../../src/teamcity';
 import { Properties } from '../../src/properties';
 import * as tasks from '../../src/tasks';
@@ -92,6 +92,8 @@ interface InteractionCase extends Record<string, unknown> {
     gone?: string;
     /** How long the run may take at most. */
     seconds?: number;
+    /** What every run of the solution is sent: what a debug run of the task has the runs read. */
+    runs?: string[];
     /** That the case waits a limit out. It is walked as any other here: no run of this walk has a time it is to end by. */
     slow?: boolean;
 }
@@ -101,7 +103,7 @@ interface InteractionCase extends Record<string, unknown> {
  * Java and Kotlin is told of the case, and nothing for this walk.
  */
 const KNOWN = new Set(['name', 'required', 'create', 'interaction', 'command', 'needs', 'timeLimit', 'parts', 'is', 'input', 'answer',
-    'part', 'partEdits', 'files', 'stale', 'outDirectory', 'typed', 'passes', 'has', 'hasOn', 'lacks', 'out', 'gone', 'seconds', 'slow', 'jvm', 'jvmHas', 'kept', 'memoryLimit', 'stress']);
+    'part', 'partEdits', 'files', 'stale', 'outDirectory', 'typed', 'passes', 'has', 'hasOn', 'lacks', 'out', 'gone', 'seconds', 'slow', 'jvm', 'jvmHas', 'kept', 'memoryLimit', 'stress', 'runs']);
 
 /** Whether a program of that number is running. */
 function isRunning(pid: number): boolean {
@@ -936,13 +938,14 @@ export async function run(): Promise<void> {
     }
 
     // The interactions of the scenario: tasks that are interacted with in every way there is, each case a
-    // step. It is walked for Python, whose tester needs nothing built; ScenarioTest of the plugin walks it
+    // step. It is walked for Python, whose tester needs nothing built, and for the other languages only the
+    // cases that are debugged (`runs`), a debugger being what differs here; ScenarioTest of the plugin walks it
     // for every language, with what New Task and Edit Task call, and this does what it does through what
     // the extension has commands for: the task comes from the browser, CHelper: Set Interactor gives it its
     // interactor, CHelper: Run Task runs it, and what the run came to is asked of the extension.
     const section = scenario.interactions;
     const paths = section?.languages[id];
-    if (id === 'python' && section !== undefined && paths !== undefined) {
+    if (section !== undefined && paths !== undefined) {
         // the task the cases are about; null once the case that was to make it was passed over, with why
         let current: string | null = null;
         let passedOver: Skipped | LeftOut | null = null;
@@ -952,6 +955,9 @@ export async function run(): Promise<void> {
             return (words[0] === 'python3' ? [defaultPython(), ...words.slice(1)] : words).join(' ');
         };
         for (const [index, one] of section.cases.entries()) {
+            if (id !== 'python' && one.runs === undefined) {
+                continue;
+            }
             await step(`interaction ${index + 1}: ${one.name}`, async () => {
                 const what = `${id}, ${one.name}`;
                 const creates = one.create !== undefined;
@@ -1159,6 +1165,50 @@ export async function run(): Promise<void> {
                     assert.ok(!fs.existsSync(path.join(tests, '1.out')), `${what} leaves no 1.out:${said}`);
                 } else if (one.out !== undefined) {
                     assert.equal(read(path.join(tests, '1.out')), one.out, `${what}: 1.out${said}`);
+                }
+                // Debug: the runs of the solution are debugged one after the other, each reading what it was sent
+                const debuggers = id === 'python' ? ['ms-python.debugpy'] : id === 'rust' ? ['vadimcn.vscode-lldb'] : ['vadimcn.vscode-lldb', 'ms-vscode.cpptools'];
+                if (one.runs !== undefined && debuggers.some(needed => vscode.extensions.getExtension(needed) !== undefined)) {
+                    const runs = one.runs;
+                    const ended: string[] = [];
+                    const codes: Record<string, number> = {};
+                    const heard: string[] = [];
+                    const watching = [
+                        vscode.debug.registerDebugAdapterTrackerFactory('*', {
+                            createDebugAdapterTracker: session => ({
+                                onDidSendMessage: (message: { type?: string; event?: string; body?: Record<string, unknown> }) => {
+                                    if (message.type === 'event' && message.event === 'exited') {
+                                        codes[session.name] = Number(message.body?.exitCode);
+                                    } else if (message.type === 'event' && message.event === 'output') {
+                                        heard.push(String(message.body?.output ?? ''));
+                                    }
+                                },
+                            }),
+                        }),
+                        vscode.debug.onDidTerminateDebugSession(session => {
+                            if (session.parentSession === undefined) {
+                                ended.push(session.name);
+                            }
+                        }),
+                    ];
+                    try {
+                        // (one that an earlier Debug left is not taken for one of this)
+                        fs.mkdirSync(path.dirname(recordedRun(workspace, name, '1', 3)), { recursive: true });
+                        fs.writeFileSync(recordedRun(workspace, name, '1', 3), 'left');
+                        await vscode.window.showTextDocument(vscode.Uri.file(where(paths.main)));
+                        assert.equal(await execute('chelper.debug'), true, `${what}: the debugger starts`);
+                        await until(`${what}: a session for every run has ended; the debugger said: ${heard.join('').slice(-2000)}`,
+                            () => ended.length >= runs.length, 10 * MINUTE);
+                        assert.deepEqual(ended, runs.map((_, index) => `CHelper: ${name}, run ${index + 1}`), `${what}: the sessions`);
+                        assert.deepEqual(runs.map((_, index) => read(recordedRun(workspace, name, '1', index + 1))), runs, `${what}: what the runs read`);
+                        assert.ok(!fs.existsSync(recordedRun(workspace, name, '1', runs.length + 1)), `${what}: no run more`);
+                        for (const [session, code] of Object.entries(codes)) {
+                            assert.equal(code, 0, `${what}: ${session} ends well; the debugger said: ${heard.join('').slice(-2000)}`);
+                        }
+                    } finally {
+                        watching.forEach(one => one.dispose());
+                        await vscode.debug.stopDebugging();
+                    }
                 }
             });
         }

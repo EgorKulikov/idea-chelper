@@ -200,6 +200,12 @@ class SmokeTest {
                 finding("Debug: ${e.message}")
                 closeDialogs()
             }
+            try {
+                debugTwice()
+            } catch (e: AssertionError) {
+                finding("Debug of a run twice task: ${e.message}")
+                closeDialogs()
+            }
         }
 
         /** 1: the IDE is up with the project, and the plugin is in it. */
@@ -431,6 +437,78 @@ class SmokeTest {
                 throw e
             }
             ok("Debug stopped at ${language.main}:${line + 1}")
+        }
+
+        /**
+         * 6: Debug of a task whose solution is run twice: the runs are debugged one after the other, a
+         * session each, the second one once the first has ended.
+         */
+        fun debugTwice() {
+            val extension = language.main.substringAfterLast('.')
+            // The task is given the part that runs it twice, as Edit Task gives it: from its template. It
+            // is changed to give both runs the test as it is, so that the solution, which knows nothing
+            // of two runs, does on both what it does.
+            var part = root.resolve("templates/parts/run_twice.$extension").readText().replace("\$TASK", task)
+            val changes = when (language.id) {
+                "rust" -> listOf("    send(b\"first\");\n" to "", "    send(b\"second\");\n" to "", "for line in &printed {" to "for line in &test {")
+                "cpp" -> listOf("cout << \"first\\n\" << test" to "cout << test", "    cout << \"second\\n\";\n" to "",
+                    "cout << printed << flush;" to "cout << test << flush;")
+                else -> listOf("    send(b\"first\")\n" to "", "    send(b\"second\")\n" to "", "for line in printed:" to "for line in test:")
+            }
+            for ((find, replace) in changes) {
+                assertEquals(1, part.replace("\r\n", "\n").split(find).size - 1, "the template of the part has '$find' once")
+                part = part.replace("\r\n", "\n").replace(find, replace)
+            }
+            val file = root.resolve(if (language.id == "rust") "tasks/$task/src/bin/${task}_run_twice.rs" else "tasks/$task/run_twice.$extension")
+            Files.createDirectories(file.parent)
+            Files.writeString(file, part)
+            val main = root.resolve(language.main)
+            val line = main.readText().lines().indexOf(language.breakpointText)
+            val debugger = driver.service<DebuggerManagerRef>(project)
+            act("Debug")
+            for (run in 1..2) {
+                val name = "$task (debug, run $run)"
+                fun session() = debugger.getDebugSessions().firstOrNull { it.getSessionName() == name }
+                try {
+                    // (before the first run the task is run by its tester, which builds it)
+                    await("run $run to stop at ${language.main}:${line + 1}", 10.minutes) {
+                        val asked = dialogs()
+                        if (asked.isNotEmpty()) {
+                            throw AssertionError("Debug opened a dialog instead of starting:\n" + asked.joinToString("\n"))
+                        }
+                        // what the plugin says when the runs cannot be debugged one by one, and when a session cannot be started
+                        val refused = driver.getNotifications(project).filter {
+                            it.getGroupId() == "Execution" || "could not be had" in it.getContent() || "Could not debug" in it.getContent()
+                        }
+                        if (refused.isNotEmpty()) {
+                            throw AssertionError("Debug said: " + refused.joinToString { "${it.getTitle()} ${it.getContent()}" })
+                        }
+                        session()?.getCurrentPosition() != null
+                    }
+                } catch (e: AssertionError) {
+                    val sessions = debugger.getDebugSessions().joinToString { it.getSessionName() + (if (it.isStopped()) " (stopped)" else "") }
+                    val runs = driver.service<RunContentManagerRef>(project).getAllDescriptors().joinToString {
+                        "${it.getDisplayName()}: " + (it.getProcessHandler()?.let { p -> if (p.isProcessTerminated()) "exit ${p.getExitCode()}" else "running" } ?: "no process")
+                    }
+                    throw AssertionError("${e.message}\ndebug sessions: [$sessions]\nruns: [$runs]", e)
+                }
+                assertEquals(line, session()!!.getCurrentPosition()!!.getLine(), "the line run $run stopped at (from 0)")
+                if (run == 1) {
+                    // gone through to its end: the next run is debugged once this one has ended well
+                    await("run 1 to end", 2.minutes) {
+                        val current = session()
+                        if (current != null && current.isSuspended()) {
+                            driver.withContext(OnDispatcher.EDT) { current.resume() }
+                        }
+                        current == null
+                    }
+                } else {
+                    val last = session()!!
+                    driver.withContext(OnDispatcher.EDT) { last.stop() }
+                    await("the debug session to end", 2.minutes) { debugger.getDebugSessions().isEmpty() }
+                }
+            }
+            ok("Debug of a run twice task debugged its two runs, one after the other")
         }
 
         /** The debugger stops at the line, in a session of the configuration the task was handed to; the session is ended. */

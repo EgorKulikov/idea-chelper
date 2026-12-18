@@ -506,6 +506,17 @@ its standard input; with one that is a library, the task with its tester, on all
 going to the console as plain text. It needs the Rust plugin, so it is
 there in RustRover and in IDEA with that plugin installed.
 
+A **run twice** task whose solution is debugged by itself (Rust with a tester that is a program, C++,
+Python) is debugged run by run. Debug first runs the test with the tester, without a debugger, to have what
+every run of the solution is sent (the tester leaves it in `target/chelper_debug/<task>/`, or
+`build/chelper_debug/<task>/`, as `<test>.<run>.in`); then the first run is debugged, reading "first" and the
+test as the part `run_twice` sends it, and once that session has ended with 0 the second run is, reading
+what the first one printed, in a session of its own. A run that fails or is stopped is the last. If the
+first run fails without the debugger too, there is nothing for a second one to read, and only the first is
+debugged. The tester of a project that was set up by an older plugin does not leave these files: the
+solution is then debugged reading the test as it is, and a notification says so, until
+*Update Project Files* has brought the tester up to date.
+
 ### Updating the files of a project
 
 The tester and the templates are files of the project: a project keeps the ones it was set up with, and a
@@ -553,6 +564,10 @@ is offered in a notification, once for a version of the plugin's files (*Not now
     no comma in it.
   - `CHELPER_SKIP_TESTS`: comma separated names of tests that are switched off. The plugin sets it only
     when it does not set `CHELPER_TESTS`.
+  - `CHELPER_RUN_INPUTS`: a directory, from the root of the project; what an interactor (the part
+    `run_twice` among them) sends every run of the solution on a test is left there, as
+    `<test>.<run>.in`. Debug of a run twice task sets it, on a run of one test that comes before the
+    debugger, and gives every run that file to read.
   - `CHELPER_STRESS`: generate tests from the stress part until one fails, and keep that one as
     `tests/_<n>.in` (and `.ans`), `n` being the first number not taken. The plugin sets neither of the two
     above then.
@@ -736,7 +751,8 @@ Visual Studio on Windows.
   and this is where something that was left out but needed shows.
 - **Debug** on a task's run configuration hands the task to CLion as a *CMake Application*: the program
   `<task>`, which is the solution itself, with the first test a run would take as its input. It needs CLion
-  (it is CLion that builds it, its own way, from the same `CMakeLists.txt`).
+  (it is CLion that builds it, its own way, from the same `CMakeLists.txt`). The runs of a run twice task are
+  debugged one after the other, as for [Rust](#rust).
 - **Archive Task**, **Restore Task** and tasks from the browser work as for Rust; solutions are submitted as
   `c++`. **Archive with tests**, when "Archive tasks with their tests" is on in the project settings, also
   keeps the task as it is, with its tests, in the test directory (`library_tests/<task>/`). Every task there
@@ -797,6 +813,7 @@ Windows. It runs the tool, and the tool runs the solutions with the same Python.
   itself survives, something it needs was left out, and it is not handed on. The answers are not looked at.
 - **Debug** on a task's run configuration hands the task to PyCharm, or to the Python plugin, as a *Python*
   configuration: the solution, run from the project, with the first test a run would take as its input.
+  The runs of a run twice task are debugged one after the other, as for [Rust](#rust).
 - **Archive Task**, **Restore Task** and tasks from the browser work as for Rust. **Archive with tests**
   keeps the task as it is in the test directory (`library_tests/<task>/`), and
   `python3 tools/chelper.py tests` runs every task there on its tests: a change of the library that breaks

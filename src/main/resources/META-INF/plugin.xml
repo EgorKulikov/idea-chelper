@@ -34,6 +34,12 @@
             <li>C++ and Python: a stress run starts the programs of a task once, and is much faster.</li>
             <li>The Java inliner takes a task that uses valueOf or values of an enum.</li>
         </ul>
+        <p>New in 5.1.7:</p>
+        <ul>
+            <li>Rust, C++, Python: Debug of a run twice task debugs its runs one after the other, each reading
+                what it is sent (run Tools | CHelper | Update Project Files in a project set up before).</li>
+            <li>Java, Kotlin: an interactor that throws is a Wrong Answer.</li>
+        </ul>
     ]]></change-notes>
 
     <depends>com.intellij.modules.platform</depends>

@@ -513,14 +513,26 @@ struct Run {
 impl Run {
     /// Starts the solution anew; what it prints goes to the interactor, as the output of the run
     /// of that number.
-    fn start(task: &Task, number: usize, to_interactor: Sender<ToInteractor>, waiting: Arc<AtomicUsize>, keep: bool) -> Run {
+    ///
+    /// What the run is sent is also written to a file of the directory `record` names, for the
+    /// test it names: the input of the run, for a debugger to give the solution, see
+    /// CHELPER_RUN_INPUTS in main.rs.
+    fn start(task: &Task, number: usize, to_interactor: Sender<ToInteractor>, waiting: Arc<AtomicUsize>, keep: bool,
+             record: Option<(&Path, &str)>) -> Run {
         let mut solution = Process::start(&task.solution, &[], Stream::Pipe, Stream::Pipe, task.solution_errors());
         let (from_solution, mut input) = (solution.take_output(), solution.take_input());
         let quiet = task.quiet;
         // a thread of its own writes to the solution: one that does not read holds up nothing else
         let (to_solution, sent) = std::sync::mpsc::channel::<Vec<u8>>();
+        let mut record = record.and_then(|(directory, test)| {
+            std::fs::create_dir_all(directory).ok()?;
+            std::fs::File::create(directory.join(format!("{test}.{number}.in"))).ok()
+        });
         std::thread::spawn(move || {
             for data in sent {
+                if record.as_mut().is_some_and(|record| record.write_all(&data).is_err()) {
+                    record = None;
+                }
                 if input.as_mut().is_some_and(|input| input.write_all(&data).and_then(|_| input.flush()).is_err()) {
                     input = None;
                 }
@@ -618,8 +630,11 @@ fn run_with_interactor(task: &Task, input: &Path, answer: &Path, output: &Path) 
     // the one thread that writes to the interactor
     let mut teller = Teller::start(interactor.take_input());
 
+    // where what every run is sent is kept, if that was asked for; the test is named as its file is
+    let record = std::env::var_os("CHELPER_RUN_INPUTS").filter(|directory| !directory.is_empty())
+        .map(|directory| (std::path::PathBuf::from(directory), input.file_stem().unwrap_or_default().to_string_lossy().into_owned()));
     let mut number = 1;
-    let mut run = Run::start(task, number, teller.to.clone(), teller.waiting.clone(), twice);
+    let mut run = Run::start(task, number, teller.to.clone(), teller.waiting.clone(), twice, record.as_ref().map(|(directory, test)| (directory.as_path(), test.as_str())));
     // the runs are told apart if there are to be several, or once there are
     let named = |number: usize| twice || number > 1;
     let mut echo = Echo { mark: "< ", quiet, line: Vec::new(), printed: 0 };
@@ -815,7 +830,7 @@ fn run_with_interactor(task: &Task, input: &Path, answer: &Path, output: &Path) 
                     if !quiet {
                         say(format!("--- run {number} ---"));
                     }
-                    run = Run::start(task, number, teller.to.clone(), teller.waiting.clone(), twice);
+                    run = Run::start(task, number, teller.to.clone(), teller.waiting.clone(), twice, record.as_ref().map(|(directory, test)| (directory.as_path(), test.as_str())));
                     next_asked = false;
                     ending = None;
                     exited = None;

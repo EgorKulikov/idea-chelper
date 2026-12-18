@@ -6,7 +6,7 @@ import { LANGUAGES, Language, PROPERTIES_ENCODING, SETTINGS_FILE, Settings, Work
 import { Properties } from './properties';
 import * as tasks from './tasks';
 import * as starter from './starter';
-import { JUDGES, Judge, SESSIONS, SUBMITTER_SITES, debugBuildCommand, debugConfiguration, fromRoot, kill, runCommand, submissionCommand, submissionCopy,
+import { JUDGES, Judge, SESSIONS, SUBMITTER_SITES, debugBuildCommand, debugConfiguration, recordDirectory, recordedRun, fromRoot, kill, runCommand, submissionCommand, submissionCopy,
     submissionPlace, judgesFor, loginCommand, sessionsAreTracked, submitterCommand, submitterRefusal, testerEnvironment, testsCommand, writtenSince } from './commands';
 import { Listener } from './listener';
 import { DRAIN, Failure, Testing } from './testing';
@@ -496,8 +496,8 @@ async function libraryTests(): Promise<string[] | undefined> {
  * program has ended and what it printed is read, which is waited for no longer than [DRAIN]: a program
  * that outlives it, a build server for one, may keep its output open for as long as it likes.
  */
-function execute(workspace: Workspace, title: string, command: string[], environment: Record<string, string> = {}):
-    Thenable<{ code: number | null; text: string }> {
+function execute(workspace: Workspace, title: string, command: string[], environment: Record<string, string> = {},
+                 cancelled: () => void = () => undefined): Thenable<{ code: number | null; text: string }> {
     return vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title, cancellable: true }, (_, token) =>
         new Promise(resolve => {
             let text = '';
@@ -512,7 +512,10 @@ function execute(workspace: Workspace, title: string, command: string[], environ
                 return;
             }
             process.stdin?.end();
-            const stop = token.onCancellationRequested(() => kill(process));
+            const stop = token.onCancellationRequested(() => {
+                cancelled();
+                kill(process);
+            });
             for (const stream of [process.stdout, process.stderr]) {
                 stream?.setEncoding('utf8');
                 stream?.on('data', (chunk: string) => text += chunk);
@@ -825,7 +828,105 @@ async function debug(task?: string, test?: string | null): Promise<boolean> {
         }
     }
     const root = vscode.workspace.workspaceFolders?.find(candidate => candidate.uri.fsPath === workspace.root);
+    const alone = workspace.language.id !== 'rust' || workspace.processTester;
+    if (test !== null && alone && tasks.interaction(workspace, task).interaction === 'RUN_TWICE') {
+        // The solution is debugged by itself, and reads what the tester would have sent it: the tester runs
+        // the test first, leaving what every run was sent, and the runs are debugged one after the other.
+        const inputs = await recordRuns(workspace, task, test);
+        if (inputs === null) {
+            return false;
+        }
+        if (inputs.length > 0) {
+            const configurations = inputs.map((input, index) =>
+                debugConfiguration(workspace, task!, test!, lldb, process.platform, input, index + 1) as unknown as vscode.DebugConfiguration);
+            const first = debugged(root, configurations[0]);
+            // the next run is debugged once the one before it has ended with 0: one that failed, or was stopped, is the last
+            void (async () => {
+                let run = first;
+                for (let index = 1; index < configurations.length; index++) {
+                    if ((await run).code !== 0) {
+                        return;
+                    }
+                    run = debugged(root, configurations[index]);
+                    if (!await run.started) {
+                        return;
+                    }
+                }
+            })();
+            return await first.started;
+        }
+        vscode.window.showWarningMessage(`What the runs of ${task} read on test ${test} could not be had: the solution is debugged ` +
+            'reading the test as it is. (A project whose files are older than this extension needs CHelper: Update Project Files.)');
+    }
     return await vscode.debug.startDebugging(root, debugConfiguration(workspace, task, test, lldb) as unknown as vscode.DebugConfiguration);
+}
+
+/**
+ * Runs the task on the test, with the tester, to have what every run of the solution is sent: the files,
+ * in the order of the runs. None if the tester of the project does not leave them or the task could not be
+ * run, fewer than there are runs if a run failed; null if the run was cancelled.
+ */
+async function recordRuns(workspace: Workspace, task: string, test: string): Promise<string[] | null> {
+    const file = (run: number) => recordedRun(workspace, task, test, run);
+    // what an earlier run left is not what this one reads
+    const directory = path.dirname(file(1));
+    for (const left of fs.existsSync(directory) ? fs.readdirSync(directory) : []) {
+        if (left.startsWith(test + '.') && /^[0-9]+\.in$/.test(left.slice(test.length + 1))) {
+            fs.rmSync(path.join(directory, left), { force: true });
+        }
+    }
+    let cancelled = false;
+    await execute(workspace, `Running ${task} on test ${test} for what its runs read`,
+        runCommand(workspace, task, tasks.load(workspace, task)),
+        { CHELPER_TESTS: test, CHELPER_RUN_INPUTS: recordDirectory(workspace, task) }, () => cancelled = true);
+    if (cancelled) {
+        return null;
+    }
+    const inputs: string[] = [];
+    for (let run = 1; fs.existsSync(file(run)); run++) {
+        inputs.push(file(run));
+    }
+    return inputs;
+}
+
+/**
+ * Starts a debug session. `started` says whether it did, and the promise itself is over when the session
+ * is, with the exit code of the program that was debugged, if the debugger told it.
+ */
+function debugged(root: vscode.WorkspaceFolder | undefined, configuration: vscode.DebugConfiguration):
+    Promise<{ code: number | undefined }> & { started: Thenable<boolean> } {
+    let code: number | undefined;
+    const tracker = vscode.debug.registerDebugAdapterTrackerFactory(configuration.type, {
+        createDebugAdapterTracker: session => session.name !== configuration.name ? undefined : {
+            onDidSendMessage: (message: { type?: string; event?: string; body?: { exitCode?: number } }) => {
+                if (message.type === 'event' && message.event === 'exited') {
+                    code = message.body?.exitCode;
+                }
+            },
+        },
+    });
+    const started = vscode.debug.startDebugging(root, configuration);
+    const over = new Promise<{ code: number | undefined }>(resolve => {
+        const ended = vscode.debug.onDidTerminateDebugSession(session => {
+            if (session.name === configuration.name) {
+                ended.dispose();
+                tracker.dispose();
+                resolve({ code });
+            }
+        });
+        started.then(did => {
+            if (!did) {
+                ended.dispose();
+                tracker.dispose();
+                resolve({ code: undefined });
+            }
+        }, () => {
+            ended.dispose();
+            tracker.dispose();
+            resolve({ code: undefined });
+        });
+    });
+    return Object.assign(over, { started });
 }
 
 // ---- the archive ----

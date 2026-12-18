@@ -290,7 +290,11 @@
         "has": [
           "--- run 2 ---"
         ],
-        "out": "11\n"
+        "out": "11\n",
+        "runs": [
+          "first\n5\n",
+          "second\n10\n"
+        ]
       },
       {
         "name": "run twice, with a wrong answer stored",
@@ -1071,7 +1075,11 @@
         "has": [
           "--- run 2 ---"
         ],
-        "out": "102\n"
+        "out": "102\n",
+        "runs": [
+          "first\n1\n",
+          "second\n1\n2\n"
+        ]
       },
       {
         "name": "an interactor and a solution that exchange 5000 lines without the tester stalling",

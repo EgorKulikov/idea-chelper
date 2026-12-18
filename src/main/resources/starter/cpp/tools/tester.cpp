@@ -54,6 +54,10 @@
 //     CHELPER_TEAMCITY    tests are also reported as TeamCity service messages (a test tree)
 //     CHELPER_TESTS       the names of the tests to run, comma separated; all without it
 //     CHELPER_SKIP_TESTS  the names of the tests that are switched off
+//     CHELPER_RUN_INPUTS  a directory: what an interactor sent every run of the solution on a test
+//                         is left there, as <test>.<run>.in. A debugger, which starts the solution
+//                         by itself, gives it that: Debug of a run twice task runs the test this
+//                         way first, and then debugs one run after the other
 //     CHELPER_STRESS      generate tests until one fails, and keep that one as a test. Several are
 //                         run at the same time, ten (fewer on a machine with fewer cores)
 //                         unless CHELPER_STRESS_WORKERS says how many
@@ -2494,6 +2498,10 @@ struct Dialogue {
     std::condition_variable heard_changed;
     std::deque<std::string> heard;
     bool heard_all = false;
+    /// Where what every run is sent is left, if it is, and the name of the test: the file of a
+    /// run is <test>.<run>.in there, see CHELPER_RUN_INPUTS.
+    fs::path record;
+    std::string recorded_test;
 };
 
 
@@ -2615,11 +2623,27 @@ static void from_interactor(Dialogue* dialogue, const std::atomic<bool>* stop) {
     // the start of a line that may yet be the line asking for the next run, and what is to be sent
     std::string held, sent;
     bool line_start = true;
+    // what the run is sent is kept, if that was asked for: a run that is sent nothing has a file too
+    int number = 1;
+    std::ofstream recorded;
+    auto record = [&] {
+        if (!dialogue->record.empty()) {
+            recorded.close();
+            recorded.clear();
+            recorded.open(dialogue->record / (dialogue->recorded_test + "." + std::to_string(number) + ".in"),
+                          std::ios::binary | std::ios::trunc);
+        }
+    };
+    record();
     auto send = [&] {
         if (sent.empty()) {
             return;
         }
         echo.add(sent.data(), sent.size());
+        if (recorded.is_open()) {
+            recorded.write(sent.data(), static_cast<std::streamsize>(sent.size()));
+            recorded.flush();
+        }
         Handle to;
         {
             std::lock_guard<std::mutex> lock(dialogue->mutex);
@@ -2690,6 +2714,9 @@ static void from_interactor(Dialogue* dialogue, const std::atomic<bool>* stop) {
                 dialogue->interactor_silent = true;
                 return;
             }
+            lock.unlock();
+            number++;
+            record();
         }
         send();
     }
@@ -2740,6 +2767,12 @@ static Verdict run_interactor(const Task& task, const fs::path& input, const fs:
     errors.start([&](const std::atomic<bool>* stop) { collect(interactor.from_error, &said, nullptr, stop); });
 
     Dialogue dialogue;
+    if (const char* directory = std::getenv("CHELPER_RUN_INPUTS"); directory != nullptr && *directory != 0) {
+        std::error_code ignored;
+        dialogue.record = fs::path(directory);
+        fs::create_directories(dialogue.record, ignored);
+        dialogue.recorded_test = input.stem().string();
+    }
     std::unique_ptr<Process> solution;
     std::unique_ptr<Run> run;
     Clock::time_point run_started, run_ended, input_closed, interactor_gone, cut_off, ending_since;

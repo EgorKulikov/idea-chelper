@@ -387,9 +387,11 @@ export function writtenSince(modified: number, moment: number): boolean {
  * @param lldb whether CodeLLDB is installed
  */
 export function debugConfiguration(workspace: Workspace, task: string, test: string | null, lldb: boolean,
-                                   platform: string = process.platform): Record<string, unknown> {
-    const input = test === null ? null : path.join(workspace.taskDirectory(task), 'tests', test + workspace.settings.inputExtension);
-    const name = `CHelper: ${task}`;
+                                   platform: string = process.platform, given: string | null = null, run = 0): Record<string, unknown> {
+    // what the solution reads: the test, or what a run of it was sent, see recordDirectory
+    given = test === null ? null : given;
+    const input = test === null ? null : given ?? path.join(workspace.taskDirectory(task), 'tests', test + workspace.settings.inputExtension);
+    const name = `CHelper: ${task}` + (run > 0 ? `, run ${run}` : '');
     switch (workspace.language.id) {
         case 'python':
             if (platform === 'win32') {
@@ -398,7 +400,7 @@ export function debugConfiguration(workspace: Workspace, task: string, test: str
                 return {
                     type: 'debugpy', request: 'launch', name, program: path.join(workspace.root, 'tools', 'chelper.py'),
                     cwd: workspace.root, env: { PYTHONPATH: workspace.root, CHELPER_LOCAL: '1' }, console: 'integratedTerminal',
-                    args: ['debug', task, ...(test === null ? [] : [test])],
+                    args: ['debug', task, ...(test === null ? [] : [test]), ...(given === null ? [] : [given])],
                 };
             }
             return {
@@ -434,6 +436,19 @@ export function debugConfiguration(workspace: Workspace, task: string, test: str
                 env: { RUST_BACKTRACE: '1', ...(test === null ? {} : { CHELPER_TESTS: test }) },
             };
     }
+}
+
+/**
+ * Where, from the root of the project, the tester leaves what the runs of the solution of a task were sent
+ * (it is told to by CHELPER_RUN_INPUTS): a directory git does not look at.
+ */
+export function recordDirectory(workspace: Workspace, task: string): string {
+    return (workspace.language.id === 'rust' ? 'target' : 'build') + '/chelper_debug/' + task;
+}
+
+/** The file of what a run of the solution was sent on a test, runs counted from 1. */
+export function recordedRun(workspace: Workspace, task: string, test: string, run: number): string {
+    return path.join(workspace.root, ...recordDirectory(workspace, task).split('/'), `${test}.${run}.in`);
 }
 
 /** What builds the program of a C++ task for the debugger, in the debug build of the project. */

@@ -472,6 +472,30 @@ class ScenarioTest : JavaCodeInsightFixtureTestCase() {
                     assertEquals("$what: $header", checked && File(tests, "1.ans").exists(), header.contains("\nExpected:\n"))
                     assertTrue("$what: $header", header.endsWith("\nOutput:\n"))
                 }
+                if (case.get("lacks")?.let { strings(it.asJsonArray) }?.contains("stopped after") == true) {
+                    // a run that only has what the runs read is not let run for as long as it likes, as the
+                    // run of the one who works on the task is: the debugger is waiting for it
+                    assertTrue("$what: ${recorded.text}", recorded.text.contains("stopped after"))
+                }
+                if (recorded.inputs.size > 1) {
+                    // the files are named by the test as the project names it: an input may end in two extensions
+                    val properties = workspace.root.resolve("chelper.properties")
+                    val written = Files.readString(properties)
+                    Files.writeString(properties, written.lines().filterNot { it.startsWith("inputExtension=") }.joinToString("\n") + "\ninputExtension=.in.txt\n")
+                    Files.move(tests.toPath().resolve("1.in"), tests.toPath().resolve("1.in.txt"))
+                    try {
+                        project.getService(RustWorkspace.Holder::class.java).forget()
+                        val renamed = RustWorkspace.of(project)!!
+                        assertEquals(what, ".in.txt", renamed.inputExtension)
+                        val again = net.egork.chelper.rust.RustDebugRunner.recordRuns(configuration, renamed, "1", null, tools)
+                        assertEquals("$what, with inputs that are .in.txt\n${again.text}", strings(runs.asJsonArray), again.inputs.map { text(it.toFile()) })
+                        assertEquals(what, (1..again.inputs.size).map { "1.$it.in" }, again.inputs.map { it.fileName.toString() })
+                    } finally {
+                        Files.move(tests.toPath().resolve("1.in.txt"), tests.toPath().resolve("1.in"))
+                        Files.writeString(properties, written)
+                        project.getService(RustWorkspace.Holder::class.java).forget()
+                    }
+                }
                 com.intellij.openapi.util.io.FileUtil.delete(all.toFile())
             }
         }

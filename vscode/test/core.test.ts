@@ -562,6 +562,23 @@ test('the runs of a run twice task are debugged one after the other', async () =
     await settled();
     assert.deepEqual([both.asked, stops], [[0], []]);
 
+    // the second run is not started while the first goes on, and what goes wrong with it is told
+    let end: (result: { code: number | undefined }) => void = () => undefined;
+    const going: number[] = [];
+    const errors: unknown[] = [];
+    assert.equal(await debugOneByOne(2, index => {
+        going.push(index);
+        if (index === 1) {
+            throw new Error('no debugger');
+        }
+        return { started: Promise.resolve(true), over: new Promise(resolve => end = resolve) };
+    }, () => false, last, error => errors.push(error)), true);
+    await settled();
+    assert.deepEqual([going, errors], [[0], []]);
+    end({ code: 0 });
+    await settled();
+    assert.deepEqual([going, errors.map(String)], [[0, 1], ['Error: no debugger']]);
+
     // every Debug has a directory of its own for what the runs were sent; what the ones before left goes
     const cpp = project('cpp');
     assert.equal(leavesRuns(cpp), true);

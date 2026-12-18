@@ -130,7 +130,7 @@ class PythonTaskTest : JavaCodeInsightFixtureTestCase() {
         assertEquals("debug a_sum", RustDebugRunner.pythonOptions(workspace, "a_sum", null)["PARAMETERS"])
         // a run of a run twice task reads what the tester left of it, in the place of the test
         val sent = File(root, "build/chelper_debug/a_sum/1.2.in").toPath()
-        assertEquals(listOf("debug", "a_sum", "1", sent.toString()),
+        assertEquals(listOf("debug", "a_sum", "1", "build/chelper_debug/a_sum/1.2.in"),
             com.intellij.util.execution.ParametersListUtil.parse(RustDebugRunner.pythonOptions(workspace, "a_sum", "1", sent)["PARAMETERS"]!!))
         assertEquals("build/chelper_debug/a_sum", RustDebugRunner.recordDirectory(workspace, "a_sum"))
         assertFalse(RustDebugRunner.runsApart(configuration, workspace))
@@ -364,13 +364,20 @@ class PythonTaskTest : JavaCodeInsightFixtureTestCase() {
         assertEquals("3\n1\n", run(workspace.pythonCommand() + listOf("tools/chelper.py", "debug", "a_sum", "1")).replace("\r\n", "\n"))
         // given a file in the place of the test, it reads that, and says by a file beside it that the solution came to its end
         val given = File(root, "given.in")
-        given.writeText(File(root, "tasks/a_sum/tests/1.in").readText())
+        given.writeText("1\n5 6\n")
         File(root, "given.in.ended").writeText("left")
-        assertEquals("3\n1\n", run(workspace.pythonCommand() + listOf("tools/chelper.py", "debug", "a_sum", "1", given.path)).replace("\r\n", "\n"))
+        assertEquals("11\n", run(workspace.pythonCommand() + listOf("tools/chelper.py", "debug", "a_sum", "1", "given.in")).replace("\r\n", "\n"))
         assertEquals("", File(root, "given.in.ended").readText())
         assertTrue(RustDebugRunner.endedItself(workspace, given.toPath()))
+        // one that did not, a solution that fails on what it reads here, leaves none, and none that was there
+        given.writeText("1\nfive six\n")
+        val failed = ProcessBuilder(workspace.pythonCommand() + listOf("tools/chelper.py", "debug", "a_sum", "1", "given.in"))
+            .directory(root).redirectErrorStream(true).start()
+        failed.inputStream.readAllBytes()
+        assertTrue(failed.waitFor() != 0)
+        assertFalse(File(root, "given.in.ended").exists())
+        assertFalse(RustDebugRunner.endedItself(workspace, given.toPath()))
         given.delete()
-        File(root, "given.in.ended").delete()
 
         // tests that a program makes are run after the ones in files
         File(root, "tasks/a_sum/extra_tests.py").writeText("import sys\nif len(sys.argv) < 2:\n    print(2)\nelse:\n" +

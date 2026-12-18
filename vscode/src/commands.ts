@@ -508,9 +508,11 @@ export interface Debugged {
  * @param start starts the session of the run of that index
  * @param replaced whether another Debug has taken the place of this one, which starts no session then
  * @param last is told the run after which no other was debugged though there was one, and how it ended
+ * @param failed is told what went wrong with a run after the first, if something did
  */
 export async function debugOneByOne(runs: number, start: (index: number) => Debugged, replaced: () => boolean,
-                                    last: (index: number, code: number | undefined) => void): Promise<boolean> {
+                                    last: (index: number, code: number | undefined) => void,
+                                    failed: (error: unknown) => void = () => undefined): Promise<boolean> {
     const first = start(0);
     void (async () => {
         let run = first;
@@ -529,7 +531,7 @@ export async function debugOneByOne(runs: number, start: (index: number) => Debu
             run = start(index);
         }
         await run.started;
-    })().catch(() => undefined);
+    })().catch(failed);
     return await first.started;
 }
 

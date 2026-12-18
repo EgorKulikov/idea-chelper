@@ -530,7 +530,13 @@ impl Run {
         let record = record.and_then(|(directory, test)| {
             std::fs::create_dir_all(directory).ok()?;
             let file = directory.join(format!("{test}.{number}.in"));
-            Some((std::fs::File::create(&file).ok()?, file))
+            match std::fs::File::create(&file) {
+                Ok(created) => Some((created, file)),
+                Err(error) => {
+                    eprintln!("What run {number} is sent could not be kept in {}: {error}", file.display());
+                    None
+                }
+            }
         });
         std::thread::spawn(move || {
             for data in sent {
@@ -564,6 +570,7 @@ impl Run {
             if record.as_mut().is_some_and(|(file, _)| file.write_all(&data).is_err()) {
                 if let Some((file, path)) = record.take() {
                     drop(file);
+                    eprintln!("What a run is sent could not be kept in {}", path.display());
                     let _ = std::fs::remove_file(path);
                 }
             }
@@ -642,7 +649,7 @@ fn run_with_interactor(task: &Task, input: &Path, answer: &Path, output: &Path) 
     let mut teller = Teller::start(interactor.take_input());
 
     // where what every run is sent is kept, if that was asked for; the test is named as its file is
-    let record = std::env::var_os("CHELPER_RUN_INPUTS").filter(|directory| !directory.is_empty())
+    let record = std::env::var_os("CHELPER_RUN_INPUTS").filter(|directory| !directory.is_empty() && std::env::var_os("CHELPER_STRESS").is_none())
         .map(|directory| (std::path::PathBuf::from(directory), task.test_of(input)));
     let mut number = 1;
     let mut run = Run::start(task, number, teller.to.clone(), teller.waiting.clone(), twice, record.as_ref().map(|(directory, test)| (directory.as_path(), test.as_str())));

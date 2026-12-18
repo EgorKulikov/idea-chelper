@@ -57,7 +57,8 @@
 //     CHELPER_RUN_INPUTS  a directory, from where the tester is started: what an interactor sent
 //                         every run of the solution on a test is left there, as <test>.<run>.in. A debugger, which starts the solution
 //                         by itself, gives it that: Debug of a run twice task runs the test this
-//                         way first, and then debugs one run after the other
+//                         way first, and then debugs one run after the other. Such a run is stopped
+//                         as one nobody watches is, and nothing is left of a stress run
 //     CHELPER_STRESS      generate tests until one fails, and keep that one as a test. Several are
 //                         run at the same time, ten (fewer on a machine with fewer cores)
 //                         unless CHELPER_STRESS_WORKERS says how many
@@ -1879,7 +1880,8 @@ struct Task {
     /// Whether the runs of the task are stopped for taking too long: nobody watches them. Those of
     /// a task that is kept as a test, and the generated tests of a stress run.
     bool stops_runs() const {
-        return stopping || std::getenv("CHELPER_KEPT") != nullptr;
+        // (a run that is to leave what it was sent is one before a debugger: it is to end)
+        return stopping || std::getenv("CHELPER_KEPT") != nullptr || has_environment("CHELPER_RUN_INPUTS");
     }
 
     /// A solution that runs longer than this is stopped, where runs are stopped at all: those of a
@@ -2633,6 +2635,10 @@ static void from_interactor(Dialogue* dialogue, const std::atomic<bool>* stop) {
             recorded.clear();
             recorded_file = dialogue->record / (dialogue->recorded_test + "." + std::to_string(number) + ".in");
             recorded.open(recorded_file, std::ios::binary | std::ios::trunc);
+            if (!recorded) {
+                std::cerr << "What run " << number << " is sent could not be kept in " << recorded_file.string() << std::endl;
+                dialogue->record.clear();
+            }
         }
     };
     record();
@@ -2650,6 +2656,7 @@ static void from_interactor(Dialogue* dialogue, const std::atomic<bool>* stop) {
                 recorded.close();
                 fs::remove(recorded_file, ignored);
                 dialogue->record.clear();
+                std::cerr << "What run " << number << " is sent could not be kept in " << recorded_file.string() << std::endl;
             }
         }
         Handle to;
@@ -2775,7 +2782,8 @@ static Verdict run_interactor(const Task& task, const fs::path& input, const fs:
     errors.start([&](const std::atomic<bool>* stop) { collect(interactor.from_error, &said, nullptr, stop); });
 
     Dialogue dialogue;
-    if (const char* directory = std::getenv("CHELPER_RUN_INPUTS"); directory != nullptr && *directory != 0) {
+    if (const char* directory = std::getenv("CHELPER_RUN_INPUTS");
+            directory != nullptr && *directory != 0 && !has_environment("CHELPER_STRESS")) {
         std::error_code ignored;
         dialogue.record = fs::path(directory);
         fs::create_directories(dialogue.record, ignored);

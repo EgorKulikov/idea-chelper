@@ -253,7 +253,9 @@ An interactor that throws, on reading something the solution should not have pri
 Answer, with its stack trace before the verdict; if the solution itself had thrown by then, that is the
 Runtime Error (so it is with the testers of the other languages: a solution that failed first is what is
 reported). An interactor class that cannot be created, one with no public constructor without arguments,
-say, is a Runtime Error that says so: it tells nothing of the solution.
+say, or whose class cannot be initialized, is a Runtime Error that says so: it tells nothing of the
+solution. (An interactor of the other languages is a program, and one that cannot be started is a Wrong
+Answer there, as any way of its ending with an error is.)
 
 Ready-made interactions, as classes or as one-line calls on the runner for an interactor of your own:
 
@@ -514,13 +516,16 @@ Python) is debugged run by run. Debug first runs the test with the tester, witho
 every run of the solution is sent (the tester leaves it in `target/chelper_debug/<task>/`, or
 `build/chelper_debug/<task>/`, in a directory of that Debug, as `<test>.<run>.in`); then the first run is
 debugged, reading "first" and the test as the part `run_twice` sends it, and once that session has ended
-with 0 the second run is, in a session of its own ("`<task>` (debug, run 2)"). What the second run reads is
+with 0 the second run is, in a session of its own ("`<configuration>` (debug, run 2)"). The run before
+the debugger is not let run for as long as it likes, as a run of yours is: a solution that never ends is
+stopped as one nobody watches is, at twice the time limit or two seconds over it, and what it was sent till
+then is what its debug session reads. What the second run reads is
 what the first one printed in the run that came before the debugger, in the debug build as well: not what it
 printed in its debug session, so a value that was changed in the debugger, or a solution that does not print
 the same every time, is not seen there. A run that fails or is stopped is the last, and a notification says
 that the second was not debugged; so is the first run of a Debug that another Debug of the same task has
 taken the place of. If the first run fails without the debugger too, there is nothing for a second one to
-read, and only the first is debugged. If that run leaves nothing at all (the task does not build, say), a
+read, and only the first is debugged: a notification says so, with what the run printed. If that run leaves nothing at all (the task does not build, say), a
 notification shows what it printed and the solution is debugged reading the test as it is. The tester of a
 project that was set up by an older plugin does not leave these files: the solution is then debugged reading
 the test as it is, and a notification says so, until *Update Project Files* has brought the tester up to date.
@@ -579,7 +584,8 @@ is offered in a notification, once for a version of the plugin's files (*Not now
   - `CHELPER_RUN_INPUTS`: a directory, from where the tester is started (the root of the project, when it
     is the plugin that starts it); what an interactor (the part
     `run_twice` among them) sends every run of the solution on a test is left there, as
-    `<test>.<run>.in`. Debug of a run twice task sets it, on a run of one test that comes before the
+    `<test>.<run>.in` (not in a stress run; a run that is told this is stopped as one nobody watches
+    is). Debug of a run twice task sets it, on a run of one test that comes before the
     debugger, and gives every run that file to read.
   - `CHELPER_STRESS`: generate tests from the stress part until one fails, and keep that one as
     `tests/_<n>.in` (and `.ans`), `n` being the first number not taken. The plugin sets neither of the two
@@ -828,7 +834,8 @@ Windows. It runs the tool, and the tool runs the solutions with the same Python.
   configuration: the solution, run from the project, with the first test a run would take as its input.
   The runs of a run twice task are debugged one after the other, as for [Rust](#rust). (What the debugger
   is started on is the tool, `tools/chelper.py debug <task> [test [file]]`, which runs the solution in its
-  own process reading the test, or the file that is given in its place. PyCharm ends a program it is told
+  own process reading the test, or the file that is given in its place, through `sys.stdin` and through
+  the standard input itself. PyCharm ends a program it is told
   to stop with 0, so the tool says that a run came to its end with a file beside the one it read,
   `<file>.ended`, and the second run is debugged after a first one that left it: not after one that was
   stopped, nor after one that ended the process past Python, with `os._exit`.)

@@ -328,6 +328,9 @@
         "out": null,
         "lacks": [
           "stopped after"
+        ],
+        "runs": [
+          "first\n55\n"
         ]
       },
       {

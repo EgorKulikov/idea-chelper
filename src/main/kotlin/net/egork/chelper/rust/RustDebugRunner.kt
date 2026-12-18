@@ -53,51 +53,82 @@ class RustDebugRunner : ProgramRunner<RunnerSettings> {
         val test = if (configuration != null && workspace != null && workspace.hasTask(configuration.taskName) &&
             runsApart(configuration, workspace)) debuggedTest(configuration, workspace) else null
         if (configuration == null || workspace == null || test == null) {
+            // (a Debug of the task that debugs its runs one by one is over with this one)
+            configuration?.let { chains(it.project).remove(it.taskName)?.end() }
             ProgramRunnerUtil.executeConfiguration(handOver(environment), false, true)
             return
         }
         val project = configuration.project
         val task = configuration.taskName
-        if (!leavesRuns(workspace)) {
-            warn(project, "$task is debugged reading test $test as it is, and not what each of its runs is sent: " +
-                "the files of the project are older than this plugin. Tools | CHelper | Update Project Files brings them up to date.")
-            ProgramRunnerUtil.executeConfiguration(handOver(environment), false, true)
-            return
-        }
         // the runs are recorded of what is in the editors, as they are debugged
         com.intellij.openapi.fileEditor.FileDocumentManager.getInstance().saveAllDocuments()
-        val chain = Chain()
-        // one Debug of a configuration at a time: its sessions are known by its name
-        chains(project).put(configuration.name, chain)?.end()
+        // One Debug of a task at a time, whatever the configuration of it: what the runs were sent is kept
+        // by task. The one before starts no session any more.
+        val chain = Chain { chains(project).remove(task, it) }
+        val before = chains(project).put(task, chain)
+        before?.end()
         object : com.intellij.openapi.progress.Task.Backgroundable(project, "Running $task on test $test for what its runs read", true) {
             private var recorded = Recorded(emptyList(), 0, "")
             private var headers = emptyList<String>()
+            /** Whether the tester of the project is older than what is asked of it here. */
+            private var older = false
+            /** Whether a debugged run says by a file that it came to its end, see [marksEnd]. */
+            private var marks = false
 
             override fun run(indicator: com.intellij.openapi.progress.ProgressIndicator) {
                 chain.indicator = indicator
-                if (chain.over) {
-                    indicator.cancel()
+                try {
+                    // the run of the Debug before this one is over first: the two would build the same task
+                    before?.recorded?.await(1, java.util.concurrent.TimeUnit.MINUTES)
+                    if (chain.over) {
+                        indicator.cancel()
+                    }
+                    indicator.checkCanceled()
+                    older = !leavesRuns(workspace)
+                    if (older) {
+                        return
+                    }
+                    marks = marksEnd(workspace)
+                    recorded = recordRuns(configuration, workspace, test, indicator)
+                    // a run that was cancelled is not followed by a debug session
+                    indicator.checkCanceled()
+                    // (what the consoles start with is read here, and not where the sessions are started)
+                    headers = recorded.inputs.mapIndexed { index, input ->
+                        runHeader(workspace, task, test, input, index + 1, isChecked(index, recorded.inputs.size))
+                    }
+                } finally {
+                    chain.recorded.countDown()
                 }
-                recorded = recordRuns(configuration, workspace, test, indicator)
-                // a run that was cancelled is not followed by a debug session
-                indicator.checkCanceled()
-                // (what the consoles start with is read here, and not where the sessions are started)
-                headers = recorded.inputs.mapIndexed { index, input ->
-                    runHeader(workspace, task, test, input, index + 1, isChecked(index, recorded.inputs.size))
-                }
+            }
+
+            override fun onCancel() {
+                chain.end()
             }
 
             override fun onSuccess() {
                 if (chain.over) {
                     return
                 }
-                if (recorded.inputs.isEmpty()) {
+                val printed = if (recorded.text.isBlank()) "" else
+                    "<br><br>" + com.intellij.openapi.util.text.StringUtil.escapeXmlEntities(tail(recorded.text)).replace("\n", "<br>")
+                if (older) {
+                    chain.end()
+                    warn(project, "$task is debugged reading test $test as it is, and not what each of its runs is sent: " +
+                        "the files of the project are older than this plugin. Tools | CHelper | Update Project Files brings them up to date.")
+                    start(handOver(environment))
+                } else if (recorded.inputs.isEmpty()) {
+                    chain.end()
                     warn(project, "The run of $task on test $test left nothing of what its runs read" +
                         (if (recorded.exitCode != 0) " (it ended with ${recorded.exitCode})" else "") +
-                        ": the solution is debugged reading the test as it is." +
-                        (if (recorded.text.isBlank()) "" else "<br><br>" + com.intellij.openapi.util.text.StringUtil.escapeXmlEntities(tail(recorded.text)).replace("\n", "<br>")))
+                        ": the solution is debugged reading the test as it is." + printed)
                     start(handOver(environment))
                 } else {
+                    if (recorded.inputs.size == 1) {
+                        // (a first run that failed is the usual reason, and the run says it)
+                        warn(project, "The run of $task on test $test left what only its first run read" +
+                            (if (recorded.exitCode != 0) " (it ended with ${recorded.exitCode})" else "") +
+                            ": that run is debugged, and no second one." + printed)
+                    }
                     debugRuns(0)
                 }
             }
@@ -120,13 +151,17 @@ class RustDebugRunner : ProgramRunner<RunnerSettings> {
             private fun debugRuns(index: Int) {
                 val inputs = recorded.inputs
                 val handed = try {
-                    handOver(environment, inputs[index], index + 1, headers[index], chain)
+                    handOver(environment, inputs[index], index + 1, headers[index], chain, test)
                 } catch (e: ExecutionException) {
                     onThrowable(e)
                     return
                 }
                 if (index + 1 < inputs.size) {
-                    chain.await(project, handed.runnerAndConfigurationSettings?.name ?: "", handed.runProfile) { debugged ->
+                    chain.await(project, handed.runnerAndConfigurationSettings?.name ?: "", handed.runProfile, {
+                        com.intellij.notification.Notification("chelper", "CHelper",
+                            "Run ${index + 1} of $task has not started in $WAITED minutes: run ${index + 2} is not debugged after it.",
+                            com.intellij.notification.NotificationType.INFORMATION).notify(project)
+                    }) { debugged ->
                         // (the process as the listener is given it: the session does not have it yet)
                         val handler = debugged.processHandler
                         val once = java.util.concurrent.atomic.AtomicBoolean()
@@ -139,7 +174,7 @@ class RustDebugRunner : ProgramRunner<RunnerSettings> {
                                 if (chain.over) {
                                     return@invokeLater
                                 }
-                                if (follows(code) && endedItself(workspace, inputs[index])) {
+                                if (follows(code) && (!marks || hasEnded(inputs[index]))) {
                                     debugRuns(index + 1)
                                 } else {
                                     chain.end()
@@ -160,6 +195,9 @@ class RustDebugRunner : ProgramRunner<RunnerSettings> {
                             ended(handler.exitCode)
                         }
                     }
+                } else {
+                    // nothing comes after this one: the Debug is over but for its last session
+                    chain.end()
                 }
                 start(handed)
             }
@@ -170,9 +208,11 @@ class RustDebugRunner : ProgramRunner<RunnerSettings> {
      * A Debug of a run twice task, from the run of the test to the last of its sessions. There is one for
      * a configuration at a time: a later one ends the one before it, which starts no session any more.
      */
-    private class Chain {
+    private class Chain(private val forget: (Chain) -> Unit) {
         @Volatile var over = false
         @Volatile var indicator: com.intellij.openapi.progress.ProgressIndicator? = null
+        /** Down once the run that has what the runs were sent is over, however it ended. */
+        val recorded = java.util.concurrent.CountDownLatch(1)
         private val connections = java.util.concurrent.CopyOnWriteArrayList<com.intellij.util.messages.MessageBusConnection>()
 
         fun end() {
@@ -180,15 +220,20 @@ class RustDebugRunner : ProgramRunner<RunnerSettings> {
             indicator?.cancel()
             connections.forEach { it.disconnect() }
             connections.clear()
+            forget(this)
         }
 
-        /** [whenStarted], for as long as this Debug goes on. */
-        fun await(project: com.intellij.openapi.project.Project, name: String, profile: RunProfile,
+        /**
+         * [whenStarted], for as long as this Debug goes on.
+         *
+         * @param late what is done if the session has not started in the time it is waited for: the Debug is over then
+         */
+        fun await(project: com.intellij.openapi.project.Project, name: String, profile: RunProfile, late: (() -> Unit)?,
                   then: (com.intellij.xdebugger.XDebugProcess) -> Unit) {
             if (over) {
                 return
             }
-            connections.add(whenStarted(project, name, profile, then))
+            connections.add(whenStarted(project, name, profile, late?.let { { if (!over) { end(); it() } } }, then))
             if (over) {
                 end()
             }
@@ -202,13 +247,14 @@ class RustDebugRunner : ProgramRunner<RunnerSettings> {
      * @param run the number of that run, from 1; 0 if the solution reads the test
      * @param header what the console of that run starts with, see [runHeader]
      * @param chain the Debug the run is of, if it is one of several
+     * @param chosen the test of that Debug: the one it started with, whatever the task says of its tests by now
      */
     @Throws(ExecutionException::class)
-    fun handOver(environment: ExecutionEnvironment): ExecutionEnvironment = handOver(environment, null, 0, null, null)
+    fun handOver(environment: ExecutionEnvironment): ExecutionEnvironment = handOver(environment, null, 0, null, null, null)
 
     @Throws(ExecutionException::class)
     private fun handOver(environment: ExecutionEnvironment, given: java.nio.file.Path?, run: Int, header: String?,
-                         chain: Chain?): ExecutionEnvironment {
+                         chain: Chain?, chosen: String? = null): ExecutionEnvironment {
         val configuration = environment.runProfile as? RustTaskConfiguration
             ?: throw ExecutionException("Not a task of a Rust, C++ or Python project")
         val project = configuration.project
@@ -218,9 +264,9 @@ class RustDebugRunner : ProgramRunner<RunnerSettings> {
         }
         val name = "${configuration.name} (debug${if (run > 0) ", run $run" else ""})"
         val settings = if (workspace.language == Language.CPP) {
-            cmakeApplication(configuration, workspace, name, given)
+            cmakeApplication(configuration, workspace, name, given, chosen)
         } else if (workspace.language == Language.PYTHON) {
-            pythonScript(configuration, workspace, name, given)
+            pythonScript(configuration, workspace, name, given, chosen)
         } else {
             val type = cargoType() ?: throw ExecutionException("Debugging needs the Rust plugin")
             val settings = RunManager.getInstance(project)
@@ -232,7 +278,7 @@ class RustDebugRunner : ProgramRunner<RunnerSettings> {
                 // the solution itself is debugged, reading its test from the standard input as it does under the tester
                 val arguments = workspace.settings.cargoArguments + " " + RustTaskSettings.read(workspace, configuration.taskName).cargoArguments
                 cargo.programParameters = com.intellij.util.execution.ParametersListUtil.join(configuration.cargoCommand(false, arguments).drop(1))
-                val test = debuggedTest(configuration, workspace)
+                val test = chosen ?: debuggedTest(configuration, workspace)
                 if (test != null) {
                     val input = (settings.configuration as? InputRedirectAware.InputRedirectOptions)
                         ?: (settings.configuration as? InputRedirectAware)?.inputRedirectOptions
@@ -249,6 +295,9 @@ class RustDebugRunner : ProgramRunner<RunnerSettings> {
             settings
         }
         settings.isTemporary = true
+        synchronized(HANDED) {
+            HANDED.add(settings.configuration)
+        }
         // The cargo configuration runs on targets of its own (its build profiles), not on the one that is
         // selected for the task, so it is given the first of its targets it accepts.
         val executor = DefaultDebugExecutor.getDebugExecutorInstance()
@@ -262,7 +311,7 @@ class RustDebugRunner : ProgramRunner<RunnerSettings> {
         // the solution is debugged by itself and prints only what it prints: the console is told the test
         // first, as the tester would have told it
         val alone = workspace.language != Language.RUST || workspace.processTester
-        val test = (if (alone) debuggedTest(configuration, workspace) else null) ?: return builder.build()
+        val test = (if (alone) chosen ?: debuggedTest(configuration, workspace) else null) ?: return builder.build()
         announce(project, settings.name, settings.configuration, header ?: testHeader(workspace, configuration.taskName, test), chain)
         return builder.build()
     }
@@ -284,9 +333,9 @@ class RustDebugRunner : ProgramRunner<RunnerSettings> {
             }, project.disposed)
         }
         if (chain != null) {
-            chain.await(project, name, profile, print)
+            chain.await(project, name, profile, null, print)
         } else {
-            whenStarted(project, name, profile, print)
+            whenStarted(project, name, profile, null, print)
         }
     }
 
@@ -296,7 +345,7 @@ class RustDebugRunner : ProgramRunner<RunnerSettings> {
      */
     @Throws(ExecutionException::class)
     private fun cmakeApplication(configuration: RustTaskConfiguration, workspace: RustWorkspace, name: String,
-                                 given: java.nio.file.Path?): RunnerAndConfigurationSettings {
+                                 given: java.nio.file.Path?, chosen: String?): RunnerAndConfigurationSettings {
         val type = cmakeType() ?: throw ExecutionException("Debugging a C++ task needs CLion")
         val task = configuration.taskName
         val settings = RunManager.getInstance(configuration.project)
@@ -315,7 +364,7 @@ class RustDebugRunner : ProgramRunner<RunnerSettings> {
         }
         (application as? CommonProgramRunConfigurationParameters)?.workingDirectory = workspace.taskDirectory(task).toString()
         // the solution reads its test from the standard input, as it does under the tester
-        val test = debuggedTest(configuration, workspace)
+        val test = chosen ?: debuggedTest(configuration, workspace)
         if (test != null) {
             // CLion's configuration is the options itself; others hand them out
             val input = (application as? InputRedirectAware.InputRedirectOptions)
@@ -333,13 +382,13 @@ class RustDebugRunner : ProgramRunner<RunnerSettings> {
      */
     @Throws(ExecutionException::class)
     private fun pythonScript(configuration: RustTaskConfiguration, workspace: RustWorkspace, name: String,
-                             given: java.nio.file.Path?): RunnerAndConfigurationSettings {
+                             given: java.nio.file.Path?, chosen: String?): RunnerAndConfigurationSettings {
         val type = pythonType() ?: throw ExecutionException("Debugging a Python task needs PyCharm or the Python plugin")
         val task = configuration.taskName
         val settings = RunManager.getInstance(configuration.project)
             .createConfiguration(name, type.configurationFactories[0])
         val element = org.jdom.Element("configuration")
-        for ((option, value) in pythonOptions(workspace, task, debuggedTest(configuration, workspace), given)) {
+        for ((option, value) in pythonOptions(workspace, task, chosen ?: debuggedTest(configuration, workspace), given)) {
             element.addContent(org.jdom.Element("option").setAttribute("name", option).setAttribute("value", value))
         }
         // the solution finds the modules of the project, and knows that it is not on the judge
@@ -376,26 +425,48 @@ class RustDebugRunner : ProgramRunner<RunnerSettings> {
         }
 
         /**
-         * Has what is debugged in the session of the configuration of that name, once it has started. The
-         * session is waited for some minutes: a build comes before it. What waits is the connection, which
-         * is disconnected to wait no longer.
+         * The configurations that were handed to the debuggers from here, for as long as they are there: a
+         * session of one of them is that one's, and no other's that is called the same.
          */
-        private fun whenStarted(project: com.intellij.openapi.project.Project, name: String, profile: RunProfile,
+        private val HANDED: MutableSet<RunProfile> = java.util.Collections.newSetFromMap(java.util.WeakHashMap())
+
+        /** For how many minutes a session is waited for: a build comes before it. */
+        private const val WAITED = 10L
+
+        /**
+         * Has what is debugged in the session of the configuration, once it has started. The session is
+         * waited for some minutes: a build comes before it. What waits is the connection, which is
+         * disconnected to wait no longer.
+         *
+         * @param late what is done if the session has not started in that time
+         */
+        private fun whenStarted(project: com.intellij.openapi.project.Project, name: String, profile: RunProfile, late: (() -> Unit)?,
                                 then: (com.intellij.xdebugger.XDebugProcess) -> Unit): com.intellij.util.messages.MessageBusConnection {
             val connection = project.messageBus.connect()
+            val found = java.util.concurrent.atomic.AtomicBoolean()
             connection.subscribe(com.intellij.xdebugger.XDebuggerManager.TOPIC, object : com.intellij.xdebugger.XDebuggerManagerListener {
                 override fun processStarted(debugProcess: com.intellij.xdebugger.XDebugProcess) {
                     val session = debugProcess.session
-                    // the session is of the configuration, or of a copy of it that its runner made
-                    if (session.runProfile !== profile && session.sessionName != name && session.runProfile?.name != name) {
+                    val its = session.runProfile
+                    // The session is of the configuration, or of a copy of it that its runner made, which is
+                    // known by its name: but one of another configuration that was handed over from here, by
+                    // a Debug before this one, say, is that one's, called the same as it is.
+                    val another = its !== profile && its != null && synchronized(HANDED) { its in HANDED }
+                    if (another || (its !== profile && session.sessionName != name && its?.name != name)) {
                         return
                     }
-                    connection.disconnect()
-                    then(debugProcess)
+                    if (found.compareAndSet(false, true)) {
+                        connection.disconnect()
+                        then(debugProcess)
+                    }
                 }
             })
-            com.intellij.util.concurrency.AppExecutorUtil.getAppScheduledExecutorService()
-                .schedule({ connection.disconnect() }, 10, java.util.concurrent.TimeUnit.MINUTES)
+            com.intellij.util.concurrency.AppExecutorUtil.getAppScheduledExecutorService().schedule({
+                if (found.compareAndSet(false, true)) {
+                    connection.disconnect()
+                    late?.invoke()
+                }
+            }, WAITED, java.util.concurrent.TimeUnit.MINUTES)
             return connection
         }
 
@@ -408,13 +479,14 @@ class RustDebugRunner : ProgramRunner<RunnerSettings> {
          * what is debugged, leaves a file by the one it read when the solution has ended, see
          * `action_debug` there; the debuggers of the other languages end a stopped program with an error.
          */
-        fun endedItself(workspace: RustWorkspace, input: java.nio.file.Path): Boolean {
-            if (workspace.language != Language.PYTHON ||
-                RustWorkspace.readOrNull(workspace.root.resolve(RustTaskConfiguration.PYTHON_SCRIPT))?.contains("ENDED = \".ended\"") != true) {
-                return true
-            }
-            return java.nio.file.Files.exists(input.resolveSibling(input.fileName.toString() + ".ended"))
-        }
+        fun endedItself(workspace: RustWorkspace, input: java.nio.file.Path): Boolean = !marksEnd(workspace) || hasEnded(input)
+
+        /** Whether a debugged run of the project leaves a file at its end: one of a Python project whose tool does. */
+        fun marksEnd(workspace: RustWorkspace): Boolean = workspace.language == Language.PYTHON &&
+            RustWorkspace.readOrNull(workspace.root.resolve(RustTaskConfiguration.PYTHON_SCRIPT))?.contains("ENDED = \".ended\"") == true
+
+        private fun hasEnded(input: java.nio.file.Path): Boolean =
+            java.nio.file.Files.exists(input.resolveSibling(input.fileName.toString() + ".ended"))
 
         /**
          * Whether the output of the run of that index is what the test is checked by: the last of the
@@ -466,7 +538,10 @@ class RustDebugRunner : ProgramRunner<RunnerSettings> {
                 common["SCRIPT_NAME"] = tool.toString()
                 // (a tool that leaves what a run was sent is one that reads it)
                 common["PARAMETERS"] = com.intellij.util.execution.ParametersListUtil.join(
-                    listOfNotNull("debug", task, test, given?.takeIf { test != null }?.toString()))
+                    listOfNotNull("debug", task, test, given?.takeIf { test != null }?.let { file ->
+                        // from the root of the project, where the tool is run, wherever its Python has the project
+                        if (file.startsWith(workspace.root)) workspace.root.relativize(file).joinToString("/") else file.toString()
+                    }))
                 return common
             }
             common["SCRIPT_NAME"] = workspace.mainFile(task).toString()

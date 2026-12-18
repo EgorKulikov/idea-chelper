@@ -70,7 +70,8 @@ What the IDE asks for comes through the environment:
     CHELPER_RUN_INPUTS  a directory, from where the tool is started: what an interactor sent every run
                         of the solution on a test is left there, as <test>.<run>.in. A debugger, which starts the solution by itself,
                         gives it that: Debug of a run twice task runs the test this way first, and then
-                        debugs one run after the other
+                        debugs one run after the other. Such a run is stopped as one nobody watches is,
+                        and nothing is left of a stress run
     CHELPER_STRESS      generate tests until one fails, and keep that one as a test
     CHELPER_STRESS_WORKERS  how many generated tests are run at a time, 1 to 32; without it 10, or as
                             many as the machine has processors where those are fewer
@@ -400,7 +401,9 @@ class Task:
         a test (CHELPER_KEPT), of the generated tests of a stress run, and of the trial of a submission
         (`unwatched`). A run of a test of a task one is working on is let run to its end, and is a Time
         Limit then if it took too long."""
-        if not self.kept and not self.unwatched and "CHELPER_KEPT" not in os.environ:
+        if not self.kept and not self.unwatched and "CHELPER_KEPT" not in os.environ \
+                and not os.environ.get("CHELPER_RUN_INPUTS"):
+            # (a run that is to leave what it was sent is one before a debugger: it is to end)
             return 10 ** 12
         return self.trial_limit()
 
@@ -1455,8 +1458,9 @@ class Dialogue:
                 # a run that is sent nothing has a file too
                 try:
                     open("%s%d.in" % (self.record, number), "wb").close()
-                except OSError:
+                except OSError as error:
                     self.record = None
+                    print("What run %d is sent could not be kept: %s" % (number, error.strerror or error), file=sys.stderr)
             try:
                 if self.capture:
                     capture = open(self.capture, "wb")
@@ -1617,9 +1621,11 @@ class Dialogue:
                 try:
                     with open(kept, "ab") as file:
                         file.write(data)
-                except OSError:
+                except OSError as error:
                     # one that could not be written is not left half written: no run after it is kept either
                     self.record = None
+                    print("What run %d is sent could not be kept: %s" % (self.runs[-1].number, error.strerror or error),
+                          file=sys.stderr)
                     try:
                         os.remove(kept)
                     except OSError:
@@ -1932,7 +1938,7 @@ def run_dialogue(task, input, answer, output, solution=None):
     solution = solution or (task.command(task.main), task.environment, None)
     last_run = task.scratch / "last_run.out"
     record = None
-    if os.environ.get("CHELPER_RUN_INPUTS"):
+    if os.environ.get("CHELPER_RUN_INPUTS") and "CHELPER_STRESS" not in os.environ:
         try:
             os.makedirs(os.environ["CHELPER_RUN_INPUTS"], exist_ok=True)
             # the test is named as its file is, less the extension of an input
@@ -4432,10 +4438,12 @@ def action_debug(settings, name, test, given=None):
     sys.path.insert(0, str(settings.root))
     sys.path.insert(0, str(task.directory))
     sys.argv = [str(task.main)]
+    # (read as the input of a run is: in the encoding the standard input has here)
+    reading = {"encoding": getattr(sys.stdin, "encoding", None) or "utf-8", "errors": getattr(sys.stdin, "errors", None) or "strict"}
     if given is not None:
-        sys.stdin = open(given, "r", encoding="utf-8")
+        sys.stdin = open(given, "r", **reading)
     elif test is not None:
-        sys.stdin = open(task.tests / (test + settings.input_extension), "r", encoding="utf-8")
+        sys.stdin = open(task.tests / (test + settings.input_extension), "r", **reading)
     if given is not None or test is not None:
         # a solution that reads the input by its number, and not through sys.stdin, reads the same
         try:
@@ -4445,6 +4453,14 @@ def action_debug(settings, name, test, given=None):
     # A run that was given what it reads says that it came to its end, with a file by that one: a debugger
     # that is told to stop it may end this process with 0 as well, and the run after it is not for it then.
     ended = None if given is None else str(given) + ENDED
+
+    def mark():
+        # (where it cannot be said, the run is taken for one that was stopped: that is all)
+        try:
+            open(ended, "w").close()
+        except OSError:
+            pass
+
     if ended:
         try:
             os.remove(ended)
@@ -4454,10 +4470,10 @@ def action_debug(settings, name, test, given=None):
         runpy.run_path(str(task.main), run_name="__main__")
     except SystemExit as exit:
         if ended and exit.code in (None, 0):
-            open(ended, "w").close()
+            mark()
         raise
     if ended:
-        open(ended, "w").close()
+        mark()
     return True
 
 

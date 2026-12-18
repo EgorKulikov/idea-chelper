@@ -327,6 +327,17 @@ class NeedyInteractor(private val verdict: Verdict) : Interactor {
     override fun interact(input: String, expected: String?, runner: SolutionRunner): Verdict = verdict
 }
 
+/** One whose class cannot be initialized. */
+class BrokenInteractor : Interactor {
+    override fun interact(input: String, expected: String?, runner: SolutionRunner): Verdict = Verdict.OK
+
+    companion object {
+        init {
+            check(System.nanoTime() < 0) { "nothing to interact with" }
+        }
+    }
+}
+
 class FirstOnlyInteractor : Interactor {
     override fun interact(input: String, expected: String?, runner: SolutionRunner): Verdict =
         runner.runTwice(input, expected, false)
@@ -1071,6 +1082,11 @@ sys.exit(0 if sys.stdin.readline().strip() == open(sys.argv[1][9:]).read().strip
         }
         // an interactor that there is none of says nothing of the solution: not a wrong answer
         interacted(LineTask::class.java, NeedyInteractor::class.java, null, mapOf(), Test("5\n", null)) { ok, output, _ ->
+            assertFalse(output, ok)
+            assertTrue(output, output.contains("The interactor could not be created:"))
+            assertTrue(output, output.contains("RunTime Error (no interactor)"))
+        }
+        interacted(LineTask::class.java, BrokenInteractor::class.java, null, mapOf(), Test("5\n", null)) { ok, output, _ ->
             assertFalse(output, ok)
             assertTrue(output, output.contains("The interactor could not be created:"))
             assertTrue(output, output.contains("RunTime Error (no interactor)"))

@@ -122,6 +122,8 @@ public final class SolutionRunner {
     /** The run that was given up on, having not ended: what it does from then on belongs to no test. */
     private volatile int abandoned;
     private volatile boolean interactorDone;
+    /** Held where a failure of the solution is taken down, and where the interactor is said to be gone. */
+    private final Object failing = new Object();
     private volatile boolean settled;
     private volatile String output;
     private volatile String externalCommand;
@@ -184,10 +186,12 @@ public final class SolutionRunner {
                 } catch (Throwable e) {
                     // an exception after the interactor gave its verdict is the solution being cut off, and
                     // so is one of a run that was given up on
-                    if (!interactorDone && failure == null && number != abandoned) {
-                        failedRun = number;
-                        failedAt = System.nanoTime();
-                        failure = e;
+                    synchronized (failing) {
+                        if (!interactorDone && failure == null && number != abandoned) {
+                            failedRun = number;
+                            failedAt = System.nanoTime();
+                            failure = e;
+                        }
                     }
                 } finally {
                     from.close();
@@ -536,10 +540,14 @@ public final class SolutionRunner {
 
     /**
      * The interactor has ended, with an error: what the solution fails with from now on is its being cut
-     * off, and not a failure of its own. One it had failed with before stays.
+     * off, and not a failure of its own. One it had failed with before stays, and is what this gives: the
+     * two are one step, so that a solution that fails right now is either the one or the other.
      */
-    void interactorGone() {
-        interactorDone = true;
+    Throwable interactorGone() {
+        synchronized (failing) {
+            interactorDone = true;
+            return failure;
+        }
     }
 
     /** Ends the test: the solution gets the end of input and a little time to finish. */

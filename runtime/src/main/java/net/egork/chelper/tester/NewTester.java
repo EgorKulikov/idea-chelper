@@ -157,7 +157,9 @@ public class NewTester {
         Class readerClass = ownStreams ? null : Class.forName(readerFQN);
         Class writerClass = ownStreams ? null : Class.forName(writerFQN);
         Class checkerClass = Class.forName(task.checkerClass);
-        Class interactorClass = task.interactor == null ? null : Class.forName(task.interactor);
+        // (not initialized here: an interactor that cannot be is one that cannot be created, see runTest)
+        Class interactorClass = task.interactor == null ? null
+                : Class.forName(task.interactor, false, NewTester.class.getClassLoader());
         TestType testType = task.testType;
         boolean truncate = task.truncate;
         if (task.contestName.isEmpty()) {
@@ -299,8 +301,7 @@ public class NewTester {
             // a solution that had failed by now is a runtime error, and one that fails from here on was
             // cut off by an interactor that is gone, which decides it at this point and not while the
             // stack trace is printed.
-            Throwable failed = runner.failure();
-            runner.interactorGone();
+            Throwable failed = runner.interactorGone();
             if (failed == null) {
                 System.out.println(bad("The interactor failed:"));
                 e.printStackTrace(System.out);

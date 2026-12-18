@@ -1176,6 +1176,8 @@ export async function run(): Promise<void> {
                     const names = runs.map((_, index) => `CHelper: ${name}, run ${index + 1}`);
                     let started: vscode.DebugSession[] = [];
                     let ended: string[] = [];
+                    // the sessions as they started and ended: a run is debugged when the one before it is over
+                    let order: string[] = [];
                     let codes: Record<string, number> = {};
                     const heard: string[] = [];
                     // a first run that is to be stopped is held where it starts: it would have ended before it is stopped
@@ -1202,11 +1204,13 @@ export async function run(): Promise<void> {
                         vscode.debug.onDidStartDebugSession(session => {
                             if (session.parentSession === undefined) {
                                 started.push(session);
+                                order.push(`start ${session.name}`);
                             }
                         }),
                         vscode.debug.onDidTerminateDebugSession(session => {
                             if (session.parentSession === undefined) {
                                 ended.push(session.name);
+                                order.push(`end ${session.name}`);
                             }
                         }),
                     ];
@@ -1231,16 +1235,19 @@ export async function run(): Promise<void> {
                             assert.deepEqual(started.map(session => session.name), [names[0]], `${what}: no run after one that was stopped${said()}`);
                             started = [];
                             ended = [];
+                            order = [];
                             codes = {};
                         }
                         assert.equal(await execute('chelper.debug'), true, `${what}: the debugger starts`);
                         await until(`${what}: a session for every run has ended${said()}`, () => ended.length >= runs.length, 10 * MINUTE);
-                        assert.deepEqual(ended, names, `${what}: the sessions`);
+                        assert.deepEqual(order, names.flatMap(session => [`start ${session}`, `end ${session}`]), `${what}: the sessions, one after the other`);
                         // one directory, of this Debug, with a file for every run and no other
                         const kept = fs.readdirSync(all);
                         assert.equal(kept.length, 1, `${what}: what earlier Debugs left is gone: ${kept}`);
                         const recording = `${recordDirectory(workspace, name)}/${kept[0]}`;
-                        assert.deepEqual(fs.readdirSync(path.join(all, kept[0])).sort(), runs.map((_, index) => `1.${index + 1}.in`), `${what}: the files`);
+                        // (beside them, where it is the tool of a Python project that is debugged, what says that a run came to its end)
+                        assert.deepEqual(fs.readdirSync(path.join(all, kept[0])).filter(file => !file.endsWith('.in.ended')).sort(),
+                            runs.map((_, index) => `1.${index + 1}.in`), `${what}: the files`);
                         assert.deepEqual(recordedRuns(workspace, recording, '1').map(read), runs, `${what}: what the runs read`);
                         runs.forEach((_, index) => {
                             // every session was given the file of its own run for its input, and ended well
@@ -1252,6 +1259,35 @@ export async function run(): Promise<void> {
                                 assert.equal(codes[names[index]], 0, `${what}: ${names[index]} ends well${said()}`);
                             }
                         });
+                        if (runs.length > 1) {
+                            // A project whose tester is older than this leaves nothing of the runs, and is not
+                            // asked to: the solution is debugged as it was, in one session, reading the test.
+                            const tester = path.join(workspace.root, ...(id === 'cpp' ? ['tools', 'tester.cpp']
+                                : id === 'python' ? ['tools', 'chelper.py'] : ['tester', 'src', 'interactive.rs']));
+                            const current = fs.readFileSync(tester, 'utf8');
+                            assert.ok(current.includes('CHELPER_RUN_INPUTS'), `${what}: ${tester} leaves what the runs are sent`);
+                            fs.writeFileSync(tester, current.split('CHELPER_RUN_INPUTS').join('CHELPER_NOT_YET'));
+                            try {
+                                started = [];
+                                order = [];
+                                assert.equal(await execute('chelper.debug'), true, `${what}: the debugger starts in a project whose tester is older`);
+                                // (the solution makes little of a test it was to be sent after "first", and its
+                                // debugger may hold it where it fails: the session is ended from here)
+                                await until(`${what}: the session of a project whose tester is older has started${said()}`,
+                                    () => started.length > 0, 10 * MINUTE);
+                                await new Promise(resolve => setTimeout(resolve, 3000));
+                                assert.deepEqual(started.map(session => session.name), [`CHelper: ${name}`], `${what}: one session, of the solution reading the test`);
+                                const test = path.join(tests, '1' + workspace.settings.inputExtension);
+                                assert.ok(JSON.stringify(started[0].configuration).includes(JSON.stringify(test).slice(1, -1)) ||
+                                    JSON.stringify(started[0].configuration.args) === JSON.stringify(['debug', name, '1']),
+                                    `${what}: the session reads the test: ${JSON.stringify(started[0].configuration)}`);
+                            } finally {
+                                fs.writeFileSync(tester, current);
+                                await vscode.debug.stopDebugging();
+                                await until(`${what}: the session of a project whose tester is older is over`,
+                                    () => vscode.debug.activeDebugSession === undefined, MINUTE).catch(() => undefined);
+                            }
+                        }
                     } finally {
                         watching.forEach(one => one.dispose());
                         await vscode.debug.stopDebugging();

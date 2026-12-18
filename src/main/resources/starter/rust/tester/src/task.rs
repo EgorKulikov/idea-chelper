@@ -225,7 +225,8 @@ impl Task {
     /// Whether the runs of the task are stopped for taking too long: nobody watches them. Those of
     /// a task that is kept as a test, and the generated tests of a stress run.
     pub fn stops_runs(&self) -> bool {
-        self.kept || self.stopping
+        // (a run that is to leave what it was sent is one before a debugger: it is to end)
+        self.kept || self.stopping || std::env::var_os("CHELPER_RUN_INPUTS").is_some_and(|directory| !directory.is_empty())
     }
 
     /// The source file of a part, as the messages name it.

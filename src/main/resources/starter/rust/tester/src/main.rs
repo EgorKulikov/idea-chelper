@@ -90,7 +90,8 @@
 //     CHELPER_RUN_INPUTS  a directory, from where the tester is started: what an interactor sent
 //                         every run of the solution on a test is left there, as <test>.<run>.in. A debugger, which starts the
 //                         solution by itself, gives it that: Debug of a run twice task runs the
-//                         test this way first, and then debugs one run after the other
+//                         test this way first, and then debugs one run after the other. Such a run
+//                         is stopped as one nobody watches is, and nothing is left of a stress run
 //
 // It needs nothing but the standard library. This crate belongs to the project: change it as you
 // like.

@@ -4,7 +4,7 @@ import * as fs from 'fs';
 import * as http from 'http';
 import * as path from 'path';
 import * as vscode from 'vscode';
-import { defaultPython, recordedRun } from '../../src/commands';
+import { defaultPython, recordDirectory, recordedRun, recordedRuns } from '../../src/commands';
 import { plain } from '../../src/teamcity';
 import { Properties } from '../../src/properties';
 import * as tasks from '../../src/tasks';
@@ -1168,12 +1168,24 @@ export async function run(): Promise<void> {
                 }
                 // Debug: the runs of the solution are debugged one after the other, each reading what it was sent
                 const debuggers = id === 'python' ? ['ms-python.debugpy'] : id === 'rust' ? ['vadimcn.vscode-lldb'] : ['vadimcn.vscode-lldb', 'ms-vscode.cpptools'];
-                if (one.runs !== undefined && debuggers.some(needed => vscode.extensions.getExtension(needed) !== undefined)) {
+                if (one.runs !== undefined && !debuggers.some(needed => vscode.extensions.getExtension(needed) !== undefined)) {
+                    throw new Skipped(`the runs are not debugged: ${debuggers.join(' or ')} is not installed in this Visual Studio Code`);
+                }
+                if (one.runs !== undefined) {
                     const runs = one.runs;
-                    const ended: string[] = [];
-                    const codes: Record<string, number> = {};
+                    const names = runs.map((_, index) => `CHelper: ${name}, run ${index + 1}`);
+                    let started: vscode.DebugSession[] = [];
+                    let ended: string[] = [];
+                    let codes: Record<string, number> = {};
                     const heard: string[] = [];
+                    // a first run that is to be stopped is held where it starts: it would have ended before it is stopped
+                    let held = false;
+                    let holding: vscode.DebugSession | undefined;
                     const watching = [
+                        vscode.debug.registerDebugConfigurationProvider('*', {
+                            resolveDebugConfiguration: (_, configuration) =>
+                                held && configuration.name === names[0] ? { ...configuration, stopOnEntry: true, stopAtEntry: true } : configuration,
+                        }),
                         vscode.debug.registerDebugAdapterTrackerFactory('*', {
                             createDebugAdapterTracker: session => ({
                                 onDidSendMessage: (message: { type?: string; event?: string; body?: Record<string, unknown> }) => {
@@ -1181,9 +1193,16 @@ export async function run(): Promise<void> {
                                         codes[session.name] = Number(message.body?.exitCode);
                                     } else if (message.type === 'event' && message.event === 'output') {
                                         heard.push(String(message.body?.output ?? ''));
+                                    } else if (message.type === 'event' && message.event === 'stopped' && session.parentSession === undefined) {
+                                        holding = session;
                                     }
                                 },
                             }),
+                        }),
+                        vscode.debug.onDidStartDebugSession(session => {
+                            if (session.parentSession === undefined) {
+                                started.push(session);
+                            }
                         }),
                         vscode.debug.onDidTerminateDebugSession(session => {
                             if (session.parentSession === undefined) {
@@ -1191,20 +1210,48 @@ export async function run(): Promise<void> {
                             }
                         }),
                     ];
+                    const said = () => `; the debugger said: ${heard.join('').slice(-2000)}`;
+                    const all = path.join(workspace.root, ...recordDirectory(workspace, name).split('/'));
                     try {
-                        // (one that an earlier Debug left is not taken for one of this)
-                        fs.mkdirSync(path.dirname(recordedRun(workspace, name, '1', 3)), { recursive: true });
-                        fs.writeFileSync(recordedRun(workspace, name, '1', 3), 'left');
+                        // what an earlier Debug left is not taken for what this one has, and goes
+                        fs.mkdirSync(path.join(all, 'earlier'), { recursive: true });
+                        fs.writeFileSync(path.join(all, 'earlier', `1.${runs.length + 1}.in`), 'left');
                         await vscode.window.showTextDocument(vscode.Uri.file(where(paths.main)));
-                        assert.equal(await execute('chelper.debug'), true, `${what}: the debugger starts`);
-                        await until(`${what}: a session for every run has ended; the debugger said: ${heard.join('').slice(-2000)}`,
-                            () => ended.length >= runs.length, 10 * MINUTE);
-                        assert.deepEqual(ended, runs.map((_, index) => `CHelper: ${name}, run ${index + 1}`), `${what}: the sessions`);
-                        assert.deepEqual(runs.map((_, index) => read(recordedRun(workspace, name, '1', index + 1))), runs, `${what}: what the runs read`);
-                        assert.ok(!fs.existsSync(recordedRun(workspace, name, '1', runs.length + 1)), `${what}: no run more`);
-                        for (const [session, code] of Object.entries(codes)) {
-                            assert.equal(code, 0, `${what}: ${session} ends well; the debugger said: ${heard.join('').slice(-2000)}`);
+                        if (runs.length > 1) {
+                            // a first run that is stopped is the last: the second is not debugged
+                            held = true;
+                            assert.equal(await execute('chelper.debug'), true, `${what}: the debugger starts`);
+                            await until(`${what}: the first run is held where it starts${said()}`, () => holding !== undefined, 10 * MINUTE);
+                            held = false;
+                            assert.equal(holding!.name, names[0], `${what}: the session that is held`);
+                            await vscode.debug.stopDebugging(holding);
+                            await until(`${what}: the run that was stopped is over${said()}`, () => ended.length > 0, MINUTE);
+                            // (no session is the proof here, and one that were started would be there by now)
+                            await new Promise(resolve => setTimeout(resolve, 5000));
+                            assert.deepEqual(started.map(session => session.name), [names[0]], `${what}: no run after one that was stopped${said()}`);
+                            started = [];
+                            ended = [];
+                            codes = {};
                         }
+                        assert.equal(await execute('chelper.debug'), true, `${what}: the debugger starts`);
+                        await until(`${what}: a session for every run has ended${said()}`, () => ended.length >= runs.length, 10 * MINUTE);
+                        assert.deepEqual(ended, names, `${what}: the sessions`);
+                        // one directory, of this Debug, with a file for every run and no other
+                        const kept = fs.readdirSync(all);
+                        assert.equal(kept.length, 1, `${what}: what earlier Debugs left is gone: ${kept}`);
+                        const recording = `${recordDirectory(workspace, name)}/${kept[0]}`;
+                        assert.deepEqual(fs.readdirSync(path.join(all, kept[0])).sort(), runs.map((_, index) => `1.${index + 1}.in`), `${what}: the files`);
+                        assert.deepEqual(recordedRuns(workspace, recording, '1').map(read), runs, `${what}: what the runs read`);
+                        runs.forEach((_, index) => {
+                            // every session was given the file of its own run for its input, and ended well
+                            const session = started.find(candidate => candidate.name === names[index]);
+                            const file = recordedRun(workspace, recording, '1', index + 1);
+                            assert.ok(JSON.stringify(session?.configuration).includes(JSON.stringify(file).slice(1, -1)),
+                                `${what}: ${names[index]} reads ${file}: ${JSON.stringify(session?.configuration)}`);
+                            if (index + 1 < runs.length || codes[names[index]] !== undefined) {
+                                assert.equal(codes[names[index]], 0, `${what}: ${names[index]} ends well${said()}`);
+                            }
+                        });
                     } finally {
                         watching.forEach(one => one.dispose());
                         await vscode.debug.stopDebugging();

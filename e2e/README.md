@@ -64,8 +64,9 @@ The `cases` are walked in order. For each:
    included, took no longer than that;
 8. with `runs`, a debug run of the task is what the runs of its solution read: the tester, asked to leave
    what every run was sent (`CHELPER_RUN_INPUTS`), leaves these texts, one for a run; the walk of the
-   extension also debugs the task where it has the debugger of the language, and sees a session for every
-   run, each ending with 0.
+   extension also debugs the task where it has the debugger of the language: a first run that is stopped
+   where it starts is followed by no second one, and one that is let go is, every session having been
+   given the file of its own run for its input and ending with 0; what an earlier Debug left is gone.
 
 What a case sets stays for the cases after it that are about the same task: its test, its time limit, its
 files. `kept` makes the run one of a task that is kept as a test (`CHELPER_KEPT`), which with stress runs is the

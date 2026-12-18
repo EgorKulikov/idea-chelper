@@ -322,6 +322,11 @@ class NumberInteractor : Interactor {
     }
 }
 
+/** One that the tester cannot create: it takes what the tester does not give. */
+class NeedyInteractor(private val verdict: Verdict) : Interactor {
+    override fun interact(input: String, expected: String?, runner: SolutionRunner): Verdict = verdict
+}
+
 class FirstOnlyInteractor : Interactor {
     override fun interact(input: String, expected: String?, runner: SolutionRunner): Verdict =
         runner.runTwice(input, expected, false)
@@ -1063,6 +1068,12 @@ sys.exit(0 if sys.stdin.readline().strip() == open(sys.argv[1][9:]).read().strip
             assertFalse(output, ok)
             assertFalse(output, output.contains("The interactor failed:"))
             assertTrue(output, output.contains("RunTime Error (IllegalStateException)"))
+        }
+        // an interactor that there is none of says nothing of the solution: not a wrong answer
+        interacted(LineTask::class.java, NeedyInteractor::class.java, null, mapOf(), Test("5\n", null)) { ok, output, _ ->
+            assertFalse(output, ok)
+            assertTrue(output, output.contains("The interactor could not be created:"))
+            assertTrue(output, output.contains("RunTime Error (no interactor)"))
         }
     }
 

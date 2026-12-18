@@ -499,6 +499,8 @@ struct Run {
     solution: Process,
     /// What is sent here the solution reads; with it gone its input ends.
     to_solution: Option<Sender<Vec<u8>>>,
+    /// The file what the run is sent is kept in, if it is, see `start`.
+    record: std::cell::RefCell<Option<(std::fs::File, std::path::PathBuf)>>,
     /// The thread that reads what it prints, until that is all read or given up.
     heard: Option<JoinHandle<()>>,
     /// What it printed, if that is kept: the output of the test, if this is the last run.
@@ -524,15 +526,14 @@ impl Run {
         let quiet = task.quiet;
         // a thread of its own writes to the solution: one that does not read holds up nothing else
         let (to_solution, sent) = std::sync::mpsc::channel::<Vec<u8>>();
-        let mut record = record.and_then(|(directory, test)| {
+        // (a run that is sent nothing has a file too)
+        let record = record.and_then(|(directory, test)| {
             std::fs::create_dir_all(directory).ok()?;
-            std::fs::File::create(directory.join(format!("{test}.{number}.in"))).ok()
+            let file = directory.join(format!("{test}.{number}.in"));
+            Some((std::fs::File::create(&file).ok()?, file))
         });
         std::thread::spawn(move || {
             for data in sent {
-                if record.as_mut().is_some_and(|record| record.write_all(&data).is_err()) {
-                    record = None;
-                }
                 if input.as_mut().is_some_and(|input| input.write_all(&data).and_then(|_| input.flush()).is_err()) {
                     input = None;
                 }
@@ -546,6 +547,7 @@ impl Run {
         Run {
             solution,
             to_solution: Some(to_solution),
+            record: std::cell::RefCell::new(record),
             heard: Some(std::thread::spawn(move || hear_solution(from_solution, to, quiet, kept, told, full))),
             printed,
             stop,
@@ -556,6 +558,15 @@ impl Run {
 
     fn send(&self, data: Vec<u8>) {
         if let Some(to_solution) = &self.to_solution {
+            // kept before it is sent, and here: the file is whole when the tester ends, whatever
+            // the solution has read by then. One that could not be written is not left half written.
+            let mut record = self.record.borrow_mut();
+            if record.as_mut().is_some_and(|(file, _)| file.write_all(&data).is_err()) {
+                if let Some((file, path)) = record.take() {
+                    drop(file);
+                    let _ = std::fs::remove_file(path);
+                }
+            }
             let _ = to_solution.send(data);
         }
     }
@@ -632,7 +643,7 @@ fn run_with_interactor(task: &Task, input: &Path, answer: &Path, output: &Path) 
 
     // where what every run is sent is kept, if that was asked for; the test is named as its file is
     let record = std::env::var_os("CHELPER_RUN_INPUTS").filter(|directory| !directory.is_empty())
-        .map(|directory| (std::path::PathBuf::from(directory), input.file_stem().unwrap_or_default().to_string_lossy().into_owned()));
+        .map(|directory| (std::path::PathBuf::from(directory), task.test_of(input)));
     let mut number = 1;
     let mut run = Run::start(task, number, teller.to.clone(), teller.waiting.clone(), twice, record.as_ref().map(|(directory, test)| (directory.as_path(), test.as_str())));
     // the runs are told apart if there are to be several, or once there are

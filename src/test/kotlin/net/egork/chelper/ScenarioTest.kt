@@ -448,15 +448,31 @@ class ScenarioTest : JavaCodeInsightFixtureTestCase() {
             case.get("runs")?.let { runs ->
                 val configuration = RustSupport.configuration(project, task!!, false).configuration as RustTaskConfiguration
                 assertTrue(what, net.egork.chelper.rust.RustDebugRunner.runsApart(configuration, workspace))
-                // (one that an earlier Debug left is not taken for one of this)
-                val stale = workspace.root.resolve(net.egork.chelper.rust.RustDebugRunner.recordDirectory(workspace, task!!)).resolve("1.3.in")
-                Files.createDirectories(stale.parent)
-                Files.writeString(stale, "left")
-                Files.writeString(stale.resolveSibling("1.1.in"), "left")
+                assertTrue(what, net.egork.chelper.rust.RustDebugRunner.leavesRuns(workspace))
+                // a run that is not told to leaves nothing: the runs before this were not
+                val all = workspace.root.resolve(net.egork.chelper.rust.RustDebugRunner.recordDirectory(workspace, task!!))
+                assertFalse("$what: nothing is left by a run that was not asked", Files.exists(all))
+                // what an earlier Debug left is not taken for what this one has, and goes
+                val earlier = all.resolve("earlier")
+                Files.createDirectories(earlier)
+                Files.writeString(earlier.resolve("1.1.in"), "left")
+                Files.writeString(earlier.resolve("1.3.in"), "left")
                 val recorded = net.egork.chelper.rust.RustDebugRunner.recordRuns(configuration, workspace, "1", null, tools)
-                assertEquals("$what: what the runs were sent", strings(runs.asJsonArray), recorded.map { text(it.toFile()) })
-                assertEquals(what, (1..recorded.size).map { "1.$it.in" }, recorded.map { it.fileName.toString() })
-                Files.deleteIfExists(stale)
+                assertEquals("$what: what the runs were sent\n${recorded.text}", strings(runs.asJsonArray), recorded.inputs.map { text(it.toFile()) })
+                val kept = Files.list(all).use { it.toList() }
+                assertEquals("$what: one directory, of this Debug", listOf(recorded.inputs[0].parent), kept)
+                assertEquals(what, (1..recorded.inputs.size).map { "1.$it.in" },
+                    Files.list(kept[0]).use { files -> files.map { it.fileName.toString() }.sorted().toList() })
+                // the console of a run starts with what it reads; the answer of the test is said to the run that prints it
+                recorded.inputs.forEachIndexed { index, input ->
+                    val checked = net.egork.chelper.rust.RustDebugRunner.isChecked(index, recorded.inputs.size)
+                    assertEquals(what, index == 1, checked)
+                    val header = net.egork.chelper.rust.RustDebugRunner.runHeader(workspace, task!!, "1", input, index + 1, checked)
+                    assertTrue("$what: $header", header.startsWith("Test 1, run ${index + 1}\nInput:\n" + text(input.toFile()).trimEnd() + "\n"))
+                    assertEquals("$what: $header", checked && File(tests, "1.ans").exists(), header.contains("\nExpected:\n"))
+                    assertTrue("$what: $header", header.endsWith("\nOutput:\n"))
+                }
+                com.intellij.openapi.util.io.FileUtil.delete(all.toFile())
             }
         }
         kept(language, tools, workspace, section.getAsJsonObject("kept"))

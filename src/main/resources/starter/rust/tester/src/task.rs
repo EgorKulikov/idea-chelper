@@ -257,6 +257,16 @@ impl Task {
         self.tests.join(format!("{test}.out"))
     }
 
+    /// The name of the test whose input the file is: the name of the file less the extension of an
+    /// input, or less its last extension if it has another.
+    pub fn test_of(&self, input: &Path) -> String {
+        let file = input.file_name().unwrap_or_default().to_string_lossy();
+        match file.strip_suffix(&self.input_extension) {
+            Some(name) if !name.is_empty() => name.to_string(),
+            _ => input.file_stem().unwrap_or_default().to_string_lossy().into_owned(),
+        }
+    }
+
     pub fn test_names(&self) -> Vec<String> {
         let mut names = Vec::new();
         for entry in std::fs::read_dir(&self.tests).into_iter().flatten().flatten() {

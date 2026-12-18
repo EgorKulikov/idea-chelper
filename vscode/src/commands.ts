@@ -440,15 +440,97 @@ export function debugConfiguration(workspace: Workspace, task: string, test: str
 
 /**
  * Where, from the root of the project, the tester leaves what the runs of the solution of a task were sent
- * (it is told to by CHELPER_RUN_INPUTS): a directory git does not look at.
+ * (it is told to by CHELPER_RUN_INPUTS): a directory git does not look at. Every Debug has a directory of
+ * its own there, see [newRecording].
  */
 export function recordDirectory(workspace: Workspace, task: string): string {
     return (workspace.language.id === 'rust' ? 'target' : 'build') + '/chelper_debug/' + task;
 }
 
-/** The file of what a run of the solution was sent on a test, runs counted from 1. */
-export function recordedRun(workspace: Workspace, task: string, test: string, run: number): string {
-    return path.join(workspace.root, ...recordDirectory(workspace, task).split('/'), `${test}.${run}.in`);
+let recordings = 0;
+
+/**
+ * The directory, from the root of the project, a Debug of the task that starts now has what its runs were
+ * sent left in: a new one, so that a Debug that still goes on keeps what it reads. What Debugs before it
+ * left is removed, as far as it lets itself: a file a debugged program still reads may stay.
+ */
+export function newRecording(workspace: Workspace, task: string): string {
+    const all = path.join(workspace.root, ...recordDirectory(workspace, task).split('/'));
+    for (const left of fs.existsSync(all) ? fs.readdirSync(all) : []) {
+        try {
+            fs.rmSync(path.join(all, left), { recursive: true, force: true });
+        } catch {
+            // still read
+        }
+    }
+    return `${recordDirectory(workspace, task)}/${Date.now().toString(36)}_${++recordings}`;
+}
+
+/** The file of what a run of the solution was sent on a test, runs counted from 1, in the directory of a Debug. */
+export function recordedRun(workspace: Workspace, recording: string, test: string, run: number): string {
+    return path.join(workspace.root, ...recording.split('/'), `${test}.${run}.in`);
+}
+
+/** What the runs of the solution were sent on a test, as far as the directory of a Debug has it: the files, in the order of the runs. */
+export function recordedRuns(workspace: Workspace, recording: string, test: string): string[] {
+    const inputs: string[] = [];
+    for (let run = 1; fs.existsSync(recordedRun(workspace, recording, test, run)); run++) {
+        inputs.push(recordedRun(workspace, recording, test, run));
+    }
+    return inputs;
+}
+
+/**
+ * Whether the tester of the project leaves what the runs of a solution were sent when it is told to by
+ * CHELPER_RUN_INPUTS: one of a project whose files are older than that does not.
+ */
+export function leavesRuns(workspace: Workspace): boolean {
+    const source = workspace.language.id === 'cpp' ? ['tools', 'tester.cpp']
+        : workspace.language.id === 'python' ? ['tools', 'chelper.py'] : ['tester', 'src', 'interactive.rs'];
+    try {
+        return fs.readFileSync(path.join(workspace.root, ...source), 'utf8').includes('CHELPER_RUN_INPUTS');
+    } catch {
+        return false;
+    }
+}
+
+/** A debug session that was asked for: whether it started, and how what it debugged ended once it is over. */
+export interface Debugged {
+    started: PromiseLike<boolean>;
+    over: PromiseLike<{ code: number | undefined }>;
+}
+
+/**
+ * Debugs the runs of a solution one after the other: the next one starts when the one before has ended
+ * with 0, one that failed or was stopped is the last. Resolves to whether the first session started; what
+ * comes after it goes on by itself.
+ *
+ * @param start starts the session of the run of that index
+ * @param replaced whether another Debug has taken the place of this one, which starts no session then
+ * @param last is told the run after which no other was debugged though there was one, and how it ended
+ */
+export async function debugOneByOne(runs: number, start: (index: number) => Debugged, replaced: () => boolean,
+                                    last: (index: number, code: number | undefined) => void): Promise<boolean> {
+    const first = start(0);
+    void (async () => {
+        let run = first;
+        for (let index = 1; index < runs; index++) {
+            if (!await run.started) {
+                return;
+            }
+            const { code } = await run.over;
+            if (replaced()) {
+                return;
+            }
+            if (code !== 0) {
+                last(index - 1, code);
+                return;
+            }
+            run = start(index);
+        }
+        await run.started;
+    })().catch(() => undefined);
+    return await first.started;
 }
 
 /** What builds the program of a C++ task for the debugger, in the debug build of the project. */

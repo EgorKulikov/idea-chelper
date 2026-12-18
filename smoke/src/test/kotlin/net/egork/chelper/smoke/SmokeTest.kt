@@ -465,10 +465,10 @@ class SmokeTest {
             val main = root.resolve(language.main)
             val line = main.readText().lines().indexOf(language.breakpointText)
             val debugger = driver.service<DebuggerManagerRef>(project)
-            act("Debug")
-            for (run in 1..2) {
-                val name = "$task (debug, run $run)"
-                fun session() = debugger.getDebugSessions().firstOrNull { it.getSessionName() == name }
+            assertTrue(line >= 0, "the line the breakpoint is on is in ${language.main}")
+            fun session(run: Int) = debugger.getDebugSessions().firstOrNull { it.getSessionName() == "$task (debug, run $run)" }
+            /** The session of the run stops at the line. */
+            fun awaitRun(run: Int) {
                 try {
                     // (before the first run the task is run by its tester, which builds it)
                     await("run $run to stop at ${language.main}:${line + 1}", 10.minutes) {
@@ -478,12 +478,12 @@ class SmokeTest {
                         }
                         // what the plugin says when the runs cannot be debugged one by one, and when a session cannot be started
                         val refused = driver.getNotifications(project).filter {
-                            it.getGroupId() == "Execution" || "could not be had" in it.getContent() || "Could not debug" in it.getContent()
+                            it.getGroupId() == "Execution" || "as it is" in it.getContent() || "Could not debug" in it.getContent()
                         }
                         if (refused.isNotEmpty()) {
                             throw AssertionError("Debug said: " + refused.joinToString { "${it.getTitle()} ${it.getContent()}" })
                         }
-                        session()?.getCurrentPosition() != null
+                        session(run)?.getCurrentPosition() != null
                     }
                 } catch (e: AssertionError) {
                     val sessions = debugger.getDebugSessions().joinToString { it.getSessionName() + (if (it.isStopped()) " (stopped)" else "") }
@@ -492,22 +492,33 @@ class SmokeTest {
                     }
                     throw AssertionError("${e.message}\ndebug sessions: [$sessions]\nruns: [$runs]", e)
                 }
-                assertEquals(line, session()!!.getCurrentPosition()!!.getLine(), "the line run $run stopped at (from 0)")
-                if (run == 1) {
-                    // gone through to its end: the next run is debugged once this one has ended well
-                    await("run 1 to end", 2.minutes) {
-                        val current = session()
-                        if (current != null && current.isSuspended()) {
-                            driver.withContext(OnDispatcher.EDT) { current.resume() }
-                        }
-                        current == null
-                    }
-                } else {
-                    val last = session()!!
-                    driver.withContext(OnDispatcher.EDT) { last.stop() }
-                    await("the debug session to end", 2.minutes) { debugger.getDebugSessions().isEmpty() }
-                }
+                assertEquals(line, session(run)!!.getCurrentPosition()!!.getLine(), "the line run $run stopped at (from 0)")
             }
+            fun stop(run: Int) {
+                val current = session(run)!!
+                driver.withContext(OnDispatcher.EDT) { current.stop() }
+                await("the debug session to end", 2.minutes) { debugger.getDebugSessions().isEmpty() }
+            }
+            // a first run that is stopped is the last: the second is not debugged
+            act("Debug")
+            awaitRun(1)
+            stop(1)
+            // (no session is the proof here, and one that were started would be there by now)
+            Thread.sleep(15_000)
+            assertTrue(debugger.getDebugSessions().isEmpty(), "no run is debugged after one that was stopped: " +
+                debugger.getDebugSessions().joinToString { it.getSessionName() })
+            // and one that ends well is followed by the second
+            act("Debug")
+            awaitRun(1)
+            await("run 1 to end", 2.minutes) {
+                val current = session(1)
+                if (current != null && current.isSuspended()) {
+                    driver.withContext(OnDispatcher.EDT) { current.resume() }
+                }
+                current == null
+            }
+            awaitRun(2)
+            stop(2)
             ok("Debug of a run twice task debugged its two runs, one after the other")
         }
 

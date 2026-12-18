@@ -67,8 +67,8 @@ What the IDE asks for comes through the environment:
     CHELPER_TEAMCITY    tests are also reported as TeamCity service messages (a test tree)
     CHELPER_TESTS       the names of the tests to run, comma separated; all without it
     CHELPER_SKIP_TESTS  the names of the tests that are switched off
-    CHELPER_RUN_INPUTS  a directory: what an interactor sent every run of the solution on a test is left
-                        there, as <test>.<run>.in. A debugger, which starts the solution by itself,
+    CHELPER_RUN_INPUTS  a directory, from where the tool is started: what an interactor sent every run
+                        of the solution on a test is left there, as <test>.<run>.in. A debugger, which starts the solution by itself,
                         gives it that: Debug of a run twice task runs the test this way first, and then
                         debugs one run after the other
     CHELPER_STRESS      generate tests until one fails, and keep that one as a test
@@ -1613,11 +1613,17 @@ class Dialogue:
         def forward(data):
             echo.add(data)
             if self.record:
+                kept = "%s%d.in" % (self.record, self.runs[-1].number)
                 try:
-                    with open("%s%d.in" % (self.record, self.runs[-1].number), "ab") as kept:
-                        kept.write(data)
+                    with open(kept, "ab") as file:
+                        file.write(data)
                 except OSError:
+                    # one that could not be written is not left half written: no run after it is kept either
                     self.record = None
+                    try:
+                        os.remove(kept)
+                    except OSError:
+                        pass
             send(self.runs[-1].solution.stdin, data)
 
         pending = b""
@@ -1929,7 +1935,11 @@ def run_dialogue(task, input, answer, output, solution=None):
     if os.environ.get("CHELPER_RUN_INPUTS"):
         try:
             os.makedirs(os.environ["CHELPER_RUN_INPUTS"], exist_ok=True)
-            record = os.path.join(os.environ["CHELPER_RUN_INPUTS"], Path(input).stem + ".")
+            # the test is named as its file is, less the extension of an input
+            file, extension = Path(input).name, task.settings.input_extension
+            test = file[:-len(extension)] if extension and file.endswith(extension) and len(file) > len(extension) \
+                else Path(input).stem
+            record = os.path.join(os.environ["CHELPER_RUN_INPUTS"], test + ".")
         except OSError:
             pass
     verdict = Dialogue(task, interactor, last_run if twice else None, solution, twice, record).wait()
@@ -4407,6 +4417,10 @@ def action_run(settings, name):
         task.close()
 
 
+# What the name of the file a debugged run leaves at its end has after the name of the file it read.
+ENDED = ".ended"
+
+
 def action_debug(settings, name, test, given=None):
     """The solution run as the program itself, in this process and not in one of its own, so that a
     debugger that was started on this tool is in it. It reads the test, if one is named; or the file
@@ -4422,7 +4436,28 @@ def action_debug(settings, name, test, given=None):
         sys.stdin = open(given, "r", encoding="utf-8")
     elif test is not None:
         sys.stdin = open(task.tests / (test + settings.input_extension), "r", encoding="utf-8")
-    runpy.run_path(str(task.main), run_name="__main__")
+    if given is not None or test is not None:
+        # a solution that reads the input by its number, and not through sys.stdin, reads the same
+        try:
+            os.dup2(sys.stdin.fileno(), 0)
+        except (OSError, ValueError):
+            pass
+    # A run that was given what it reads says that it came to its end, with a file by that one: a debugger
+    # that is told to stop it may end this process with 0 as well, and the run after it is not for it then.
+    ended = None if given is None else str(given) + ENDED
+    if ended:
+        try:
+            os.remove(ended)
+        except OSError:
+            pass
+    try:
+        runpy.run_path(str(task.main), run_name="__main__")
+    except SystemExit as exit:
+        if ended and exit.code in (None, 0):
+            open(ended, "w").close()
+        raise
+    if ended:
+        open(ended, "w").close()
     return True
 
 

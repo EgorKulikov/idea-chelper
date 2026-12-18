@@ -134,6 +134,12 @@ class PythonTaskTest : JavaCodeInsightFixtureTestCase() {
             com.intellij.util.execution.ParametersListUtil.parse(RustDebugRunner.pythonOptions(workspace, "a_sum", "1", sent)["PARAMETERS"]!!))
         assertEquals("build/chelper_debug/a_sum", RustDebugRunner.recordDirectory(workspace, "a_sum"))
         assertFalse(RustDebugRunner.runsApart(configuration, workspace))
+        // the run after one that ended with 0 is debugged, and none after one that failed or told no exit code
+        assertEquals(listOf(true, false, false, false), listOf(0, 1, -1, null).map { RustDebugRunner.follows(it) })
+        // the answer of the test is said to the second of two runs: not to a first that was the only one
+        assertEquals(listOf(false, true, false), listOf(0 to 2, 1 to 2, 0 to 1).map { RustDebugRunner.isChecked(it.first, it.second) })
+        assertEquals("b\nc", RustDebugRunner.tail("a\r\n".repeat(20) + "\u001B[31mb\u001B[0m\r\nc\r\n\r\n").lines().takeLast(2).joinToString("\n"))
+        assertTrue(RustDebugRunner.leavesRuns(workspace))
         // a project whose tool is older is debugged as a script, the IDE giving it the test
         val tool = File(root, "tools/chelper.py")
         val current = tool.readText()
@@ -143,6 +149,19 @@ class PythonTaskTest : JavaCodeInsightFixtureTestCase() {
         assertEquals("true", older["REDIRECT_INPUT"])
         assertEquals(File(root, "tasks/a_sum/tests/1.in"), File(older["INPUT_FILE"]!!))
         assertEquals(sent.toFile(), File(RustDebugRunner.pythonOptions(workspace, "a_sum", "1", sent)["INPUT_FILE"]!!))
+        // a debugged run that came to its end has left a file by the one it read; one that was stopped has not
+        val read = java.nio.file.Files.createTempFile("run", ".in")
+        assertFalse(RustDebugRunner.endedItself(workspace, read))
+        java.nio.file.Files.writeString(read.resolveSibling(read.fileName.toString() + ".ended"), "")
+        assertTrue(RustDebugRunner.endedItself(workspace, read))
+        java.nio.file.Files.delete(read.resolveSibling(read.fileName.toString() + ".ended"))
+        // (a tool that leaves no such file is not asked for it)
+        tool.writeText(current.replace("ENDED = \".ended\"", "ENDED = \".over\""))
+        assertTrue(RustDebugRunner.endedItself(workspace, read))
+        java.nio.file.Files.delete(read)
+        // and one whose tool does not leave what the runs were sent is not asked to
+        tool.writeText(current.replace("CHELPER_RUN_INPUTS", "CHELPER_NOTHING"))
+        assertFalse(RustDebugRunner.leavesRuns(workspace))
         tool.writeText(current)
 
         real(workspace)
@@ -343,6 +362,15 @@ class PythonTaskTest : JavaCodeInsightFixtureTestCase() {
 
         // what a debugger is started on: the solution in the process of the tool, reading the test
         assertEquals("3\n1\n", run(workspace.pythonCommand() + listOf("tools/chelper.py", "debug", "a_sum", "1")).replace("\r\n", "\n"))
+        // given a file in the place of the test, it reads that, and says by a file beside it that the solution came to its end
+        val given = File(root, "given.in")
+        given.writeText(File(root, "tasks/a_sum/tests/1.in").readText())
+        File(root, "given.in.ended").writeText("left")
+        assertEquals("3\n1\n", run(workspace.pythonCommand() + listOf("tools/chelper.py", "debug", "a_sum", "1", given.path)).replace("\r\n", "\n"))
+        assertEquals("", File(root, "given.in.ended").readText())
+        assertTrue(RustDebugRunner.endedItself(workspace, given.toPath()))
+        given.delete()
+        File(root, "given.in.ended").delete()
 
         // tests that a program makes are run after the ones in files
         File(root, "tasks/a_sum/extra_tests.py").writeText("import sys\nif len(sys.argv) < 2:\n    print(2)\nelse:\n" +

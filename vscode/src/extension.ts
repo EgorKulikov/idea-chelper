@@ -6,7 +6,7 @@ import { LANGUAGES, Language, PROPERTIES_ENCODING, SETTINGS_FILE, Settings, Work
 import { Properties } from './properties';
 import * as tasks from './tasks';
 import * as starter from './starter';
-import { JUDGES, Judge, SESSIONS, SUBMITTER_SITES, debugBuildCommand, debugConfiguration, recordDirectory, recordedRun, fromRoot, kill, runCommand, submissionCommand, submissionCopy,
+import { JUDGES, Judge, SESSIONS, SUBMITTER_SITES, debugBuildCommand, Debugged, debugConfiguration, debugOneByOne, leavesRuns, newRecording, recordedRuns, fromRoot, kill, runCommand, submissionCommand, submissionCopy,
     submissionPlace, judgesFor, loginCommand, sessionsAreTracked, submitterCommand, submitterRefusal, testerEnvironment, testsCommand, writtenSince } from './commands';
 import { Listener } from './listener';
 import { DRAIN, Failure, Testing } from './testing';
@@ -830,103 +830,123 @@ async function debug(task?: string, test?: string | null): Promise<boolean> {
     const root = vscode.workspace.workspaceFolders?.find(candidate => candidate.uri.fsPath === workspace.root);
     const alone = workspace.language.id !== 'rust' || workspace.processTester;
     if (test !== null && alone && tasks.interaction(workspace, task).interaction === 'RUN_TWICE') {
-        // The solution is debugged by itself, and reads what the tester would have sent it: the tester runs
-        // the test first, leaving what every run was sent, and the runs are debugged one after the other.
-        const inputs = await recordRuns(workspace, task, test);
-        if (inputs === null) {
-            return false;
+        const named: string = task, on: string = test;
+        // one Debug of a task at a time: a later one takes the place of the one before, which starts no session any more
+        const chain = {};
+        chains.set(workspace.root + '\n' + named, chain);
+        const replaced = () => chains.get(workspace.root + '\n' + named) !== chain;
+        if (!leavesRuns(workspace)) {
+            vscode.window.showWarningMessage(`${named} is debugged reading test ${on} as it is, and not what each of its runs is sent: ` +
+                'the files of the project are older than this extension. CHelper: Update Project Files brings them up to date.');
+        } else {
+            // The solution is debugged by itself, and reads what the tester would have sent it: the tester runs
+            // the test first, leaving what every run was sent, and the runs are debugged one after the other.
+            const recorded = await recordRuns(workspace, named, on);
+            if (recorded === null || replaced()) {
+                return false;
+            }
+            if (recorded.inputs.length > 0) {
+                const configurations = recorded.inputs.map((input, index) =>
+                    debugConfiguration(workspace, named, on, lldb, process.platform, input, index + 1) as unknown as vscode.DebugConfiguration);
+                return await debugOneByOne(configurations.length, index => debugged(root, configurations[index]), replaced, (index, code) =>
+                    vscode.window.showInformationMessage(`Run ${index + 1} of ${named} ended with ${code ?? 'no exit code'}: run ${index + 2} is not debugged.`));
+            }
+            output.appendLine(plain(recorded.text));
+            vscode.window.showWarningMessage(`The run of ${named} on test ${on} left nothing of what its runs read` +
+                (recorded.code === 0 ? '' : ` (it ended with ${recorded.code ?? 'no exit code'})`) +
+                ': the solution is debugged reading the test as it is. What the run printed is in the output of CHelper.');
         }
-        if (inputs.length > 0) {
-            const configurations = inputs.map((input, index) =>
-                debugConfiguration(workspace, task!, test!, lldb, process.platform, input, index + 1) as unknown as vscode.DebugConfiguration);
-            const first = debugged(root, configurations[0]);
-            // the next run is debugged once the one before it has ended with 0: one that failed, or was stopped, is the last
-            void (async () => {
-                let run = first;
-                for (let index = 1; index < configurations.length; index++) {
-                    if ((await run).code !== 0) {
-                        return;
-                    }
-                    run = debugged(root, configurations[index]);
-                    if (!await run.started) {
-                        return;
-                    }
-                }
-            })();
-            return await first.started;
-        }
-        vscode.window.showWarningMessage(`What the runs of ${task} read on test ${test} could not be had: the solution is debugged ` +
-            'reading the test as it is. (A project whose files are older than this extension needs CHelper: Update Project Files.)');
     }
     return await vscode.debug.startDebugging(root, debugConfiguration(workspace, task, test, lldb) as unknown as vscode.DebugConfiguration);
 }
 
+/** The Debugs of run twice tasks that go on, by project and task: what is there for a task is the latest. */
+const chains = new Map<string, object>();
+
 /**
- * Runs the task on the test, with the tester, to have what every run of the solution is sent: the files,
- * in the order of the runs. None if the tester of the project does not leave them or the task could not be
- * run, fewer than there are runs if a run failed; null if the run was cancelled.
+ * Runs the task on the test, with the tester, in the build that is debugged, to have what every run of the
+ * solution is sent: the files, in the order of the runs, in a directory of this Debug, and how the run
+ * ended. No files if the task could not be run, fewer than there are runs if a run failed; null if the run
+ * was cancelled.
  */
-async function recordRuns(workspace: Workspace, task: string, test: string): Promise<string[] | null> {
-    const file = (run: number) => recordedRun(workspace, task, test, run);
-    // what an earlier run left is not what this one reads
-    const directory = path.dirname(file(1));
-    for (const left of fs.existsSync(directory) ? fs.readdirSync(directory) : []) {
-        if (left.startsWith(test + '.') && /^[0-9]+\.in$/.test(left.slice(test.length + 1))) {
-            fs.rmSync(path.join(directory, left), { force: true });
-        }
-    }
+async function recordRuns(workspace: Workspace, task: string, test: string):
+    Promise<{ inputs: string[]; code: number | null; text: string } | null> {
+    const recording = newRecording(workspace, task);
     let cancelled = false;
-    await execute(workspace, `Running ${task} on test ${test} for what its runs read`,
-        runCommand(workspace, task, tasks.load(workspace, task)),
-        { CHELPER_TESTS: test, CHELPER_RUN_INPUTS: recordDirectory(workspace, task) }, () => cancelled = true);
+    const ran = await execute(workspace, `Running ${task} on test ${test} for what its runs read`,
+        runCommand(workspace, task, tasks.load(workspace, task), false),
+        { CHELPER_TESTS: test, CHELPER_RUN_INPUTS: recording }, () => cancelled = true);
     if (cancelled) {
         return null;
     }
-    const inputs: string[] = [];
-    for (let run = 1; fs.existsSync(file(run)); run++) {
-        inputs.push(file(run));
-    }
-    return inputs;
+    return { inputs: recordedRuns(workspace, recording, test), code: ran.code, text: ran.text };
 }
 
+/** The debug sessions that are those of a [debugged] each: no two take the same one, alike as their names are. */
+const taken = new Set<string>();
+
+/** How long the exit code of a program is waited for once its debug session is over: a debugger may tell it last. */
+const EXIT_CODE = 500;
+
 /**
- * Starts a debug session. `started` says whether it did, and the promise itself is over when the session
- * is, with the exit code of the program that was debugged, if the debugger told it.
+ * Starts a debug session. `started` says whether it did, and `over` is over when the session is, with the
+ * exit code of the program that was debugged, if the debugger told it. The session is the first of that
+ * name and kind that starts from here on and is no other's.
  */
-function debugged(root: vscode.WorkspaceFolder | undefined, configuration: vscode.DebugConfiguration):
-    Promise<{ code: number | undefined }> & { started: Thenable<boolean> } {
+function debugged(root: vscode.WorkspaceFolder | undefined, configuration: vscode.DebugConfiguration): Debugged {
     let code: number | undefined;
+    let own: string | undefined;
+    let told: (() => void) | undefined;
     const tracker = vscode.debug.registerDebugAdapterTrackerFactory(configuration.type, {
-        createDebugAdapterTracker: session => session.name !== configuration.name ? undefined : {
-            onDidSendMessage: (message: { type?: string; event?: string; body?: { exitCode?: number } }) => {
-                if (message.type === 'event' && message.event === 'exited') {
-                    code = message.body?.exitCode;
-                }
-            },
+        createDebugAdapterTracker: session => {
+            if (session.name !== configuration.name || session.parentSession !== undefined ||
+                (own !== undefined && own !== session.id) || (own === undefined && taken.has(session.id))) {
+                return undefined;
+            }
+            own = session.id;
+            taken.add(own);
+            return {
+                onDidSendMessage: (message: { type?: string; event?: string; body?: { exitCode?: number } }) => {
+                    if (message.type === 'event' && message.event === 'exited') {
+                        code = message.body?.exitCode;
+                        told?.();
+                    }
+                },
+            };
         },
     });
     const started = vscode.debug.startDebugging(root, configuration);
     const over = new Promise<{ code: number | undefined }>(resolve => {
-        const ended = vscode.debug.onDidTerminateDebugSession(session => {
-            if (session.name === configuration.name) {
-                ended.dispose();
-                tracker.dispose();
-                resolve({ code });
-            }
-        });
-        started.then(did => {
-            if (!did) {
-                ended.dispose();
-                tracker.dispose();
-                resolve({ code: undefined });
-            }
-        }, () => {
+        const done = () => {
             ended.dispose();
             tracker.dispose();
-            resolve({ code: undefined });
+            if (own !== undefined) {
+                taken.delete(own);
+            }
+            resolve({ code });
+        };
+        const ended = vscode.debug.onDidTerminateDebugSession(session => {
+            if (session.id !== own) {
+                return;
+            }
+            if (code !== undefined) {
+                done();
+                return;
+            }
+            const waited = setTimeout(done, EXIT_CODE);
+            told = () => {
+                clearTimeout(waited);
+                done();
+            };
         });
+        // one that did not start is over, and so is one that started as a session that is not known here
+        started.then(did => {
+            if (!did || own === undefined) {
+                done();
+            }
+        }, done);
     });
-    return Object.assign(over, { started });
+    return { started, over };
 }
 
 // ---- the archive ----

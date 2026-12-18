@@ -85,10 +85,14 @@ with a message and leaves it as it is.
   says why.
 - **Debug Task** starts the debugger of the language on the solution with the first test: CodeLLDB for
   Rust, the Python Debugger for Python, CodeLLDB or the C/C++ extension for C++. The runs of a run twice
-  task are debugged one after the other, a session each: the test is run by the tester first, which leaves
+  task (Rust with a tester that is a program, C++, Python) are debugged one after the other, a session each
+  ("CHelper: `<task>`, run 1"): the test is run by the tester first, in the debug build, which leaves
   what every run of the solution is sent (`target/chelper_debug/<task>/` or `build/chelper_debug/<task>/`),
-  the first run reads "first" and the test, and once it has ended with 0 the second one reads what the
-  first printed. A project whose tester is older needs **Update Project Files** for that.
+  the first run reads "first" and the test, and once the debugger says it has ended with 0 the second one
+  reads what the first printed in that run of the tester (not in its debug session). A run that fails or is
+  stopped is the last, and so is one of a Debug that another one of the task replaced. A project whose
+  tester is older needs **Update Project Files** for that; a task with an interactor of another kind is
+  debugged reading the test as it is.
 - **Switch Between Debug and Release Build** is kept per task, in its `task.json` (Rust and C++). A
   `task.json` that cannot be read is not written over: the error says so.
 

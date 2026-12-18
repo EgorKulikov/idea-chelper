@@ -534,6 +534,14 @@ public final class SolutionRunner {
         settled = true;
     }
 
+    /**
+     * The interactor has ended, with an error: what the solution fails with from now on is its being cut
+     * off, and not a failure of its own. One it had failed with before stays.
+     */
+    void interactorGone() {
+        interactorDone = true;
+    }
+
     /** Ends the test: the solution gets the end of input and a little time to finish. */
     void shutdown() {
         interactorDone = true;

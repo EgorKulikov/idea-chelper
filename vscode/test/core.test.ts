@@ -10,7 +10,7 @@ import { Properties } from '../src/properties';
 import { LANGUAGES, Settings, Workspace, isMemoryLimit, language, replaceFile } from '../src/workspace';
 import * as starter from '../src/starter';
 import * as tasks from '../src/tasks';
-import { debugConfiguration, recordDirectory, recordedRun, defaultPython, kill, pythonCommand, runCommand, splitArguments, submissionCommand,
+import { Debugged, debugConfiguration, debugOneByOne, leavesRuns, newRecording, recordDirectory, recordedRun, recordedRuns, defaultPython, kill, pythonCommand, runCommand, splitArguments, submissionCommand,
     submissionCopy, submissionPlace, writtenSince,
     JUDGES, SUBMITTER_SITES, judgeOf, judgesFor, loginCommand, submitterCommand, submitterRefusal, testerEnvironment, testsCommand, testsLeft } from '../src/commands';
 import { Printed, lineReader, parseMessage, plain, storedTest } from '../src/teamcity';
@@ -523,6 +523,68 @@ test('C++: a task, its names, its commands, archive and restore', () => {
     assert.ok(!workspace.hasTask('a_sum'));
 });
 
+test('the runs of a run twice task are debugged one after the other', async () => {
+    // what a session of a run is here: whether it starts, and how the program ends
+    const sessions = (plan: Array<{ starts?: boolean; code?: number }>) => {
+        const asked: number[] = [];
+        const start = (index: number): Debugged => {
+            asked.push(index);
+            return { started: Promise.resolve(plan[index].starts ?? true), over: Promise.resolve({ code: plan[index].code }) };
+        };
+        return { asked, start };
+    };
+    const settled = () => new Promise(resolve => setTimeout(resolve, 20));
+    const stops: Array<[number, number | undefined]> = [];
+    const last = (index: number, code: number | undefined) => void stops.push([index, code]);
+
+    // the second run follows the first that ended with 0
+    let both = sessions([{ code: 0 }, { code: 0 }]);
+    assert.equal(await debugOneByOne(2, both.start, () => false, last), true);
+    await settled();
+    assert.deepEqual([both.asked, stops], [[0, 1], []]);
+    // one that failed is the last, and so is one whose debugger told no exit code, as one that was stopped
+    for (const code of [1, undefined]) {
+        const failed = sessions([{ code }, { code: 0 }]);
+        stops.length = 0;
+        assert.equal(await debugOneByOne(2, failed.start, () => false, last), true);
+        await settled();
+        assert.deepEqual([failed.asked, stops], [[0], [[0, code]]]);
+    }
+    // one that did not start is followed by none, and nothing is said of it: the debugger said it
+    const none = sessions([{ starts: false, code: 0 }, { code: 0 }]);
+    stops.length = 0;
+    assert.equal(await debugOneByOne(2, none.start, () => false, last), false);
+    await settled();
+    assert.deepEqual([none.asked, stops], [[0], []]);
+    // a Debug that another took the place of starts no session any more
+    both = sessions([{ code: 0 }, { code: 0 }]);
+    assert.equal(await debugOneByOne(2, both.start, () => true, last), true);
+    await settled();
+    assert.deepEqual([both.asked, stops], [[0], []]);
+
+    // every Debug has a directory of its own for what the runs were sent; what the ones before left goes
+    const cpp = project('cpp');
+    assert.equal(leavesRuns(cpp), true);
+    const earlier = newRecording(cpp, 'a');
+    assert.match(earlier, /^build\/chelper_debug\/a\/[a-z0-9_]+$/);
+    fs.mkdirSync(path.dirname(recordedRun(cpp, earlier, '1', 1)), { recursive: true });
+    for (const run of [1, 2, 4]) {
+        fs.writeFileSync(recordedRun(cpp, earlier, '1', run), String(run));
+    }
+    // (the runs are those that are there one after the other)
+    assert.deepEqual(recordedRuns(cpp, earlier, '1'), [recordedRun(cpp, earlier, '1', 1), recordedRun(cpp, earlier, '1', 2)]);
+    assert.deepEqual(recordedRuns(cpp, earlier, '2'), []);
+    const later = newRecording(cpp, 'a');
+    assert.notEqual(later, earlier);
+    assert.deepEqual(fs.readdirSync(path.join(cpp.root, 'build', 'chelper_debug', 'a')), []);
+    // a project whose tester is older than that leaves nothing, and is not asked to
+    const tester = path.join(cpp.root, 'tools', 'tester.cpp');
+    fs.writeFileSync(tester, fs.readFileSync(tester, 'utf8').split('CHELPER_RUN_INPUTS').join('CHELPER_NOTHING'));
+    assert.equal(leavesRuns(cpp), false);
+    assert.equal(leavesRuns(project('python')), true);
+    assert.equal(leavesRuns(project('rust')), true);
+});
+
 test('how a task is debugged', () => {
     const cpp = project('cpp');
     const lldb = debugConfiguration(cpp, 'a', '1', true, 'linux');
@@ -543,8 +605,8 @@ test('how a task is debugged', () => {
     // a run of a run twice task reads what the tester left of it, and its session says which run it is
     assert.equal(recordDirectory(cpp, 'a'), 'build/chelper_debug/a');
     assert.equal(recordDirectory(project('rust'), 'a'), 'target/chelper_debug/a');
-    const second = recordedRun(cpp, 'a', '1', 2);
-    assert.equal(second, path.join(cpp.root, 'build', 'chelper_debug', 'a', '1.2.in'));
+    const second = recordedRun(cpp, 'build/chelper_debug/a/x', '1', 2);
+    assert.equal(second, path.join(cpp.root, 'build', 'chelper_debug', 'a', 'x', '1.2.in'));
     const run = debugConfiguration(cpp, 'a', '1', true, 'linux', second, 2);
     assert.deepEqual([run.name, run.stdio], ['CHelper: a, run 2', [second, null, null]]);
     assert.equal(lldb.name, 'CHelper: a');
@@ -779,6 +841,22 @@ test('how a task is interacted with: the choice, and what the tool makes of it',
         const kinds = ran.stdout.split('\n').map(parseMessage).filter(message => message !== null).map(message => message!.kind);
         assert.deepEqual(kinds, ['testSuiteStarted', 'testStarted', 'testFinished', 'testSuiteFinished']);
         assert.equal(fs.readFileSync(path.join(root, 'tasks', 'a_sum', 'tests', '1.out'), 'utf8').replace(/\r/g, ''), '11\n');
+        // Told to, the tool leaves what every run was sent, in the directory it is told and nowhere without
+        // being told; the test is named as the project names it, with an extension of an input that has two dots
+        assert.ok(!fs.existsSync(path.join(root, 'build', 'chelper_debug')), 'nothing was left by the run that was not told to');
+        const tests = path.join(root, 'tasks', 'a_sum', 'tests');
+        fs.renameSync(path.join(tests, '1.in'), path.join(tests, '1.in.txt'));
+        workspace.settings.inputExtension = '.in.txt';
+        workspace.settings.save(root);
+        const recording = newRecording(workspace, 'a_sum');
+        const again = cp.spawnSync(command[0], command.slice(1),
+            { cwd: root, env: { ...process.env, CHELPER_TESTS: '1', CHELPER_RUN_INPUTS: recording }, encoding: 'utf8' });
+        assert.equal(again.status, 0, again.stdout + again.stderr);
+        assert.deepEqual(recordedRuns(workspace, recording, '1').map(file => fs.readFileSync(file, 'utf8').replace(/\r/g, '')),
+            ['first\n5\n', 'second\n10\n'], again.stdout + again.stderr);
+        fs.renameSync(path.join(tests, '1.in.txt'), path.join(tests, '1.in'));
+        workspace.settings.inputExtension = '.in';
+        workspace.settings.save(root);
     }
 
     // a program of the setters instead: its command is in the description, and the part, not written yet, goes

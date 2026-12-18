@@ -54,8 +54,8 @@
 //     CHELPER_TEAMCITY    tests are also reported as TeamCity service messages (a test tree)
 //     CHELPER_TESTS       the names of the tests to run, comma separated; all without it
 //     CHELPER_SKIP_TESTS  the names of the tests that are switched off
-//     CHELPER_RUN_INPUTS  a directory: what an interactor sent every run of the solution on a test
-//                         is left there, as <test>.<run>.in. A debugger, which starts the solution
+//     CHELPER_RUN_INPUTS  a directory, from where the tester is started: what an interactor sent
+//                         every run of the solution on a test is left there, as <test>.<run>.in. A debugger, which starts the solution
 //                         by itself, gives it that: Debug of a run twice task runs the test this
 //                         way first, and then debugs one run after the other
 //     CHELPER_STRESS      generate tests until one fails, and keep that one as a test. Several are
@@ -2626,12 +2626,13 @@ static void from_interactor(Dialogue* dialogue, const std::atomic<bool>* stop) {
     // what the run is sent is kept, if that was asked for: a run that is sent nothing has a file too
     int number = 1;
     std::ofstream recorded;
+    fs::path recorded_file;
     auto record = [&] {
         if (!dialogue->record.empty()) {
             recorded.close();
             recorded.clear();
-            recorded.open(dialogue->record / (dialogue->recorded_test + "." + std::to_string(number) + ".in"),
-                          std::ios::binary | std::ios::trunc);
+            recorded_file = dialogue->record / (dialogue->recorded_test + "." + std::to_string(number) + ".in");
+            recorded.open(recorded_file, std::ios::binary | std::ios::trunc);
         }
     };
     record();
@@ -2643,6 +2644,13 @@ static void from_interactor(Dialogue* dialogue, const std::atomic<bool>* stop) {
         if (recorded.is_open()) {
             recorded.write(sent.data(), static_cast<std::streamsize>(sent.size()));
             recorded.flush();
+            if (!recorded) {
+                // one that could not be written is not left half written: no run after it is kept either
+                std::error_code ignored;
+                recorded.close();
+                fs::remove(recorded_file, ignored);
+                dialogue->record.clear();
+            }
         }
         Handle to;
         {
@@ -2771,7 +2779,11 @@ static Verdict run_interactor(const Task& task, const fs::path& input, const fs:
         std::error_code ignored;
         dialogue.record = fs::path(directory);
         fs::create_directories(dialogue.record, ignored);
-        dialogue.recorded_test = input.stem().string();
+        // the test is named as its file is, less the extension of an input
+        const std::string file = input.filename().string(), &extension = task.layout.input;
+        dialogue.recorded_test = file.size() > extension.size() && !extension.empty() &&
+                file.compare(file.size() - extension.size(), extension.size(), extension) == 0
+            ? file.substr(0, file.size() - extension.size()) : input.stem().string();
     }
     std::unique_ptr<Process> solution;
     std::unique_ptr<Run> run;

@@ -87,8 +87,8 @@
 //                         commas: they are run as they are, and nothing is built
 //     CHELPER_BUILT       the IDE has built the task and shown the build: a build here, if there
 //                         is one after all, is not shown again
-//     CHELPER_RUN_INPUTS  a directory: what an interactor sent every run of the solution on a
-//                         test is left there, as <test>.<run>.in. A debugger, which starts the
+//     CHELPER_RUN_INPUTS  a directory, from where the tester is started: what an interactor sent
+//                         every run of the solution on a test is left there, as <test>.<run>.in. A debugger, which starts the
 //                         solution by itself, gives it that: Debug of a run twice task runs the
 //                         test this way first, and then debugs one run after the other
 //

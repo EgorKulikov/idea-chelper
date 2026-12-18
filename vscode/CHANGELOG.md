@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- **Debug Task** on a run twice task debugs its runs one after the other, each reading what the part
+- **Debug Task** on a run twice task (Rust with a tester that is a program, C++, Python) debugs its runs one after the other, each reading what the part
   `run_twice` sends it; it used to give the solution the test as it is, which a solution takes for its
   second run. (The tester has to leave what the runs are sent: **Update Project Files** in a project that
   was set up before.)

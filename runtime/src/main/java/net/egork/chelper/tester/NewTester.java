@@ -272,20 +272,36 @@ public class NewTester {
         runner.setExternalCommand(task.externalInteractor);
         long time = System.currentTimeMillis();
         Verdict verdict;
+        Interactor interactor = null;
         try {
             // tasks from before interactors became an interface name the old default class
-            Interactor interactor = interactorClass == null || interactorClass == Interactor.class
+            interactor = interactorClass == null || interactorClass == Interactor.class
                     ? new StdinInteractor() : (Interactor) interactorClass.getConstructor().newInstance();
-            verdict = interactor.interact(test.input, test.output, runner);
-            if (verdict == null) {
-                verdict = Verdict.UNDECIDED;
+        } catch (ReflectiveOperationException | ClassCastException | LinkageError e) {
+            // nothing the solution did: there is no interactor to say what it did
+            System.out.println(bad("The interactor could not be created:"));
+            e.printStackTrace(System.out);
+        }
+        try {
+            if (interactor == null) {
+                verdict = new Verdict(Verdict.VerdictType.RTE, "no interactor");
+            } else {
+                verdict = interactor.interact(test.input, test.output, runner);
+                if (verdict == null) {
+                    verdict = Verdict.UNDECIDED;
+                }
             }
         } catch (SolutionRunner.RunDidNotEnd e) {
             // the next run was asked for, and the one before it makes nothing of the end of its input
             verdict = new Verdict(Verdict.VerdictType.RTE, e.getMessage());
         } catch (Throwable e) {
-            // usually the consequence of the solution having crashed, which is then what gets reported
-            if (runner.failure() == null) {
+            // Usually the consequence of the solution having crashed, which is then what gets reported:
+            // a solution that had failed by now is a runtime error, and one that fails from here on was
+            // cut off by an interactor that is gone, which decides it at this point and not while the
+            // stack trace is printed.
+            Throwable failed = runner.failure();
+            runner.interactorGone();
+            if (failed == null) {
                 System.out.println(bad("The interactor failed:"));
                 e.printStackTrace(System.out);
             }

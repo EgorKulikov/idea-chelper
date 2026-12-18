@@ -249,6 +249,9 @@ class TaskAInteractor : Interactor {
 }
 ```
 
+An interactor that throws, on reading something the solution should not have printed, say, is a Wrong
+Answer, with its stack trace before the verdict; if the solution itself threw, that is the Runtime Error.
+
 Ready-made interactions, as classes or as one-line calls on the runner for an interactor of your own:
 
 | Class | Call | What it does |

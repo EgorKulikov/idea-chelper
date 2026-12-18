@@ -311,6 +311,17 @@ class TwoRunsInteractor : Interactor {
     }
 }
 
+/** Reads a number from the solution, and throws on anything else. */
+class NumberInteractor : Interactor {
+    override fun interact(input: String, expected: String?, runner: SolutionRunner): Verdict {
+        val solution = runner.run()
+        solution.toSolution.write(input.toByteArray())
+        solution.toSolution.close()
+        BufferedReader(InputStreamReader(solution.fromSolution)).readLine().trim().toInt()
+        return Verdict.OK
+    }
+}
+
 class FirstOnlyInteractor : Interactor {
     override fun interact(input: String, expected: String?, runner: SolutionRunner): Verdict =
         runner.runTwice(input, expected, false)
@@ -1037,6 +1048,21 @@ sys.exit(0 if sys.stdin.readline().strip() == open(sys.argv[1][9:]).read().strip
         external(DoubleTask::class.java, "python3 tool.py {input} {sol\"\"ution}", mapOf("tool.py" to tool), Test("21\n", null)) { ok, output, _ ->
             assertTrue(output, ok)
             assertTrue(output, output.lines().contains("accepted"))
+        }
+    }
+
+    fun testInteractorThatThrowsIsAWrongAnswer() {
+        // the solution printed what the interactor makes nothing of
+        interacted(LineTask::class.java, NumberInteractor::class.java, null, mapOf(), Test("5\n", null)) { ok, output, _ ->
+            assertFalse(output, ok)
+            assertTrue(output, output.contains("The interactor failed:"))
+            assertTrue(output, output.contains("Wrong Answer (interactor: NumberFormatException)"))
+        }
+        // a solution that threw is a runtime error, whatever the interactor then made of it
+        interacted(CrashTask::class.java, NumberInteractor::class.java, null, mapOf(), Test("5\n", null)) { ok, output, _ ->
+            assertFalse(output, ok)
+            assertFalse(output, output.contains("The interactor failed:"))
+            assertTrue(output, output.contains("RunTime Error (IllegalStateException)"))
         }
     }
 

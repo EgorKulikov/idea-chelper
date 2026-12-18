@@ -289,7 +289,9 @@ public class NewTester {
                 System.out.println(bad("The interactor failed:"));
                 e.printStackTrace(System.out);
             }
-            verdict = new Verdict(Verdict.VerdictType.RTE, "interactor: " + e.getClass().getSimpleName());
+            // an interactor that could not make sense of what the solution printed, as a rule: it is the
+            // solution that is wrong, as with an interactor that is a program and ends with an error
+            verdict = new Verdict(Verdict.VerdictType.WA, "interactor: " + e.getClass().getSimpleName());
         }
         runner.shutdown();
         time = System.currentTimeMillis() - time;

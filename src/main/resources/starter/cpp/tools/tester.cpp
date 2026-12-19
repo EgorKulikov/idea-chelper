@@ -2726,16 +2726,19 @@ static void from_interactor(Dialogue* dialogue, const std::atomic<bool>* stop) {
             dialogue->next_asked = true;
             dialogue->changed.notify_all();
             dialogue->changed.wait(lock, [&] { return !dialogue->next_asked || dialogue->stopped; });
-            if (!dialogue->next_asked) {
-                // the next run was started, and has a file whatever became of it since
+            // the next run was started, and has a file whatever became of it since
+            const bool next = !dialogue->next_asked, stopped = dialogue->stopped;
+            if (stopped) {
+                dialogue->interactor_silent = true;
+            }
+            lock.unlock();
+            if (next) {
                 number++;
                 record();
             }
-            if (dialogue->stopped) {
-                dialogue->interactor_silent = true;
+            if (stopped) {
                 return;
             }
-            lock.unlock();
         }
         send();
     }

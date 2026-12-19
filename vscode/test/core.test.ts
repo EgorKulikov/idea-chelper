@@ -578,6 +578,18 @@ test('the runs of a run twice task are debugged one after the other', async () =
     end({ code: 0 });
     await settled();
     assert.deepEqual([going, errors.map(String)], [[0, 1], ['Error: no debugger']]);
+    // a first run whose start goes wrong is told to the one who asked for it, and to nobody twice
+    const told: unknown[] = [];
+    await assert.rejects(debugOneByOne(2, () => ({ started: Promise.reject(new Error('no debugger')), over: Promise.resolve({ code: undefined }) }),
+        () => false, last, error => told.push(error)), /no debugger/);
+    await settled();
+    assert.deepEqual(told, []);
+    // a directory of what the runs read that cannot be read has nothing earlier in it
+    const blocked = project('cpp');
+    fs.mkdirSync(path.join(blocked.root, 'build', 'chelper_debug'), { recursive: true });
+    fs.writeFileSync(path.join(blocked.root, 'build', 'chelper_debug', 'a'), 'in the way');
+    assert.match(newRecording(blocked, 'a'), /^build\/chelper_debug\/a\/[a-z0-9_]+$/);
+
     // when no session of the runs is there any more, and none is to come, that is told: after the last one is over
     let endLast: (result: { code: number | undefined }) => void = () => undefined;
     let done = 0;

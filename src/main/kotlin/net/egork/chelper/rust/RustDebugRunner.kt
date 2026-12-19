@@ -66,7 +66,11 @@ class RustDebugRunner : ProgramRunner<RunnerSettings> {
         // by task. The one before starts no session any more.
         val chain = Chain(project) { chains(project).remove(task, it) }
         val before = chains(project).put(task, chain)
+        chain.previous = before
         before?.end()
+        // (what is said of the task is text, and a notification takes it for HTML)
+        val shown = com.intellij.openapi.util.text.StringUtil.escapeXmlEntities("$task on test $test")
+        val named = com.intellij.openapi.util.text.StringUtil.escapeXmlEntities(task)
         object : com.intellij.openapi.progress.Task.Backgroundable(project, "Running $task on test $test for what its runs read", true) {
             private var recorded = Recorded(emptyList(), 0, "")
             private var headers = emptyList<String>()
@@ -78,10 +82,16 @@ class RustDebugRunner : ProgramRunner<RunnerSettings> {
             override fun run(indicator: com.intellij.openapi.progress.ProgressIndicator) {
                 chain.indicator = indicator
                 try {
-                    // the run of the Debug before this one is over first: the two would build the same task
-                    while (before != null && !before.recorded.await(200, java.util.concurrent.TimeUnit.MILLISECONDS)) {
-                        indicator.checkCanceled()
+                    // The runs of the Debugs before this one are over first: the two would build the same
+                    // task. Every one of them, also where the one right before this was itself still waiting.
+                    var earlier = chain.previous
+                    while (earlier != null) {
+                        while (!earlier.recorded.await(200, java.util.concurrent.TimeUnit.MILLISECONDS)) {
+                            indicator.checkCanceled()
+                        }
+                        earlier = earlier.previous
                     }
+                    chain.previous = null
                     if (chain.over) {
                         indicator.cancel()
                     }
@@ -91,7 +101,12 @@ class RustDebugRunner : ProgramRunner<RunnerSettings> {
                         return
                     }
                     marks = marksEnd(workspace)
-                    recorded = recordRuns(configuration, workspace, test, indicator, emptyMap()) { chain.keep(it) }
+                    recorded = try {
+                        recordRuns(configuration, workspace, test, indicator, emptyMap()) { chain.keep(it) }
+                    } catch (e: ExecutionException) {
+                        // what runs the task could not be started: the debugger may fare better with what it starts
+                        Recorded(emptyList(), -1, e.message ?: e.javaClass.simpleName)
+                    }
                     // a run that was cancelled is not followed by a debug session
                     indicator.checkCanceled()
                     // (what the consoles start with is read here, and not where the sessions are started)
@@ -115,29 +130,74 @@ class RustDebugRunner : ProgramRunner<RunnerSettings> {
                     "<br><br>" + com.intellij.openapi.util.text.StringUtil.escapeXmlEntities(tail(recorded.text)).replace("\n", "<br>")
                 if (older) {
                     chain.end()
-                    warn(project, "$task is debugged reading test $test as it is, and not what each of its runs is sent: " +
-                        "the files of the project are older than this plugin. Tools | CHelper | Update Project Files brings them up to date.")
+                    // (said once in a project: it is so for every task of it)
+                    if (project.getUserData(OLDER_SAID) != true) {
+                        project.putUserData(OLDER_SAID, true)
+                        warn(project, "$named is debugged reading its test as it is, and not what each of its runs is sent: " +
+                            "the files of the project are older than this plugin. Tools | CHelper | Update Project Files brings them up to date.")
+                    }
                     asItIs()
                 } else if (recorded.inputs.isEmpty()) {
                     chain.end()
-                    warn(project, "The run of $task on test $test left nothing of what its runs read" +
+                    warn(project, "The run of $shown left nothing of what its runs read" +
                         (if (recorded.exitCode != 0) " (it ended with ${recorded.exitCode})" else "") +
                         ": the solution is debugged reading the test as it is." + printed)
                     asItIs()
                 } else {
                     if (recorded.inputs.size == 1) {
                         // (a first run that failed is the usual reason, and the run says it)
-                        warn(project, "The run of $task on test $test left what only its first run read" +
+                        warn(project, "The run of $shown left what only its first run read" +
                             (if (recorded.exitCode != 0) " (it ended with ${recorded.exitCode})" else "") +
                             ": that run is debugged, and no second one." + printed)
                     }
-                    debugRuns(0)
+                    val inputs = recorded.inputs
+                    val sequence = RunSequence<ExecutionEnvironment>(
+                        inputs.size,
+                        // a copy of what was handed over that its runner made is the same execution
+                        { handed, told -> told.executionId != 0L && handed.executionId == told.executionId },
+                        { index ->
+                            try {
+                                handOver(environment, inputs[index], index + 1, headers[index], test).also { chain.waitFor(it) }
+                            } catch (e: ExecutionException) {
+                                failed(e)
+                                null
+                            }
+                        },
+                        { handed ->
+                            try {
+                                ProgramRunnerUtil.executeConfiguration(handed, false, true)
+                                true
+                            } catch (e: Exception) {
+                                failed(e)
+                                false
+                            }
+                        },
+                        // (How it ended is all that tells a run that was stopped from one that ended: a
+                        // debugger destroys the process of a program that has ended by itself as well.)
+                        { index, code -> after(code, marks, hasEnded(inputs[index])) },
+                        { then -> com.intellij.openapi.application.ApplicationManager.getApplication().invokeLater(then, project.disposed) },
+                        { index, how, code ->
+                            com.intellij.notification.Notification("chelper", "CHelper",
+                                "Run ${index + 1} of $named " +
+                                    (if (how == After.STOPPED) "was stopped, or did not say that it came to its end" else "ended with $code") +
+                                    ": run ${index + 2} is not debugged.",
+                                com.intellij.notification.NotificationType.INFORMATION).notify(project)
+                        },
+                        { chain.release() })
+                    if (chain.follow(sequence)) {
+                        sequence.debug()
+                    }
                 }
             }
 
             override fun onThrowable(error: Throwable) {
                 chain.end()
-                com.intellij.notification.Notification("chelper", "CHelper", "Could not debug $task: ${error.message}",
+                failed(error)
+            }
+
+            private fun failed(error: Throwable) {
+                com.intellij.notification.Notification("chelper", "CHelper",
+                    "Could not debug $named: " + com.intellij.openapi.util.text.StringUtil.escapeXmlEntities(error.message ?: error.javaClass.simpleName),
                     com.intellij.notification.NotificationType.ERROR).notify(project)
             }
 
@@ -146,58 +206,7 @@ class RustDebugRunner : ProgramRunner<RunnerSettings> {
                 try {
                     ProgramRunnerUtil.executeConfiguration(handOver(environment), false, true)
                 } catch (e: Exception) {
-                    onThrowable(e)
-                }
-            }
-
-            /** Debugs the run of that index, and the ones after it once it has ended with 0. */
-            private fun debugRuns(index: Int) {
-                val inputs = recorded.inputs
-                val handed = try {
-                    handOver(environment, inputs[index], index + 1, headers[index], test)
-                } catch (e: ExecutionException) {
-                    onThrowable(e)
-                    return
-                }
-                val more = index + 1 < inputs.size
-                // (the last one is handed to the Debug as well: what it reads is kept until it is over)
-                chain.handed(handed) { code, started ->
-                    if (!more || chain.over) {
-                        // (a run of a Debug that another took the place of is its last)
-                        return@handed
-                    }
-                    if (!started) {
-                        // the debugger has said why
-                        chain.end()
-                        return@handed
-                    }
-                    com.intellij.openapi.application.ApplicationManager.getApplication().invokeLater({
-                        if (chain.over) {
-                            return@invokeLater
-                        }
-                        // (How it ended is all that tells a run that was stopped from one that ended: a
-                        // debugger destroys the process of a program that has ended by itself as well.)
-                        val how = after(code, marks, hasEnded(inputs[index]))
-                        if (how == After.NEXT) {
-                            debugRuns(index + 1)
-                        } else {
-                            chain.end()
-                            com.intellij.notification.Notification("chelper", "CHelper",
-                                "Run ${index + 1} of $task " + (if (how == After.STOPPED) "was stopped" else "ended with $code") +
-                                    ": run ${index + 2} is not debugged.",
-                                com.intellij.notification.NotificationType.INFORMATION).notify(project)
-                        }
-                    }, project.disposed)
-                }
-                if (!more) {
-                    // nothing comes after this one: the Debug is over but for its last session
-                    chain.end()
-                }
-                try {
-                    ProgramRunnerUtil.executeConfiguration(handed, false, true)
-                } catch (e: Exception) {
-                    chain.dropped(handed)
-                    onThrowable(e)
+                    failed(e)
                 }
             }
         }.queue()
@@ -206,7 +215,8 @@ class RustDebugRunner : ProgramRunner<RunnerSettings> {
     /**
      * A Debug of a run twice task, from the run of the test to the last of its sessions. There is one for
      * a task at a time: a later one ends the one before it, which starts no session any more. What the
-     * runs read is kept for as long as a session of it is there, or is still to start.
+     * runs read is kept for as long as a session of it is there, or is still to start. The order of the
+     * runs is the business of its [RunSequence], which this tells what the IDE says of them.
      */
     private class Chain(private val project: com.intellij.openapi.project.Project, private val forget: (Chain) -> Unit) {
         /** Set when no run is started any more. */
@@ -214,84 +224,98 @@ class RustDebugRunner : ProgramRunner<RunnerSettings> {
         @Volatile var indicator: com.intellij.openapi.progress.ProgressIndicator? = null
         /** Down once the run that has what the runs were sent is over, however it ended. */
         val recorded = java.util.concurrent.CountDownLatch(1)
+        /** The Debug this one took the place of, while its run before the sessions may still be going. */
+        @Volatile var previous: Chain? = null
 
-        /** A run that was handed to its debugger and is not over: what is told how it ended, or that it did not start. */
-        private class Run(val environment: ExecutionEnvironment, val ended: (code: Int, started: Boolean) -> Unit)
-
-        private val runs = java.util.concurrent.CopyOnWriteArrayList<Run>()
         private val lock = Any()
+        private var sequence: RunSequence<ExecutionEnvironment>? = null
         private var connection: com.intellij.util.messages.MessageBusConnection? = null
         private var directory: java.nio.file.Path? = null
         private var released = false
+        /** What was handed to the debuggers, and which of it has started. */
+        private val handed = java.util.concurrent.CopyOnWriteArrayList<ExecutionEnvironment>()
+        private val begun: MutableSet<ExecutionEnvironment> = java.util.concurrent.ConcurrentHashMap.newKeySet()
 
         /** The directory with what the runs of this Debug read: it stays until the Debug is over, with its sessions. */
         fun keep(directory: java.nio.file.Path) {
             synchronized(lock) {
+                if (released) {
+                    return
+                }
                 this.directory = directory
-                IN_USE.add(directory)
+                keepRecording(directory)
             }
-            release()
         }
 
         fun end() {
             over = true
             indicator?.cancel()
             forget(this)
-            release()
+            val sequence = synchronized(lock) { sequence }
+            if (sequence != null) {
+                // (it releases this once its runs are over)
+                sequence.end()
+            } else {
+                release()
+            }
         }
 
         /**
-         * A run is about to be started, of that environment: `ended` is told how its program ended, or that
-         * it did not start. The run is known by its environment, or by a copy of it that its runner made,
-         * which has the id of the execution: not by a name, which the run of another Debug has as well.
+         * The runs of this Debug are debugged from now on: the sequence is told how its runs end, and that
+         * one did not start. Not if the Debug is over.
          */
-        fun handed(environment: ExecutionEnvironment, ended: (code: Int, started: Boolean) -> Unit) {
+        fun follow(sequence: RunSequence<ExecutionEnvironment>): Boolean {
             synchronized(lock) {
-                if (connection == null && !released) {
-                    connection = project.messageBus.connect().also {
-                        it.subscribe(com.intellij.execution.ExecutionManager.EXECUTION_TOPIC, object : com.intellij.execution.ExecutionListener {
-                            override fun processNotStarted(executorId: String, env: ExecutionEnvironment) = finished(env, 0, false)
-
-                            override fun processTerminated(executorId: String, env: ExecutionEnvironment,
-                                                           handler: com.intellij.execution.process.ProcessHandler, exitCode: Int) =
-                                finished(env, exitCode, true)
-                        })
+                if (released || over) {
+                    return false
+                }
+                this.sequence = sequence
+                val connection = project.messageBus.connect()
+                this.connection = connection
+                connection.subscribe(com.intellij.execution.ExecutionManager.EXECUTION_TOPIC, object : com.intellij.execution.ExecutionListener {
+                    override fun processStarted(executorId: String, env: ExecutionEnvironment, handler: com.intellij.execution.process.ProcessHandler) {
+                        known(env)?.let { begun.add(it) }
                     }
-                }
-                runs.add(Run(environment, ended))
+
+                    override fun processNotStarted(executorId: String, env: ExecutionEnvironment) = sequence.finished(env, 0, false)
+
+                    override fun processTerminated(executorId: String, env: ExecutionEnvironment,
+                                                   handler: com.intellij.execution.process.ProcessHandler, exitCode: Int) =
+                        sequence.finished(env, exitCode, true)
+                })
+                // (a project that is closed has no run to start any more)
+                com.intellij.openapi.util.Disposer.register(connection) { sequence.end() }
             }
+            return true
         }
 
-        /** The run was not started after all. */
-        fun dropped(environment: ExecutionEnvironment) {
-            runs.removeIf { it.environment === environment }
-            release()
-        }
+        /** What was handed over that the IDE tells of: the environment itself, or a copy of it its runner made. */
+        private fun known(told: ExecutionEnvironment): ExecutionEnvironment? =
+            handed.firstOrNull { it === told } ?: handed.firstOrNull { told.executionId != 0L && it.executionId == told.executionId }
 
-        private fun finished(environment: ExecutionEnvironment, code: Int, started: Boolean) {
-            val run = runs.firstOrNull { it.environment === environment }
-                ?: runs.firstOrNull { environment.executionId != 0L && it.environment.executionId == environment.executionId }
-                ?: return
-            if (runs.remove(run)) {
-                try {
-                    run.ended(code, started)
-                } finally {
-                    release()
+        /** A run was handed to its debugger: one that has not started some minutes later is not waited for. */
+        fun waitFor(environment: ExecutionEnvironment) {
+            handed.add(environment)
+            com.intellij.util.concurrency.AppExecutorUtil.getAppScheduledExecutorService().schedule({
+                if (environment !in begun) {
+                    synchronized(lock) { sequence }?.expired(environment)
                 }
-            }
+            }, WAITED, java.util.concurrent.TimeUnit.MINUTES)
         }
 
-        /** Once the Debug is over and none of its runs is there, it listens no more and what the runs read may go. */
-        private fun release() {
-            synchronized(lock) {
-                if (!over || runs.isNotEmpty() || released) {
+        /** The Debug is over and none of its runs is there: it listens no more, and what the runs read may go. */
+        fun release() {
+            val connection = synchronized(lock) {
+                if (released) {
                     return
                 }
                 released = true
-                connection?.disconnect()
-                connection = null
-                directory?.let { IN_USE.remove(it) }
+                directory?.let { freeRecording(it) }
+                connection.also { connection = null }
             }
+            over = true
+            forget(this)
+            connection?.disconnect()
         }
     }
 
@@ -555,6 +579,19 @@ class RustDebugRunner : ProgramRunner<RunnerSettings> {
         /** The directories of what the runs of the Debugs that go on read: they are not removed. */
         private val IN_USE: MutableSet<java.nio.file.Path> = java.util.concurrent.ConcurrentHashMap.newKeySet()
 
+        /** The directory is read from by a Debug that goes on: [recordRuns] leaves it where it is. */
+        fun keepRecording(directory: java.nio.file.Path) {
+            IN_USE.add(directory)
+        }
+
+        /** No Debug reads from the directory any more: the next [recordRuns] of its task removes it. */
+        fun freeRecording(directory: java.nio.file.Path) {
+            IN_USE.remove(directory)
+        }
+
+        /** Set in a project once it was said that its files are older than what Debug of a run twice task asks for. */
+        private val OLDER_SAID = com.intellij.openapi.util.Key.create<Boolean>("chelper.debug.older")
+
         /**
          * Whether the output of the run of that index is what the test is checked by: the last of the
          * runs, if the first did not fail and there was a second.
@@ -736,6 +773,10 @@ class RustDebugRunner : ProgramRunner<RunnerSettings> {
             val handler = com.intellij.execution.process.CapturingProcessHandler(
                 workspace.commandLine(configuration.cargoCommand(workspace, false), told))
             val output = if (indicator != null) handler.runProcessWithProgressIndicator(indicator) else handler.runProcess()
+            if (!handler.isProcessTerminated) {
+                // one that was cancelled is gone before the next one of the task is started
+                handler.waitFor(5000)
+            }
             val inputs = generateSequence(1) { it + 1 }.map { directory.resolve("$test.$it.in") }
                 .takeWhile { java.nio.file.Files.isRegularFile(it) }.toList()
             return Recorded(inputs, output.exitCode, output.stdout + output.stderr)

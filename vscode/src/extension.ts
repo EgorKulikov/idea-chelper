@@ -884,8 +884,12 @@ async function debug(task?: string, test?: string | null): Promise<boolean> {
             return {};
         }
         if (!leavesRuns(workspace)) {
-            vscode.window.showWarningMessage(`${named} is debugged reading test ${on} as it is, and not what each of its runs is sent: ` +
-                'the files of the project are older than this extension. CHelper: Update Project Files (Tester, Templates) brings them up to date.');
+            // (said once for a project: it is so for every task of it)
+            if (!olderSaid.has(workspace.root)) {
+                olderSaid.add(workspace.root);
+                vscode.window.showWarningMessage(`${named} is debugged reading its test as it is, and not what each of its runs is sent: ` +
+                    'the files of the project are older than this extension. CHelper: Update Project Files (Tester, Templates) brings them up to date.');
+            }
             return {};
         }
         // The solution is debugged by itself, and reads what the tester would have sent it: the tester runs
@@ -897,7 +901,20 @@ async function debug(task?: string, test?: string | null): Promise<boolean> {
         return recorded === null || replaced() ? null : { recorded };
     })();
     chain.prepared = preparing.then(() => undefined, () => undefined);
-    const prepared = await preparing;
+    let prepared: { recorded?: Recorded } | null;
+    try {
+        prepared = await preparing;
+    } catch (error) {
+        over();
+        throw error;
+    }
+    if (prepared !== null && replaced()) {
+        // another Debug of the task has come meanwhile: this one starts no session
+        if (prepared.recorded !== undefined) {
+            used.delete(prepared.recorded.recording);
+        }
+        prepared = null;
+    }
     if (prepared === null) {
         over();
         return false;
@@ -956,6 +973,9 @@ interface Recorded {
     text: string;
 }
 
+/** The projects it was said of that their files are older than what Debug of a run twice task asks for. */
+const olderSaid = new Set<string>();
+
 /** The directories of what the runs of the Debugs that go on read, each with its project before it: they are not removed. */
 const used = new Set<string>();
 
@@ -970,12 +990,18 @@ const chains = new Map<string, Chain>();
  */
 async function recordRuns(workspace: Workspace, task: string, test: string, running: Running): Promise<Recorded | null> {
     const kept = (recording: string) => workspace.root + '\n' + recording;
+    const command = runCommand(workspace, task, tasks.load(workspace, task), false);
     const recording = newRecording(workspace, task, left => used.has(kept(left)));
     used.add(kept(recording));
     let cancelled = false;
-    const ran = await execute(workspace, `Running ${task} on test ${test} for what its runs read`,
-        runCommand(workspace, task, tasks.load(workspace, task), false),
-        { CHELPER_TESTS: test, CHELPER_RUN_INPUTS: recording }, () => cancelled = true, running);
+    let ran: { code: number | null; text: string };
+    try {
+        ran = await execute(workspace, `Running ${task} on test ${test} for what its runs read`, command,
+            { CHELPER_TESTS: test, CHELPER_RUN_INPUTS: recording }, () => cancelled = true, running);
+    } catch (error) {
+        used.delete(kept(recording));
+        throw error;
+    }
     if (cancelled) {
         used.delete(kept(recording));
         return null;
@@ -1003,6 +1029,10 @@ function debugged(root: vscode.WorkspaceFolder | undefined, configuration: vscod
     let own: string | undefined;
     let told: (() => void) | undefined;
     let silent = false;
+    // Whether the program was ending by itself when the debugger was told to end it. One that is told to
+    // while the program goes on was stopped, by the one who debugs it: how it ended then says nothing.
+    let ending = false;
+    let stopped = false;
     const tracker = vscode.debug.registerDebugAdapterTrackerFactory(configuration.type, {
         createDebugAdapterTracker: session => {
             if (session.configuration[LAUNCH] !== launch || session.parentSession !== undefined) {
@@ -1011,9 +1041,17 @@ function debugged(root: vscode.WorkspaceFolder | undefined, configuration: vscod
             own = session.id;
             return {
                 onDidSendMessage: (message: { type?: string; event?: string; body?: { exitCode?: number } }) => {
+                    if (message.type === 'event' && (message.event === 'exited' || message.event === 'terminated')) {
+                        ending = true;
+                    }
                     if (message.type === 'event' && message.event === 'exited') {
                         code = message.body?.exitCode;
                         told?.();
+                    }
+                },
+                onWillReceiveMessage: (message: { type?: string; command?: string }) => {
+                    if (message.type === 'request' && (message.command === 'terminate' || message.command === 'disconnect') && !ending) {
+                        stopped = true;
                     }
                 },
                 // a debugger that is gone tells nothing any more
@@ -1024,18 +1062,25 @@ function debugged(root: vscode.WorkspaceFolder | undefined, configuration: vscod
             };
         },
     });
+    // (the session is known when it starts as well, should its debugger be told of in another way)
+    const beginning = vscode.debug.onDidStartDebugSession(session => {
+        if (session.configuration[LAUNCH] === launch && session.parentSession === undefined) {
+            own = session.id;
+        }
+    });
     const started = vscode.debug.startDebugging(root, { ...configuration, [LAUNCH]: launch });
     const over = new Promise<{ code: number | undefined }>(resolve => {
         const done = () => {
             ended.dispose();
+            beginning.dispose();
             tracker.dispose();
-            resolve({ code });
+            resolve({ code: stopped ? undefined : code });
         };
         const ended = vscode.debug.onDidTerminateDebugSession(session => {
-            if (session.id !== own) {
+            if (session.id !== own && session.configuration[LAUNCH] !== launch) {
                 return;
             }
-            if (code !== undefined || silent) {
+            if (code !== undefined || silent || stopped) {
                 done();
                 return;
             }

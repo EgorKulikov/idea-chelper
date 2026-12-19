@@ -389,6 +389,16 @@ class PythonTaskTest : JavaCodeInsightFixtureTestCase() {
         assertTrue(failed.waitFor() != 0)
         assertFalse(File(root, "given.in.ended").exists())
         assertFalse(RustDebugRunner.hasEnded(given.toPath()))
+        // and one that ends itself with 0 has come to its end as well, while one that ends itself with an error has not
+        val solution = File(root, "tasks/a_sum/main.py")
+        val written = solution.readText()
+        for ((code, ends) in listOf("0" to true, "" to true, "2" to false)) {
+            solution.writeText("import sys\nprint(input())\nsys.exit($code)\n")
+            assertEquals("1\n", run(workspace.pythonCommand() + listOf("tools/chelper.py", "debug", "a_sum", "1", "given.in"), ends).replace("\r\n", "\n"))
+            assertEquals("sys.exit($code)", ends, RustDebugRunner.hasEnded(given.toPath()))
+        }
+        solution.writeText(written)
+        File(root, "given.in.ended").delete()
         given.delete()
 
         // tests that a program makes are run after the ones in files

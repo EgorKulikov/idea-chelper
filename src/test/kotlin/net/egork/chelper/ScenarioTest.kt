@@ -506,6 +506,20 @@ class ScenarioTest : JavaCodeInsightFixtureTestCase() {
                     }
                 }
                 com.intellij.openapi.util.io.FileUtil.delete(all.toFile())
+                // what a Debug that goes on reads from stays when the task is debugged anew, and goes once it does not
+                val first = net.egork.chelper.rust.RustDebugRunner.recordRuns(configuration, workspace, "1", null, tools)
+                val read = first.inputs[0].parent
+                net.egork.chelper.rust.RustDebugRunner.keepRecording(read)
+                try {
+                    val second = net.egork.chelper.rust.RustDebugRunner.recordRuns(configuration, workspace, "1", null, tools)
+                    assertEquals(what, setOf(read, second.inputs[0].parent), Files.list(all).use { it.toList() }.toSet())
+                    assertEquals(what, strings(runs.asJsonArray), first.inputs.map { text(it.toFile()) })
+                } finally {
+                    net.egork.chelper.rust.RustDebugRunner.freeRecording(read)
+                }
+                val third = net.egork.chelper.rust.RustDebugRunner.recordRuns(configuration, workspace, "1", null, tools)
+                assertEquals(what, listOf(third.inputs[0].parent), Files.list(all).use { it.toList() })
+                com.intellij.openapi.util.io.FileUtil.delete(all.toFile())
                 // where nothing can be kept, nothing is, and the run says so: it is a run of the test all the same
                 Files.writeString(all, "in the way")
                 try {

@@ -333,7 +333,10 @@ class BrokenInteractor : Interactor {
 
     companion object {
         init {
-            check(System.getProperty("java.version").isEmpty()) { "nothing to interact with" }
+            // (an error, which comes out of the initializer as it is)
+            if (System.getProperty("java.version") != null) {
+                throw AssertionError("nothing to interact with")
+            }
         }
     }
 }

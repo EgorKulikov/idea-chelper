@@ -1378,6 +1378,8 @@ class Dialogue:
         self.interactor = interactor
         # where what every run is sent is left, if it is: the file of a run is this, its number and ".in"
         self.record = record
+        # the file of the run that is being sent something, if what it is sent is kept
+        self.recording = None
         # the file what a run of the solution prints is kept in: the last run is what is left there
         self.capture = capture
         # how the solution is started: the command, the environment, the directory
@@ -1454,10 +1456,14 @@ class Dialogue:
             command, environment, directory = self.solution
             number = len(self.runs) + 1
             capture = None
+            if self.recording:
+                self.recording.close()
+                self.recording = None
             if self.record:
-                # a run that is sent nothing has a file too
+                # A run that is sent nothing has a file too. It is open for as long as the run is sent
+                # anything, and what is written to it is there at once: nothing is kept back for later.
                 try:
-                    open("%s%d.in" % (self.record, number), "wb").close()
+                    self.recording = open("%s%d.in" % (self.record, number), "wb", buffering=0)
                 except OSError as error:
                     self.record = None
                     print("What run %d is sent could not be kept: %s" % (number, error.strerror or error), file=sys.stderr)
@@ -1469,8 +1475,10 @@ class Dialogue:
             except OSError as error:
                 if capture:
                     capture.close()
-                if self.record:
+                if self.recording:
                     # a run that there was none of has no file
+                    self.recording.close()
+                    self.recording = None
                     try:
                         os.remove("%s%d.in" % (self.record, number))
                     except OSError:
@@ -1622,14 +1630,15 @@ class Dialogue:
 
         def forward(data):
             echo.add(data)
-            if self.record:
-                kept = "%s%d.in" % (self.record, self.runs[-1].number)
+            if self.recording:
                 try:
-                    with open(kept, "ab") as file:
-                        file.write(data)
+                    self.recording.write(data)
                 except OSError as error:
                     # one that could not be written is not left half written: no run after it is kept either
+                    kept = "%s%d.in" % (self.record, self.runs[-1].number)
                     self.record = None
+                    self.recording.close()
+                    self.recording = None
                     print("What run %d is sent could not be kept: %s" % (self.runs[-1].number, error.strerror or error),
                           file=sys.stderr)
                     try:
@@ -4446,7 +4455,9 @@ def action_debug(settings, name, test, given=None):
     sys.path.insert(0, str(task.directory))
     sys.argv = [str(task.main)]
     # (read as the input of a run is: in the encoding the standard input has here)
-    reading = {"encoding": getattr(sys.stdin, "encoding", None) or "utf-8", "errors": getattr(sys.stdin, "errors", None) or "strict"}
+    # and with the ends of lines left as they are, where the standard input leaves them
+    reading = {"encoding": getattr(sys.stdin, "encoding", None) or "utf-8", "errors": getattr(sys.stdin, "errors", None) or "strict",
+               "newline": None if os.name == "nt" else "\n"}
     if given is not None:
         sys.stdin = open(given, "r", **reading)
     elif test is not None:

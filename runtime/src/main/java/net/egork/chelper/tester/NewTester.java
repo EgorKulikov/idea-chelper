@@ -294,8 +294,9 @@ public class NewTester {
             // tasks from before interactors became an interface name the old default class
             interactor = interactorClass == null || interactorClass == Interactor.class
                     ? new StdinInteractor() : (Interactor) interactorClass.getConstructor().newInstance();
-        } catch (ReflectiveOperationException | ClassCastException | LinkageError e) {
-            // nothing the solution did: there is no interactor to say what it did
+        } catch (Throwable e) {
+            // Nothing the solution did: there is no interactor to say what it did. (Whatever it is that
+            // failed: what an initializer of the class throws comes as it is, if it is an error.)
             System.out.println(bad("The interactor could not be created:"));
             e.printStackTrace(System.out);
         }

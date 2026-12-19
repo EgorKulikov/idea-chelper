@@ -458,7 +458,13 @@ let recordings = 0;
  */
 export function newRecording(workspace: Workspace, task: string, kept: (recording: string) => boolean = () => false): string {
     const all = path.join(workspace.root, ...recordDirectory(workspace, task).split('/'));
-    for (const left of fs.existsSync(all) ? fs.readdirSync(all) : []) {
+    let earlier: string[] = [];
+    try {
+        earlier = fs.readdirSync(all);
+    } catch {
+        // none: there is no such directory, or it cannot be read
+    }
+    for (const left of earlier) {
         if (kept(`${recordDirectory(workspace, task)}/${left}`)) {
             continue;
         }
@@ -528,6 +534,10 @@ export async function debugOneByOne(runs: number, start: (index: number) => Debu
     }
     void (async () => {
         let run = first;
+        // (what goes wrong with the start of the first run is the business of the one who asked for it)
+        if (!await Promise.resolve(first.started).then(did => did, () => false)) {
+            return;
+        }
         for (let index = 1; index < runs; index++) {
             if (!await run.started) {
                 return;

@@ -510,8 +510,11 @@ class SmokeTest {
             awaitRun(1)
             assertTrue(second() == null, "the second run is not debugged while the first is")
             stop(1)
-            // (no session is the proof here, and one that were started would be there by now)
-            Thread.sleep(15_000)
+            // the plugin says that it is over with this Debug, and nothing comes after that
+            await("the plugin to say that run 2 is not debugged", 2.minutes) {
+                driver.getNotifications(project).any { "run 2 is not debugged" in it.getContent() }
+            }
+            Thread.sleep(5_000)
             assertTrue(debugger.getDebugSessions().isEmpty() && second() == null, "no run is debugged after one that was stopped: " +
                 debugger.getDebugSessions().joinToString { it.getSessionName() })
             // and one that ends well is followed by the second

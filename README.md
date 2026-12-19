@@ -524,7 +524,8 @@ then is what its debug session reads. What the second run reads is
 what the first one printed in the run that came before the debugger, in the debug build as well: not what it
 printed in its debug session, so a value that was changed in the debugger, or a solution that does not print
 the same every time, is not seen there. A run that fails or is stopped is the last, and a notification says
-that the second was not debugged; so is the first run of a Debug that another Debug of the same task has
+that the second was not debugged (a Debug that is started thrice in a row waits for the runs of the ones
+before it to be over, one after the other); so is the first run of a Debug that another Debug of the same task has
 taken the place of. If the first run fails without the debugger too, there is nothing for a second one to
 read, and only the first is debugged: a notification says so, with what the run printed. If that run leaves nothing at all (the task does not build, say), a
 notification shows what it printed and the solution is debugged reading the test as it is. The tester of a
@@ -582,7 +583,7 @@ is offered in a notification, once for a version of the plugin's files (*Not now
     no comma in it.
   - `CHELPER_SKIP_TESTS`: comma separated names of tests that are switched off. The plugin sets it only
     when it does not set `CHELPER_TESTS`.
-  - `CHELPER_RUN_INPUTS`: a directory, from where the tester is started (the root of the project, when it
+  - `CHELPER_RUN_INPUTS` (a tester that is a program only): a directory, from where the tester is started (the root of the project, when it
     is the plugin that starts it); what an interactor (the part
     `run_twice` among them) sends every run of the solution on a test is left there, as
     `<test>.<run>.in` (not in a stress run; a run that is told this is stopped as one nobody watches

@@ -1183,13 +1183,25 @@ export async function run(): Promise<void> {
                     // a first run that is to be stopped is held where it starts: it would have ended before it is stopped
                     let held = false;
                     let holding: vscode.DebugSession | undefined;
+                    let holdingThread: unknown;
+                    // a first run that is to fail under its debugger, having ended well in the run before it
+                    let failing = false;
+                    // what the programs printed, as far as their debuggers pass it on, by session
+                    const printed: Record<string, string> = {};
                     // what a session is called here is what its configuration is: the editor numbers the sessions
                     // of configurations that are called the same
                     const called = (session: vscode.DebugSession): string => String(session.configuration.name ?? session.name);
                     const watching = [
                         vscode.debug.registerDebugConfigurationProvider('*', {
-                            resolveDebugConfiguration: (_, configuration) =>
-                                held && configuration.name === names[0] ? { ...configuration, stopOnEntry: true, stopAtEntry: true } : configuration,
+                            resolveDebugConfiguration: (_, configuration) => {
+                                if (failing && configuration.name === names[0]) {
+                                    // the first run is given, in the place of what it was sent, what the solution ends with 3 on
+                                    const file = /"((?:[^"\\]|\\.)*1\.1\.in)"/.exec(JSON.stringify(configuration));
+                                    assert.ok(file, `${what}: the first run reads a file: ${JSON.stringify(configuration)}`);
+                                    fs.writeFileSync(JSON.parse(`"${file[1]}"`), 'second\n90\n');
+                                }
+                                return held && configuration.name === names[0] ? { ...configuration, stopOnEntry: true, stopAtEntry: true } : configuration;
+                            },
                         }),
                         vscode.debug.registerDebugAdapterTrackerFactory('*', {
                             createDebugAdapterTracker: session => ({
@@ -1198,7 +1210,11 @@ export async function run(): Promise<void> {
                                         codes[called(session)] = Number(message.body?.exitCode);
                                     } else if (message.type === 'event' && message.event === 'output') {
                                         heard.push(String(message.body?.output ?? ''));
+                                        if (message.body?.category === 'stdout') {
+                                            printed[called(session)] = (printed[called(session)] ?? '') + String(message.body?.output ?? '');
+                                        }
                                     } else if (message.type === 'event' && message.event === 'stopped' && session.parentSession === undefined) {
+                                        holdingThread = message.body?.threadId;
                                         holding = session;
                                     }
                                 },
@@ -1252,7 +1268,12 @@ export async function run(): Promise<void> {
                             assert.equal(await execute('chelper.debug'), true, `${what}: the debugger starts once more, while the first run is held`);
                             await until(`${what}: the Debug that took the place of the first has debugged both runs${said()}`,
                                 () => order.includes(`end ${names[1]}`), 10 * MINUTE);
-                            await vscode.debug.stopDebugging(earlier);
+                            // what the held run reads is still there, whatever the Debug after it has left since
+                            const reads = /"((?:[^"\\]|\\.)*1\.1\.in)"/.exec(JSON.stringify(earlier.configuration));
+                            assert.ok(reads && fs.existsSync(JSON.parse(`"${reads[1]}"`)), `${what}: what the held run reads is kept: ${reads?.[1]}`);
+                            // The held run is let go, and ends well: a run that was stopped would be the last
+                            // anyway, and this one is followed by none because its Debug is not the one of the task any more.
+                            await earlier.customRequest('continue', { threadId: holdingThread });
                             await until(`${what}: the run that was held is over${said()}`, () => ended.filter(session => session === names[0]).length === 2, MINUTE);
                             await new Promise(resolve => setTimeout(resolve, 5000));
                             assert.deepEqual(started.map(called).sort(), [names[0], names[0], names[1]],
@@ -1270,6 +1291,32 @@ export async function run(): Promise<void> {
                             ended = [];
                             order = [];
                             codes = {};
+                            if (one.name === 'run twice') {
+                                // A first run that fails under its debugger, by itself, is the last, the second
+                                // being there to be debugged: what the debugger says of how it ended is heard.
+                                failing = true;
+                                holding = undefined;
+                                assert.equal(await execute('chelper.debug'), true, `${what}: the debugger starts`);
+                                failing = false;
+                                await until(`${what}: the first run, which fails, is over${said()}`, async () => {
+                                    // (a debugger may hold a program where it ends itself with an error: it is let go)
+                                    const paused = holding;
+                                    if (paused !== undefined && ended.length === 0) {
+                                        holding = undefined;
+                                        await paused.customRequest('continue', { threadId: holdingThread }).then(() => undefined, () => undefined);
+                                    }
+                                    return ended.length > 0;
+                                }, 10 * MINUTE);
+                                await new Promise(resolve => setTimeout(resolve, 5000));
+                                assert.deepEqual([started.map(called), codes[names[0]]], [[names[0]], 3], `${what}: no run after one that failed${said()}`);
+                                started = [];
+                                ended = [];
+                                order = [];
+                                codes = {};
+                            }
+                            for (const session of Object.keys(printed)) {
+                                delete printed[session];
+                            }
                         }
                         assert.equal(await execute('chelper.debug'), true, `${what}: the debugger starts`);
                         await until(`${what}: a session for every run has ended${said()}`, () => ended.length >= runs.length, 10 * MINUTE);
@@ -1290,6 +1337,11 @@ export async function run(): Promise<void> {
                                 `${what}: ${names[index]} reads ${file}: ${JSON.stringify(session?.configuration)}`);
                             assert.equal(codes[names[index]], 0, `${what}: ${names[index]} ends well${said()}`);
                         });
+                        // where the debugger passes on what the program prints, the last run printed the output of the test
+                        const answered = printed[names[runs.length - 1]];
+                        if (answered !== undefined && typeof one.out === 'string') {
+                            assert.ok(answered.replace(/\r/g, '').includes(one.out.trim()), `${what}: what ${names[runs.length - 1]} printed: ${JSON.stringify(answered)}`);
+                        }
                         if (runs.length > 1) {
                             // A project whose tester is older than this leaves nothing of the runs, and is not
                             // asked to: the solution is debugged as it was, in one session, reading the test.
@@ -1316,6 +1368,23 @@ export async function run(): Promise<void> {
                                 fs.writeFileSync(tester, current);
                                 await vscode.debug.stopDebugging();
                                 await until(`${what}: the session of a project whose tester is older is over`,
+                                    () => vscode.debug.activeDebugSession === undefined, MINUTE).catch(() => undefined);
+                            }
+                            // So is one of a project whose tester left nothing, though it is asked to: there is
+                            // a file where the directory of what the runs read would be.
+                            fs.rmSync(all, { recursive: true, force: true });
+                            fs.writeFileSync(all, 'in the way');
+                            try {
+                                started = [];
+                                order = [];
+                                assert.equal(await execute('chelper.debug'), true, `${what}: the debugger starts where nothing can be left of the runs`);
+                                await until(`${what}: the session of a task whose runs left nothing has started${said()}`, () => started.length > 0, 10 * MINUTE);
+                                await new Promise(resolve => setTimeout(resolve, 3000));
+                                assert.deepEqual(started.map(called), [`CHelper: ${name}`], `${what}: one session, of the solution reading the test`);
+                            } finally {
+                                fs.rmSync(all, { force: true });
+                                await vscode.debug.stopDebugging();
+                                await until(`${what}: the session of a task whose runs left nothing is over`,
                                     () => vscode.debug.activeDebugSession === undefined, MINUTE).catch(() => undefined);
                             }
                         }

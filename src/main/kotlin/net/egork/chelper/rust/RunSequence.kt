@@ -10,7 +10,7 @@ import java.util.concurrent.CopyOnWriteArrayList
  * place), and what it holds is released once it is over and none of its runs is there.
  *
  * Nothing of the IDE is in it: a run is known by what it was handed over as, [E], and what the IDE says of
- * its runs comes in through [finished].
+ * its runs comes in through [begun] and [finished].
  *
  * @param count how many runs there are
  * @param same whether what the IDE tells of is the run that was handed over as that: not the same object,
@@ -33,7 +33,26 @@ class RunSequence<E : Any>(
     private val last: (index: Int, how: After, code: Int) -> Unit,
     private val released: () -> Unit,
 ) {
-    private class Run<E>(val index: Int, val key: E)
+    private class Run<E>(val index: Int, val key: E) {
+        /** Whether the IDE has said that the run started. */
+        @Volatile
+        var begun = false
+    }
+
+    /** How many times the next run is about to be decided on, where a run may be started. */
+    private val deciding = java.util.concurrent.atomic.AtomicInteger()
+
+    /**
+     * Whether a run is being started: one was handed over and the IDE has not said that it started, or
+     * the one after a run that ended is about to be. Another Debug of the task is not started meanwhile.
+     */
+    val starting: Boolean
+        get() = deciding.get() > 0 || runs.any { !it.begun }
+
+    /** The IDE says that a run has started. */
+    fun begun(told: E) {
+        (runs.firstOrNull { it.key === told } ?: runs.firstOrNull { same(it.key, told) })?.begun = true
+    }
 
     /** The runs that were handed over and are not over. */
     private val runs = CopyOnWriteArrayList<Run<E>>()
@@ -92,7 +111,9 @@ class RunSequence<E : Any>(
             end()
             return
         }
+        deciding.incrementAndGet()
         later {
+            deciding.decrementAndGet()
             if (over) {
                 return@later
             }

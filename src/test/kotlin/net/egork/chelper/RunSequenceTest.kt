@@ -132,6 +132,36 @@ class RunSequenceTest : TestCase() {
         assertEquals(listOf("run 1", "run 2"), debug.handed)
     }
 
+    fun testARunIsStartingUntilTheIdeSaysThatItStarted() {
+        val debug = Debug(2)
+        assertFalse(debug.sequence.starting)
+        debug.sequence.debug()
+        // handed over, and not there yet: another Debug of the task is not started meanwhile
+        assertTrue(debug.sequence.starting)
+        debug.sequence.begun("run 1, copied")
+        assertFalse(debug.sequence.starting)
+        // from the end of a run that is followed to the start of the one that follows it
+        debug.sequence.finished("run 1", 0, true)
+        assertTrue(debug.sequence.starting)
+        debug.later()
+        assertTrue(debug.sequence.starting)
+        debug.sequence.begun("run 2")
+        assertFalse(debug.sequence.starting)
+        debug.sequence.finished("run 2", 0, true)
+        assertFalse(debug.sequence.starting)
+        // a run that did not start is not starting any more, nor is one that failed followed by one that is
+        val failed = Debug(2)
+        failed.sequence.debug()
+        failed.sequence.finished("run 1", 0, false)
+        assertFalse(failed.sequence.starting)
+        val ended = Debug(2)
+        ended.sequence.debug()
+        ended.sequence.begun("run 1")
+        ended.sequence.finished("run 1", 9, true)
+        ended.later()
+        assertFalse(ended.sequence.starting)
+    }
+
     fun testATaskThatLeftOneRunIsDebuggedOnThatRun() {
         val debug = Debug(1)
         debug.sequence.debug()

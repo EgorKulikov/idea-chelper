@@ -83,7 +83,9 @@ with a message and leaves it as it is.
   interactor reads what you type there. Nothing can be typed to a run in the Testing view, so **Run Task**
   starts such a task in a terminal too, and the Testing view shows its tests as skipped, with a line that
   says why.
-- **Debug Task** starts the debugger of the language on the solution with the first test: CodeLLDB for
+- **Debug Task** starts the debugger of the language on the solution with the first test (one Debug of a
+  task at a time: while one is still starting, building or waiting for its session, another is not started,
+  and a message that says so offers to debug anyway): CodeLLDB for
   Rust, the Python Debugger for Python, CodeLLDB or the C/C++ extension for C++. The runs of a run twice
   task (Rust with a tester that is a program, C++, Python) are debugged one after the other, a session each
   ("CHelper: `<task>`, run 1"): the test is run by the tester first, in the debug build, which leaves

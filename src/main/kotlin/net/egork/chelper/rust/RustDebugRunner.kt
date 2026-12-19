@@ -47,7 +47,13 @@ class RustDebugRunner : ProgramRunner<RunnerSettings> {
                 else -> false
             }
 
-    override fun execute(environment: ExecutionEnvironment) {
+    override fun execute(environment: ExecutionEnvironment) = debug(environment, false)
+
+    /**
+     * @param anyway whether the task is debugged though an earlier Debug of it is still starting: that one
+     *     is given up on then
+     */
+    private fun debug(environment: ExecutionEnvironment, anyway: Boolean) {
         val configuration = environment.runProfile as? RustTaskConfiguration
         val workspace = configuration?.let { RustWorkspace.of(it.project) }
         val test = if (configuration != null && workspace != null && workspace.hasTask(configuration.taskName) &&
@@ -60,6 +66,18 @@ class RustDebugRunner : ProgramRunner<RunnerSettings> {
         }
         val project = configuration.project
         val task = configuration.taskName
+        if (!anyway && preparing(project)[task]?.starting == true) {
+            // One Debug of a task is started at a time: the IDE starts a configuration once while it is
+            // being started, and a session that starts is of the Debug that is waiting for it. The one who
+            // knows that nothing will come of the earlier one says so.
+            val refused = com.intellij.notification.Notification("chelper", "CHelper",
+                "A Debug of ${com.intellij.openapi.util.text.StringUtil.escapeXmlEntities(task)} is still starting: " +
+                    "this one is not started. (Once its session is there, Debug starts the task anew.)",
+                com.intellij.notification.NotificationType.WARNING)
+            refused.addAction(com.intellij.notification.NotificationAction.createSimpleExpiring("Debug anyway") { debug(environment, true) })
+            refused.notify(project)
+            return
+        }
         // the runs are recorded of what is in the editors, as they are debugged
         com.intellij.openapi.fileEditor.FileDocumentManager.getInstance().saveAllDocuments()
         // One Debug of a task at a time, whatever the configuration of it: what the runs were sent is kept
@@ -124,6 +142,7 @@ class RustDebugRunner : ProgramRunner<RunnerSettings> {
 
             override fun onCancel() {
                 chain.end()
+                chain.preparing = false
             }
 
             override fun onSuccess() {
@@ -195,11 +214,13 @@ class RustDebugRunner : ProgramRunner<RunnerSettings> {
                     if (chain.follow(sequence)) {
                         sequence.debug()
                     }
+                    chain.preparing = false
                 }
             }
 
             override fun onThrowable(error: Throwable) {
                 chain.end()
+                chain.preparing = false
                 failed(error)
             }
 
@@ -234,6 +255,12 @@ class RustDebugRunner : ProgramRunner<RunnerSettings> {
         val recorded = java.util.concurrent.CountDownLatch(1)
         /** The Debug this one took the place of, while its run before the sessions may still be going. */
         @Volatile var previous: Chain? = null
+        /** Whether the run that comes before the sessions, and what is made of it, is not over yet. */
+        @Volatile var preparing = true
+
+        /** Whether the Debug is still starting: its test is being run, or a session of it is to start. */
+        val starting: Boolean
+            get() = preparing || synchronized(lock) { sequence }?.starting == true
 
         private val lock = Any()
         private var sequence: RunSequence<ExecutionEnvironment>? = null
@@ -256,6 +283,10 @@ class RustDebugRunner : ProgramRunner<RunnerSettings> {
             indicator?.cancel()
             forget(this)
             val sequence = synchronized(lock) { sequence }
+            if (sequence == null) {
+                // (nothing was made of the run before the sessions, and nothing will be)
+                preparing = false
+            }
             if (sequence != null) {
                 // (it releases this once its runs are over)
                 sequence.end()
@@ -277,6 +308,9 @@ class RustDebugRunner : ProgramRunner<RunnerSettings> {
                 val connection = project.messageBus.connect()
                 this.connection = connection
                 connection.subscribe(com.intellij.execution.ExecutionManager.EXECUTION_TOPIC, object : com.intellij.execution.ExecutionListener {
+                    override fun processStarted(executorId: String, env: ExecutionEnvironment, handler: com.intellij.execution.process.ProcessHandler) =
+                        sequence.begun(env)
+
                     override fun processNotStarted(executorId: String, env: ExecutionEnvironment) = sequence.finished(env, 0, false)
 
                     override fun processTerminated(executorId: String, env: ExecutionEnvironment,

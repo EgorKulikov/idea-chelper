@@ -1323,7 +1323,10 @@ export async function run(): Promise<void> {
                                 delete printed[session];
                             }
                         }
-                        assert.equal(await execute('chelper.debug'), true, `${what}: the debugger starts`);
+                        // (a Debug that is asked for while this one is still starting is not started: one at a time)
+                        const asked = execute('chelper.debug');
+                        assert.equal(await execute('chelper.debug'), false, `${what}: a second Debug while the first is starting`);
+                        assert.equal(await asked, true, `${what}: the debugger starts`);
                         await until(`${what}: a session for every run has ended${said()}`, () => ended.length >= runs.length, 10 * MINUTE);
                         assert.deepEqual(order, names.flatMap(session => [`start ${session}`, `end ${session}`]), `${what}: the sessions, one after the other`);
                         // one directory, of this Debug, with a file for every run and no other

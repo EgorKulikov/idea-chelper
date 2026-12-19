@@ -823,13 +823,27 @@ async function submit(): Promise<string[] | undefined> {
 }
 
 /** Starts the debugger on a task reading a test, the first one if none is named. Resolves to whether it started. */
-async function debug(task?: string, test?: string | null): Promise<boolean> {
+async function debug(task?: string, test?: string | null, anyway = false): Promise<boolean> {
     const workspace = requireProject();
     task = task ?? (workspace && await requireTask(workspace)) ?? undefined;
     if (!workspace || !task) {
         return false;
     }
-    await vscode.workspace.saveAll(false);
+    const named: string = task, key = workspace.root + '\n' + named;
+    if (!anyway && (starting.get(key) ?? 0) > 0) {
+        // One Debug of a task is started at a time: a session that starts is of the Debug that waits for it.
+        // The one who knows that nothing will come of the earlier one says so. (Not waited for: the answer
+        // may never come.)
+        const asked = test;
+        void vscode.window.showWarningMessage(`A Debug of ${named} is still starting: this one is not started. ` +
+            '(Once its session is there, Debug starts the task anew.)', 'Debug Anyway').then(choice => {
+            if (choice !== undefined) {
+                debug(named, asked, true).then(undefined, error => report(error, `Could not debug ${named}`));
+            }
+        });
+        return false;
+    }
+    await whileStarting(key, vscode.workspace.saveAll(false));
     if (test === undefined || test === null) {
         const skipped = tasks.disabledTests(workspace, task);
         test = tasks.testNames(workspace, task).find(name => !skipped.includes(name)) ?? null;
@@ -844,7 +858,7 @@ async function debug(task?: string, test?: string | null): Promise<boolean> {
     // One Debug of a task at a time: this one takes the place of the one before, which starts no session
     // any more, and whose build and run of the test, if they are still going, are over before anything is
     // built here.
-    const named: string = task, on = test, key = workspace.root + '\n' + named;
+    const on = test;
     const chain: Chain = { prepared: Promise.resolve() };
     const before = chains.get(key);
     chains.set(key, chain);
@@ -901,6 +915,7 @@ async function debug(task?: string, test?: string | null): Promise<boolean> {
         return recorded === null || replaced() ? null : { recorded };
     })();
     chain.prepared = preparing.then(() => undefined, () => undefined);
+    whileStarting(key, preparing);
     let prepared: { recorded?: Recorded } | null;
     try {
         prepared = await preparing;
@@ -939,7 +954,9 @@ async function debug(task?: string, test?: string | null): Promise<boolean> {
                     // nothing comes after this one: the Debug is over but for its last session
                     over();
                 }
-                return debugged(root, configurations[index]);
+                const session = debugged(root, configurations[index]);
+                whileStarting(key, session.started);
+                return session;
             }, replaced, (index, code) => {
                 vscode.window.showInformationMessage(`Run ${index + 1} of ${named} ` +
                     (code === undefined ? 'was stopped, or its debugger did not say how it ended' : `ended with ${code}`) +
@@ -954,7 +971,25 @@ async function debug(task?: string, test?: string | null): Promise<boolean> {
             ': the solution is debugged reading the test as it is.' + printed());
     }
     over();
-    return await vscode.debug.startDebugging(root, debugConfiguration(workspace, named, on, lldb) as unknown as vscode.DebugConfiguration);
+    return await whileStarting(key, vscode.debug.startDebugging(root, debugConfiguration(workspace, named, on, lldb) as unknown as vscode.DebugConfiguration));
+}
+
+/** How many things a Debug of a task is starting, by project and task: the run before its sessions, a session. */
+const starting = new Map<string, number>();
+
+/** The Debug of that project and task is starting something until the promise is settled. */
+function whileStarting<T>(key: string, promise: PromiseLike<T>): PromiseLike<T> {
+    starting.set(key, (starting.get(key) ?? 0) + 1);
+    const settled = () => {
+        const left = (starting.get(key) ?? 1) - 1;
+        if (left > 0) {
+            starting.set(key, left);
+        } else {
+            starting.delete(key);
+        }
+    };
+    promise.then(settled, settled);
+    return promise;
 }
 
 /**

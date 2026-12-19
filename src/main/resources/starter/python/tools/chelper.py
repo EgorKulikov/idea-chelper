@@ -429,7 +429,8 @@ class Task:
                 os.makedirs(os.environ["CHELPER_RUN_INPUTS"], exist_ok=True)
                 return Path(os.environ["CHELPER_RUN_INPUTS"]) / (test + ".out")
             except OSError:
-                pass
+                # (nor where it cannot: with what the tool keeps for itself then)
+                return self.scratch / (test + ".out")
         return self.tests / (test + ".out")
 
     def test_names(self):

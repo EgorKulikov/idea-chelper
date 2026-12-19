@@ -1967,6 +1967,8 @@ struct Task {
             if (!failed) {
                 return fs::path(directory) / (test + ".out");
             }
+            // (nor where it cannot: with what the tester keeps for itself then)
+            return scratch / (test + ".out");
         }
         return tests / (test + ".out");
     }

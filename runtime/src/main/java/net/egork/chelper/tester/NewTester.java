@@ -350,7 +350,12 @@ public class NewTester {
                 // solution that is wrong, as with an interactor that is a program and ends with an error. Not
                 // where it is the machine that gave out, or the test that was interrupted: that says nothing
                 // of the solution.
-                boolean itself = !(e instanceof VirtualMachineError) && !(e instanceof InterruptedException);
+                boolean itself = true;
+                int depth = 0;
+                for (Throwable cause = e; cause != null && depth < 100; cause = cause.getCause(), depth++) {
+                    // (also where the interactor has it in a failure of its own)
+                    itself &= !(cause instanceof VirtualMachineError) && !(cause instanceof InterruptedException);
+                }
                 verdict = new Verdict(itself ? Verdict.VerdictType.WA : Verdict.VerdictType.RTE, "interactor: " + e.getClass().getSimpleName());
             }
         }

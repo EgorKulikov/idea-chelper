@@ -10,7 +10,7 @@ import { Properties } from '../src/properties';
 import { LANGUAGES, Settings, Workspace, isMemoryLimit, language, replaceFile } from '../src/workspace';
 import * as starter from '../src/starter';
 import * as tasks from '../src/tasks';
-import { Debugged, debugConfiguration, debugOneByOne, freeRecording, freeRecordings, isPlainName, isRecordingKept, keepRecording, leavesRuns, newRecording, recordDirectory, recordedRun, recordedRuns, defaultPython, kill, pythonCommand, runCommand, splitArguments, submissionCommand,
+import { Debugged, debugConfiguration, debugOneByOne, freeRecording, freeRecordings, isPlainName, isRecordingKept, keepRecording, leavesRuns, newRecording, recordDirectory, recordedRun, recordedRuns, defaultPython, gone, kill, pythonCommand, runCommand, splitArguments, submissionCommand,
     submissionCopy, submissionPlace, writtenSince,
     JUDGES, SUBMITTER_SITES, judgeOf, judgesFor, loginCommand, submitterCommand, submitterRefusal, testerEnvironment, testsCommand, testsLeft } from '../src/commands';
 import { Printed, lineReader, parseMessage, plain, storedTest } from '../src/teamcity';
@@ -2351,6 +2351,18 @@ test('the listener: starts that overlap are one, and a stop while the port is be
 });
 
 // ---- stopping a run ----
+
+test('a run that was stopped is over when nothing of what it started is there', { skip: process.platform === 'win32' }, async () => {
+    // (its children do not listen, and outlive it: they are gone when the group is ended for good)
+    const child = cp.spawn('sh', ['-c', '(trap "" TERM; sleep 60) & echo ready; wait'], { detached: true, stdio: ['ignore', 'pipe', 'ignore'] });
+    await new Promise<void>(resolve => child.stdout!.once('data', () => resolve()));
+    await new Promise(resolve => setTimeout(resolve, 300));
+    const exited = new Promise<void>(resolve => child.once('exit', () => resolve()));
+    kill(child, 500);
+    await exited;
+    await gone(child);
+    assert.throws(() => process.kill(-child.pid!, 0), 'nothing of its group is left');
+});
 
 test('a run that is stopped is asked to end, and killed if it does not', { skip: process.platform === 'win32' }, async () => {
     const mark = path.join(temporary(), 'asked');

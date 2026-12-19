@@ -6,7 +6,7 @@ import { LANGUAGES, Language, PROPERTIES_ENCODING, SETTINGS_FILE, Settings, Work
 import { Properties } from './properties';
 import * as tasks from './tasks';
 import * as starter from './starter';
-import { JUDGES, Judge, SESSIONS, SUBMITTER_SITES, debugBuildCommand, Debugged, debugConfiguration, debugOneByOne, freeRecording, freeRecordings, keepRecording, leavesRuns, newRecording, recordedRuns, fromRoot, kill, runCommand, submissionCommand, submissionCopy,
+import { JUDGES, Judge, SESSIONS, SUBMITTER_SITES, debugBuildCommand, Debugged, debugConfiguration, debugOneByOne, freeRecording, freeRecordings, keepRecording, leavesRuns, newRecording, recordedRuns, fromRoot, gone, kill, runCommand, submissionCommand, submissionCopy,
     submissionPlace, judgesFor, loginCommand, sessionsAreTracked, submitterCommand, submitterRefusal, testerEnvironment, testsCommand, writtenSince } from './commands';
 import { Listener } from './listener';
 import { DRAIN, Failure, Testing } from './testing';
@@ -518,7 +518,9 @@ function execute(workspace: Workspace, title: string, command: string[], environ
                 return;
             }
             process.stdin?.end();
+            let stopped = false;
             const stop = token.onCancellationRequested(() => {
+                stopped = true;
                 cancelled();
                 kill(process);
             });
@@ -526,6 +528,7 @@ function execute(workspace: Workspace, title: string, command: string[], environ
                 // (stopped from here as by the one who cancels it, for as long as its program is there)
                 running.stop = () => {
                     running.stop = undefined;
+                    stopped = true;
                     cancelled();
                     kill(process);
                 };
@@ -561,7 +564,14 @@ function execute(workspace: Workspace, title: string, command: string[], environ
                 // what still holds the output is not read any longer
                 process.stdout?.destroy();
                 process.stderr?.destroy();
-                resolve({ code: token.isCancellationRequested ? null : code, text });
+                const result = { code: token.isCancellationRequested ? null : code, text };
+                if (stopped) {
+                    // one that was stopped is over when nothing of what it started is there any more: what
+                    // comes after it builds and runs the same
+                    void gone(process).then(() => resolve(result));
+                } else {
+                    resolve(result);
+                }
             };
             process.on('exit', code => {
                 if (running) {
@@ -906,8 +916,10 @@ async function debug(task?: string, test?: string | null, anyway = false): Promi
         }
         const build = debugBuildCommand(workspace, named);
         if (build !== null) {
-            const built = await execute(workspace, `Building ${named}`, build, {}, () => undefined, chain);
-            if (replaced()) {
+            let cancelled = false;
+            const built = await execute(workspace, `Building ${named}`, build, {}, () => cancelled = true, chain);
+            if (replaced() || cancelled) {
+                // (the one who cancelled it knows)
                 return null;
             }
             if (built.code !== 0) {
@@ -925,7 +937,7 @@ async function debug(task?: string, test?: string | null, anyway = false): Promi
             if (!olderSaid.has(workspace.root)) {
                 olderSaid.add(workspace.root);
                 vscode.window.showWarningMessage(`${named} is debugged reading its test as it is, and not what each of its runs is sent: ` +
-                    'the files of the project are older than this extension. CHelper: Update Project Files (Tester, Templates) brings them up to date.');
+                    'the tester of the project is older than this extension, or was changed. CHelper: Update Project Files (Tester, Templates) brings one that is older up to date.');
             }
             return {};
         }
@@ -1130,6 +1142,10 @@ function debugged(root: vscode.WorkspaceFolder | undefined, configuration: vscod
     // Which of the debuggers of the session is the one that is heard: one that is started anew has another,
     // and what the one before it still says, or what was waited for on its account, is of no run any more.
     let generation = 0;
+    // Whether the editor is still to say that the session whose debugger was ended, to be started anew, is
+    // over: that is not the end of the run, whenever it is said. (Not once the program that was started
+    // anew is ending itself: what is over then is that.)
+    let endOfOld = false;
     let waitedAnew: ReturnType<typeof setTimeout> | undefined;
     let learnt: () => void = () => undefined;
     const known = new Promise<void>(resolve => learnt = resolve);
@@ -1148,11 +1164,13 @@ function debugged(root: vscode.WorkspaceFolder | undefined, configuration: vscod
             waitedAnew = undefined;
             return {
                 onDidSendMessage: (message: { type?: string; event?: string; body?: { exitCode?: number } }) => {
-                    if (mine !== generation) {
+                    if (mine !== generation || anew) {
+                        // (a debugger that is ended for another to come says nothing of the run any more)
                         return;
                     }
                     if (message.type === 'event' && (message.event === 'exited' || message.event === 'terminated')) {
                         ending = true;
+                        endOfOld = false;
                     }
                     if (message.type === 'event' && message.event === 'exited') {
                         code = message.body?.exitCode;
@@ -1173,6 +1191,7 @@ function debugged(root: vscode.WorkspaceFolder | undefined, configuration: vscod
                     if (message.type === 'request' && (message.command === 'terminate' || message.command === 'disconnect')) {
                         if (message.arguments?.restart === true) {
                             anew = true;
+                            endOfOld = true;
                             code = undefined;
                         } else if (!ending) {
                             stopped = true;
@@ -1190,8 +1209,10 @@ function debugged(root: vscode.WorkspaceFolder | undefined, configuration: vscod
                         clearTimeout(waitedAnew);
                         waitedAnew = setTimeout(() => {
                             if (anew && mine === generation) {
+                                // (no run that ended well: it was ended, and nothing came in its place)
                                 anew = false;
-                                silent = true;
+                                code = undefined;
+                                stopped = true;
                                 over_();
                             }
                         }, RESTART);
@@ -1225,14 +1246,17 @@ function debugged(root: vscode.WorkspaceFolder | undefined, configuration: vscod
             if (session.parentSession !== undefined || (session.id !== own && session.configuration[LAUNCH] !== launch)) {
                 return;
             }
-            if (anew) {
-                // it is started anew: the session that comes of that is this run still (should none come, it is over)
-                if (waitedAnew === undefined) {
+            if (anew || endOfOld) {
+                // It is started anew: the session that comes of that is this run still (should none come, it
+                // is over). Also where the debugger that came in its place is there already.
+                endOfOld = false;
+                if (anew && waitedAnew === undefined) {
                     const mine = generation;
                     waitedAnew = setTimeout(() => {
                         if (anew && mine === generation) {
                             anew = false;
-                            silent = true;
+                            code = undefined;
+                            stopped = true;
                             done();
                         }
                     }, RESTART);

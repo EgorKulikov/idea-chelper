@@ -475,7 +475,11 @@ export function newRecording(workspace: Workspace, task: string): string {
             // whose editor was gone before anything was in its directory)
             const of = recording.slice(0, -IN_USE_MARK.length);
             if (!fs.existsSync(path.join(all, left.name.slice(0, -IN_USE_MARK.length))) && !isRecordingKept(workspace, of)) {
-                fs.rmSync(path.join(all, left.name), { force: true });
+                try {
+                    fs.rmSync(path.join(all, left.name), { force: true });
+                } catch {
+                    // it stays
+                }
             }
             continue;
         }
@@ -662,6 +666,28 @@ export function debugBuildCommand(workspace: Workspace, task: string): string[] 
 
 /** How long a program that was asked to stop is given to do so, in milliseconds. */
 export const STOP_GRACE = 2000;
+
+/**
+ * Over once nothing of what the program started is there any more, or the time for it is: a program that was
+ * told to end ([kill]) leaves its group a moment later, at the latest when the group is ended for good. On
+ * Windows the tree is ended at once, and there is nothing to ask.
+ */
+export async function gone(process: cp.ChildProcess, limit = 2 * STOP_GRACE + 1000): Promise<void> {
+    const pid = process.pid;
+    if (pid === undefined || globalThis.process.platform === 'win32') {
+        return;
+    }
+    const until = Date.now() + limit;
+    while (Date.now() < until) {
+        try {
+            globalThis.process.kill(-pid, 0);
+        } catch {
+            // no such group any more (or none that is this program's to ask)
+            return;
+        }
+        await new Promise(resolve => setTimeout(resolve, 50));
+    }
+}
 
 /**
  * Stops a program with the ones it started: cargo and cmake run the tester, which runs the solution. The

@@ -894,6 +894,9 @@ class RustTaskTest : JavaCodeInsightFixtureTestCase() {
         val early = net.egork.chelper.rust.RustDebugRunner.Chain(project) { }
         early.keep(directory)
         early.end()
+        // (once the run that comes before its sessions is over: it may still be writing there)
+        assertTrue(net.egork.chelper.rust.RustDebugRunner.isRecordingKept(directory))
+        early.ran()
         assertFalse(net.egork.chelper.rust.RustDebugRunner.isRecordingKept(directory))
         assertFalse(early.starting)
         assertFalse(early.follow(sequence))

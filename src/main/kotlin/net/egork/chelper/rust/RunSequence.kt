@@ -134,12 +134,18 @@ class RunSequence<E : Any>(
             if (over) {
                 return@later
             }
-            val how = after(run.index, code)
-            if (how == After.NEXT) {
-                debug(run.index + 1)
-            } else {
+            try {
+                val how = after(run.index, code)
+                if (how == After.NEXT) {
+                    debug(run.index + 1)
+                } else {
+                    end()
+                    last(run.index, how, code)
+                }
+            } catch (e: Throwable) {
+                // (whatever went wrong, no run comes after it, and nothing is held for one)
                 end()
-                last(run.index, how, code)
+                throw e
             }
         }
     }

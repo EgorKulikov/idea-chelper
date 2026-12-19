@@ -535,7 +535,10 @@ test or waiting for a session, is not started: a notification says so, and offer
 case that nothing comes of the earlier one. A session the IDE says nothing of for ten minutes is not waited
 for any longer; a Debug that is started while such a session may still come, or anyway, has sessions that
 are called otherwise, "… run 1, anew 1", as the IDE starts what is called the same once at a time). That a run was stopped is known by the
-code its program ended with, which is not 0 in RustRover and CLion, and in PyCharm by the tool, see below; so is the first run of a Debug that another Debug of the same task has
+code its program ended with, which is not 0 in RustRover and CLion (as seen on Linux: where a debugger ends
+a stopped program with 0, the second run is debugged after it), and in PyCharm by the tool, see below. A run
+that is started anew from its tab (Rerun) is not followed any more: the Debug is over with the run that was
+ended for it, so Debug the task again instead; so is the first run of a Debug that another Debug of the same task has
 taken the place of. If the first run fails without the debugger too, there is nothing for a second one to
 read, and only the first is debugged: a notification says so, with what the run printed. If that run leaves nothing at all (the task does not build, say), a
 notification shows what it printed and the solution is debugged reading the test as it is. The tester of a

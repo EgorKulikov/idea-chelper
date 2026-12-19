@@ -582,8 +582,12 @@ public final class SolutionRunner {
                 failedAt = System.nanoTime();
                 failure = e;
             }
+            failing.notifyAll();
         }
     }
+
+    /** For how long, in milliseconds, a solution that is still running is given to say that it has failed, once the interactor has. */
+    private static final long LAST_WORD = 50;
 
     /**
      * The interactor has ended, with an error: what the solution fails with from now on is its being cut
@@ -591,7 +595,27 @@ public final class SolutionRunner {
      * two are one step, so that a solution that fails right now is either the one or the other.
      */
     Throwable interactorGone() {
+        Thread solution;
+        synchronized (this) {
+            solution = thread;
+        }
         synchronized (failing) {
+            // A solution that printed its last words and is failing this very moment, in what it does as it
+            // gives up, say, has failed first: it is given a moment to say so. One that waits for the
+            // interactor says nothing in it, and one that has ended has said what it had to.
+            long until = System.nanoTime() + LAST_WORD * 1000000;
+            while (!interactorDone && failure == null && solution != null && solution.isAlive()) {
+                long left = (until - System.nanoTime()) / 1000000;
+                if (left <= 0) {
+                    break;
+                }
+                try {
+                    failing.wait(left);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
+            }
             interactorDone = true;
             return failure;
         }

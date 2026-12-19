@@ -85,7 +85,8 @@ with a message and leaves it as it is.
   says why.
 - **Debug Task** starts the debugger of the language on the solution with the first test (one Debug of a
   task at a time: while one is still starting, building or waiting for its session, another is not started,
-  and a message that says so offers to debug anyway): CodeLLDB for
+  and a message that says so offers to debug anyway, which is also the way on where a debugger never
+  says whether its session started): CodeLLDB for
   Rust, the Python Debugger for Python, CodeLLDB or the C/C++ extension for C++. The runs of a run twice
   task (Rust with a tester that is a program, C++, Python) are debugged one after the other, a session each
   ("CHelper: `<task>`, run 1"): the test is run by the tester first, in the debug build, which leaves

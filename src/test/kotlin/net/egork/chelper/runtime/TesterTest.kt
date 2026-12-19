@@ -152,6 +152,19 @@ class GarbageCrashTask {
     fun run(inp: Reader, out: Printer) = solve(1, inp, out)
 }
 
+/** Hands on what no interactor makes anything of by itself, and fails a moment later. */
+class LateCrashTask {
+    fun solve(testNumber: Int, inp: Reader, out: Printer) {
+        inp.int()
+        out.line("not a number")
+        out.flush()
+        Thread.sleep(5)
+        throw IllegalStateException("boom")
+    }
+
+    fun run(inp: Reader, out: Printer) = solve(1, inp, out)
+}
+
 class CrashTask {
     fun solve(testNumber: Int, inp: Reader, out: Printer) {
         inp.int()
@@ -1150,6 +1163,13 @@ sys.exit(0 if sys.stdin.readline().strip() == open(sys.argv[1][9:]).read().strip
         // and so is one whose last words, handed on as it failed, the interactor then failed on: the solution failed first
         repeat(5) {
             interacted(GarbageCrashTask::class.java, NumberInteractor::class.java, null, mapOf(), Test("5\n", null)) { ok, output, _ ->
+                assertFalse(output, ok)
+                assertTrue(output, output.contains("RunTime Error (IllegalStateException)"))
+            }
+        }
+        // and one that had handed them on by itself, and fails a moment after the interactor has failed on them
+        repeat(5) {
+            interacted(LateCrashTask::class.java, NumberInteractor::class.java, null, mapOf(), Test("5\n", null)) { ok, output, _ ->
                 assertFalse(output, ok)
                 assertTrue(output, output.contains("RunTime Error (IllegalStateException)"))
             }

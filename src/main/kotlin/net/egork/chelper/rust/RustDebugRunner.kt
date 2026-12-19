@@ -155,13 +155,15 @@ class RustDebugRunner : ProgramRunner<RunnerSettings> {
                         runHeader(workspace, task, test, input, index + 1, isChecked(index, recorded.inputs.size))
                     }
                 } finally {
-                    chain.recorded.countDown()
+                    chain.ran()
                 }
             }
 
             override fun onCancel() {
                 chain.end()
                 chain.preparing = false
+                // (nothing before it is waited for by it any more)
+                chain.previous = null
             }
 
             override fun onSuccess() {
@@ -280,7 +282,7 @@ class RustDebugRunner : ProgramRunner<RunnerSettings> {
                             if ((environment.runProfile as? RustTaskConfiguration)?.taskName != task) {
                                 throw ExecutionException("the run configuration was given another task while $task was debugged")
                             }
-                            handOver(environment, null, 0, null, null, again, chain.announced)
+                            handOver(environment, null, 0, null, test, again, chain.announced)
                         } catch (e: Exception) {
                             failed(e)
                             null
@@ -345,6 +347,8 @@ class RustDebugRunner : ProgramRunner<RunnerSettings> {
         // (of the project: a project that is closed has no Debug left, whatever it was at)
         private var connection: com.intellij.util.messages.MessageBusConnection? = project.messageBus.connect().also {
             com.intellij.openapi.util.Disposer.register(it) {
+                // (what it runs before its sessions is told to end, as its runs are told no more of)
+                indicator?.cancel()
                 synchronized(lock) { sequence }?.end()
                 release()
             }
@@ -372,6 +376,18 @@ class RustDebugRunner : ProgramRunner<RunnerSettings> {
             } else {
                 // nothing was made of the run before the sessions, and nothing will be
                 preparing = false
+                if (recorded.count == 0L) {
+                    release()
+                }
+                // (a run that is still going, though told to end, may write to its directory still: what it
+                // is kept by goes when the run has, see [ran])
+            }
+        }
+
+        /** The run that comes before the sessions is over, however it ended: a Debug that was over before it lets go of what it kept. */
+        fun ran() {
+            recorded.countDown()
+            if (over && synchronized(lock) { sequence } == null) {
                 release()
             }
         }
@@ -987,6 +1003,8 @@ class RustDebugRunner : ProgramRunner<RunnerSettings> {
                     }
                 } catch (e: java.io.IOException) {
                     // what cannot be listed stays
+                } catch (e: java.io.UncheckedIOException) {
+                    // (nor what went while it was listed: another IDE may be at the same)
                 }
             }
             // (named by the moment, by chance and by its number here: another IDE or editor that has the
@@ -1002,9 +1020,11 @@ class RustDebugRunner : ProgramRunner<RunnerSettings> {
             val handler = com.intellij.execution.process.CapturingProcessHandler(
                 workspace.commandLine(configuration.cargoCommand(workspace, false), told))
             val output = if (indicator != null) handler.runProcessWithProgressIndicator(indicator) else handler.runProcess()
-            if (!handler.isProcessTerminated) {
-                // one that was cancelled is gone before the next one of the task is started
-                handler.waitFor(5000)
+            // one that was cancelled is gone before the next one of the task is started (as far as it goes at all)
+            var waited = 0
+            while (!handler.isProcessTerminated && waited < 30) {
+                handler.waitFor(1000)
+                waited++
             }
             val inputs = generateSequence(1) { it + 1 }.map { directory.resolve("$test.$it.in") }
                 .takeWhile { java.nio.file.Files.isRegularFile(it) }.toList()

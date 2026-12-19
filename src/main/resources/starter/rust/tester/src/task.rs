@@ -265,6 +265,8 @@ impl Task {
             if std::fs::create_dir_all(&directory).is_ok() {
                 return directory.join(format!("{test}.out"));
             }
+            // (nor where it cannot: with what the tester keeps for itself then)
+            return self.scratch.join(format!("{test}.out"));
         }
         self.tests.join(format!("{test}.out"))
     }

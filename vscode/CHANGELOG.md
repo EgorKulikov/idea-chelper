@@ -9,7 +9,7 @@
 - **Debug Task** is not started for a task while an earlier Debug of it is still starting; the message that
   says so offers to debug anyway.
 - Python on Windows: a debugged solution reads its test in the encoding of the standard input, also by its
-  descriptor.
+  descriptor (after **Update Project Files** in a project that was set up before).
 - **Log In to a Judge**: has the submitter log in to a judge ahead of a contest, in a terminal.
 - A new project ignores `.submitter_cookies.json`, where the submitter keeps its sessions, for git.
 - The listener takes a task only from a POST with no `Origin`, or with the `Origin` of a browser extension

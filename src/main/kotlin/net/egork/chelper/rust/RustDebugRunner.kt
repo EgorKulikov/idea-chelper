@@ -162,8 +162,7 @@ class RustDebugRunner : ProgramRunner<RunnerSettings> {
             override fun onCancel() {
                 chain.end()
                 chain.preparing = false
-                // (nothing before it is waited for by it any more)
-                chain.previous = null
+                // (what it waited for is waited for by the Debug after it still: through this one)
             }
 
             override fun onSuccess() {
@@ -209,7 +208,9 @@ class RustDebugRunner : ProgramRunner<RunnerSettings> {
                         // (a first run that failed is the usual reason, and the run says it)
                         warn(project, "The run of $shown left what only its first run read" +
                             (if (recorded.exitCode != 0) " (it ended with ${recorded.exitCode})" else "") +
-                            ": that run is debugged, and no second one." + printed)
+                            ": that run is debugged, and no second one." +
+                            (if (recorded.printed.contains("stopped after") || recorded.errors.contains("stopped after"))
+                                " (The run before the debugger is of the build that is debugged, and is stopped at twice the time limit.)" else "") + printed)
                     }
                     val inputs = recorded.inputs
                     val sequence = RunSequence<ExecutionEnvironment>(
@@ -361,7 +362,12 @@ class RustDebugRunner : ProgramRunner<RunnerSettings> {
                     return
                 }
                 this.directory = directory
-                keepRecording(directory)
+            }
+            // (said with the lock let go: what asks whether the Debug is starting does not wait for a file)
+            keepRecording(directory)
+            if (synchronized(lock) { released }) {
+                // it was let go of meanwhile
+                freeRecording(directory)
             }
         }
 
@@ -424,9 +430,9 @@ class RustDebugRunner : ProgramRunner<RunnerSettings> {
                     return
                 }
                 released = true
-                directory?.let { freeRecording(it) }
                 connection.also { connection = null }
             }
+            synchronized(lock) { directory }?.let { freeRecording(it) }
             over = true
             forget(this)
             announced.forEach { it.disconnect() }

@@ -871,11 +871,21 @@ async function debug(task?: string, test?: string | null, anyway = false): Promi
             chains.delete(key);
         }
     };
+    // Nothing comes of this Debug before it has done anything: the one before it is the Debug of the task still.
+    const backOut = () => {
+        settled();
+        if (!replaced()) {
+            if (before !== undefined) {
+                chains.set(key, before);
+            } else {
+                chains.delete(key);
+            }
+        }
+    };
     try {
         await whileStarting(key, vscode.workspace.saveAll(false));
     } catch (error) {
-        settled();
-        over();
+        backOut();
         throw error;
     }
     // (whatever fails from here on, what a later Debug of the task waits for is over)
@@ -889,8 +899,7 @@ async function debug(task?: string, test?: string | null, anyway = false): Promi
         alone = workspace.language.id !== 'rust' || workspace.processTester;
         twice = test !== null && alone && tasks.interaction(workspace, named).interaction === 'RUN_TWICE';
     } catch (error) {
-        settled();
-        over();
+        backOut();
         throw error;
     }
     const lldb = vscode.extensions.getExtension('vadimcn.vscode-lldb') !== undefined;
@@ -898,8 +907,7 @@ async function debug(task?: string, test?: string | null, anyway = false): Promi
         : workspace.language.id === 'rust' ? ['vadimcn.vscode-lldb'] : ['vadimcn.vscode-lldb', 'ms-vscode.cpptools'];
     if (!needed.some(id => vscode.extensions.getExtension(id) !== undefined)) {
         vscode.window.showWarningMessage(`Debugging a ${workspace.language.title} task needs a debugger extension: ${needed.join(' or ')}`);
-        settled();
-        over();
+        backOut();
         return false;
     }
     const on = test;
@@ -984,7 +992,8 @@ async function debug(task?: string, test?: string | null, anyway = false): Promi
             if (recorded.inputs.length === 1) {
                 // (a first run that failed is the usual reason, and the run says it)
                 vscode.window.showWarningMessage(`The run of ${named} on test ${on} left what only its first run read${ended}: ` +
-                    'that run is debugged, and no second one.' + printed());
+                    'that run is debugged, and no second one.' + (/stopped after/.test(recorded.text)
+                        ? ' (The run before the debugger is of the build that is debugged, and is stopped at twice the time limit.)' : '') + printed());
             }
             let lost = false;
             let configurations: vscode.DebugConfiguration[];

@@ -1381,6 +1381,9 @@ export async function run(): Promise<void> {
                         });
                         // where the debugger passes on what the program prints, the last run printed the output of the test
                         const answered = printed[names[runs.length - 1]];
+                        if (answered === undefined) {
+                            console.log(`    ${what}: the debugger passed on nothing of what ${names[runs.length - 1]} printed: not looked at`);
+                        }
                         if (answered !== undefined && typeof one.out === 'string') {
                             assert.ok(answered.replace(/\r/g, '').includes(one.out.trim()), `${what}: what ${names[runs.length - 1]} printed: ${JSON.stringify(answered)}`);
                         }

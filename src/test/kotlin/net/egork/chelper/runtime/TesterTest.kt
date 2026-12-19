@@ -158,11 +158,24 @@ class LateCrashTask {
         inp.int()
         out.line("not a number")
         out.flush()
-        Thread.sleep(5)
+        Thread.sleep(1)
         throw IllegalStateException("boom")
     }
 
     fun run(inp: Reader, out: Printer) = solve(1, inp, out)
+}
+
+/** Hands on what no interactor makes anything of, and waits for an answer to it. */
+class WaitingTask {
+    fun run(input: InputStream, output: OutputStream) {
+        val reader = BufferedReader(InputStreamReader(input))
+        reader.readLine()
+        val out = PrintWriter(output)
+        out.println("not a number")
+        out.flush()
+        // (what it is cut off with, when the interactor is gone, is no failure of its own)
+        reader.readLine()!!.toInt()
+    }
 }
 
 class CrashTask {
@@ -341,6 +354,17 @@ class NumberInteractor : Interactor {
         val solution = runner.run()
         solution.toSolution.write(input.toByteArray())
         solution.toSolution.close()
+        BufferedReader(InputStreamReader(solution.fromSolution)).readLine().trim().toInt()
+        return Verdict.OK
+    }
+}
+
+/** One that makes nothing of what is no number, while the solution may still be told more. */
+class OpenInteractor : Interactor {
+    override fun interact(input: String, expected: String?, runner: SolutionRunner): Verdict {
+        val solution = runner.run()
+        solution.toSolution.write(input.toByteArray())
+        solution.toSolution.flush()
         BufferedReader(InputStreamReader(solution.fromSolution)).readLine().trim().toInt()
         return Verdict.OK
     }
@@ -1173,6 +1197,11 @@ sys.exit(0 if sys.stdin.readline().strip() == open(sys.argv[1][9:]).read().strip
                 assertFalse(output, ok)
                 assertTrue(output, output.contains("RunTime Error (IllegalStateException)"))
             }
+        }
+        // a solution that goes on, waiting for the interactor that failed on what it said, is wrong and has not failed
+        interacted(WaitingTask::class.java, OpenInteractor::class.java, null, mapOf(), Test("5\n", null)) { ok, output, _ ->
+            assertFalse(output, ok)
+            assertTrue(output, output.contains("Wrong Answer (interactor: NumberFormatException)"))
         }
         // an interactor that there is none of says nothing of the solution: not a wrong answer
         interacted(LineTask::class.java, NeedyInteractor::class.java, null, mapOf(), Test("5\n", null)) { ok, output, _ ->

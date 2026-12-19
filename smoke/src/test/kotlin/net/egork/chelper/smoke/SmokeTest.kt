@@ -528,6 +528,8 @@ class SmokeTest {
             println("[smoke] a second Debug while the first was starting: " +
                 (if (driver.getNotifications(project).any { "is still starting" in it.getContent() }) "the plugin said that one is starting" else "the IDE did not start it"))
             assertEquals(1, debugger.getDebugSessions().count { it.getSessionName() == "$task (debug, run 1)" }, "the sessions of the first run")
+            assertTrue(debugger.getDebugSessions().none { "anew" in it.getSessionName() }, "no session of a Debug that was not asked for anyway: " +
+                debugger.getDebugSessions().joinToString { it.getSessionName() })
             await("run 1 to end", 2.minutes) {
                 // (asked in this order: a second run that comes once the first is gone is as it should be)
                 val next = second()

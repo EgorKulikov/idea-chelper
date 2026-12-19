@@ -195,8 +195,13 @@ public final class SolutionRunner {
                             failedAt = System.nanoTime();
                             failure = e;
                         }
+                        failing.notifyAll();
                     }
                 } finally {
+                    synchronized (failing) {
+                        // (an interactor that waits for the last word of this run has it)
+                        failing.notifyAll();
+                    }
                     from.close();
                     to.abandon();
                 }

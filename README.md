@@ -553,6 +553,14 @@ space at its start or end, is debugged reading the test as it is. In CLion the r
 the Debug build, and the debugger is given the first CMake profile that takes the configuration: keep a
 Debug profile first for the two to be the same program.)
 
+A **generated test**, one the part `extra_tests` makes, is debugged from the test tree: Debug on its node,
+"Extra test 3" (Run there runs that test alone). There is no file of such a test, so the tester runs it
+first, without a debugger, and leaves it in the directory of that Debug (`extra.in`, with its answer as
+`extra.ans` if the task has a `brute`), which the solution then reads under the debugger; a run twice task
+is debugged run by run on it, as on a stored test. It needs a tester that knows `CHELPER_EXTRA_TESTS`
+(*Update Project Files* in a project that was set up before), and a solution that is debugged by itself:
+not a Rust task whose tester is a library.
+
 Only run twice tasks are debugged so. A task with an interactor of its own, or with an external one, is
 debugged reading the test as it is, as before, though the tester leaves what its runs were sent as well
 when it is told to.
@@ -602,6 +610,10 @@ is offered in a notification, once for a version of the plugin's files (*Not now
   - `CHELPER_TESTS`: comma separated names of the tests to run, and nothing else; a test named here is run
     even if it is switched off. A test name is the name of its input file without the extension, so it has
     no comma in it.
+  - `CHELPER_EXTRA_TESTS` (a tester that is a program only): comma separated numbers of the generated tests
+    to run, and no others; the stored tests are then only those `CHELPER_TESTS` names. With
+    `CHELPER_RUN_INPUTS` the generated test is left in that directory as `extra.in`, and its answer, if it
+    has one, as `extra.ans`: what a debugger is given.
   - `CHELPER_SKIP_TESTS`: comma separated names of tests that are switched off. The plugin sets it only
     when it does not set `CHELPER_TESTS`.
   - `CHELPER_RUN_INPUTS` (a tester that is a program only): a directory, from where the tester is started (the root of the project, when it

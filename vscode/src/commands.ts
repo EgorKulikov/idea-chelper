@@ -133,6 +133,8 @@ export interface RunOptions {
     /** The names of the stored tests to run; all of them without it. */
     tests?: string[];
     stress?: boolean;
+    /** The numbers of the generated tests to run, and no others: the stored ones are then only those that are named. */
+    extra?: number[];
     /** Whether the tests are to be reported as service messages, for a test tree. */
     report?: boolean;
 }
@@ -154,6 +156,11 @@ export function testerEnvironment(workspace: Workspace, task: string, options: R
     }
     if (options.stress) {
         variables.CHELPER_STRESS = '1';
+    } else if (options.extra !== undefined) {
+        variables.CHELPER_EXTRA_TESTS = options.extra.join(',');
+        if (options.tests !== undefined && options.tests.length > 0) {
+            variables.CHELPER_TESTS = options.tests.join(',');
+        }
     } else if (options.tests !== undefined) {
         variables.CHELPER_TESTS = options.tests.join(',');
     } else {
@@ -594,6 +601,23 @@ export function leavesRuns(workspace: Workspace): boolean {
         : workspace.language.id === 'python' ? ['tools', 'chelper.py'] : ['tester', 'src', 'interactive.rs'];
     try {
         return fs.readFileSync(path.join(workspace.root, ...source), 'utf8').includes('CHELPER_RUN_INPUTS');
+    } catch {
+        return false;
+    }
+}
+
+/** What a generated test is called where the tester leaves it and what its runs were sent: `extra.in`, `extra.1.in`. */
+export const GENERATED = 'extra';
+
+/**
+ * Whether the tester of the project runs a generated test by its number and leaves it for a debugger
+ * (CHELPER_EXTRA_TESTS): one of a project whose files are older than that does not.
+ */
+export function leavesExtra(workspace: Workspace): boolean {
+    const source = workspace.language.id === 'cpp' ? ['tools', 'tester.cpp']
+        : workspace.language.id === 'python' ? ['tools', 'chelper.py'] : ['tester', 'src', 'test_set.rs'];
+    try {
+        return fs.readFileSync(path.join(workspace.root, ...source), 'utf8').includes('CHELPER_EXTRA_TESTS');
     } catch {
         return false;
     }

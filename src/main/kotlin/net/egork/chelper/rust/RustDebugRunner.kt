@@ -56,8 +56,13 @@ class RustDebugRunner : ProgramRunner<RunnerSettings> {
     private fun debug(environment: ExecutionEnvironment, anyway: Boolean) {
         val configuration = environment.runProfile as? RustTaskConfiguration
         val workspace = configuration?.let { RustWorkspace.of(it.project) }
-        val test = if (configuration != null && workspace != null && workspace.hasTask(configuration.taskName) &&
-            runsApart(configuration, workspace)) debuggedTest(configuration, workspace) else null
+        // A generated test, one the part extra_tests makes, where the solution is debugged by itself: there is
+        // no file of it, and the tester is run first to leave it, as it is to leave what the runs are sent.
+        val generated = if (configuration != null && workspace != null && workspace.hasTask(configuration.taskName) &&
+            (workspace.language != Language.RUST || workspace.processTester)) RustTaskConfiguration.onlyExtra(configuration.tests) else null
+        val test = if (generated != null) GENERATED
+            else if (configuration != null && workspace != null && workspace.hasTask(configuration.taskName) &&
+                runsApart(configuration, workspace)) debuggedTest(configuration, workspace) else null
         if (configuration != null && !anyway && preparing(configuration.project)[configuration.taskName]?.starting == true) {
             val project = configuration.project
             val task = configuration.taskName
@@ -105,11 +110,15 @@ class RustDebugRunner : ProgramRunner<RunnerSettings> {
         // the task any more, having been cancelled while it waited for the one before it)
         chain.previous = preparing(project).put(task, chain)
         // (what is said of the task is text, and a notification takes it for HTML)
-        val shown = com.intellij.openapi.util.text.StringUtil.escapeXmlEntities("$task on test $test")
+        val shown = com.intellij.openapi.util.text.StringUtil.escapeXmlEntities(
+            if (generated != null) "$task on extra test $generated" else "$task on test $test")
         val named = com.intellij.openapi.util.text.StringUtil.escapeXmlEntities(task)
         // (the task is run as the configuration is now: one that is given another task meanwhile is not read again)
         val asked = configuration.clone() as RustTaskConfiguration
-        object : com.intellij.openapi.progress.Task.Backgroundable(project, "Running $task on test $test for what its runs read", true) {
+        object : com.intellij.openapi.progress.Task.Backgroundable(project, 
+            if (generated != null) "Running $task on extra test $generated for the debugger to have it" else "Running $task on test $test for what its runs read", true) {
+            /** What the console of the one session starts with, where the solution reads a generated test as it is. */
+            private var whole: String? = null
             private var recorded = Recorded(emptyList(), 0, "")
             private var headers = emptyList<String>()
             /** Whether the tester of the project is older than what is asked of it here. */
@@ -137,13 +146,14 @@ class RustDebugRunner : ProgramRunner<RunnerSettings> {
                         indicator.cancel()
                     }
                     indicator.checkCanceled()
-                    older = !leavesRuns(workspace)
+                    older = if (generated != null) !leavesExtra(workspace) || (runsApart(asked, workspace) && !leavesRuns(workspace))
+                        else !leavesRuns(workspace)
                     if (older) {
                         return
                     }
                     marks = marksEnd(workspace)
                     recorded = try {
-                        recordRuns(asked, workspace, test, indicator, emptyMap()) { chain.keep(it) }
+                        recordRuns(asked, workspace, test, indicator, emptyMap(), generated) { chain.keep(it) }
                     } catch (e: ExecutionException) {
                         // what runs the task could not be started: the debugger may fare better with what it starts
                         Recorded(emptyList(), NOT_RUN, e.message ?: e.javaClass.simpleName)
@@ -152,8 +162,10 @@ class RustDebugRunner : ProgramRunner<RunnerSettings> {
                     indicator.checkCanceled()
                     // (what the consoles start with is read here, and not where the sessions are started)
                     headers = recorded.inputs.mapIndexed { index, input ->
-                        runHeader(workspace, task, test, input, index + 1, isChecked(index, recorded.inputs.size))
+                        runHeader(workspace, task, test, input, index + 1, isChecked(index, recorded.inputs.size),
+                            generated?.let { "Extra test $it, run ${index + 1}" }, recorded.answer)
                     }
+                    whole = recorded.whole?.let { runHeader(workspace, task, test, it, 0, true, "Extra test $generated", recorded.answer) }
                 } finally {
                     chain.ran()
                 }
@@ -187,6 +199,25 @@ class RustDebugRunner : ProgramRunner<RunnerSettings> {
             private fun debugged() {
                 val printed = if (recorded.text.isBlank()) "" else
                     "<br><br>" + com.intellij.openapi.util.text.StringUtil.escapeXmlEntities(recorded.text).replace("\n", "<br>")
+                if (generated != null && (older || recorded.inputs.isEmpty())) {
+                    // A generated test is read as it is where the task is not run twice; there is nothing to
+                    // read it from but what the tester left.
+                    val left = recorded.whole
+                    if (older) {
+                        warn(project, "$named is not debugged on a generated test: the tester of the project is older than this plugin, " +
+                            "or was changed, and does not leave such a test for a debugger. Tools | CHelper | Update Project Files brings one that is older up to date.")
+                        chain.end()
+                    } else if (left != null) {
+                        asItIs(left, whole)
+                    } else {
+                        warn(project, (if (recorded.exitCode == NOT_RUN) "$named could not be run before it is debugged"
+                            else "The run of $shown that comes before the debugger left no test" +
+                                (if (recorded.exitCode != 0) " (it ended with ${recorded.exitCode})" else "")) +
+                            ": nothing is debugged." + printed)
+                        chain.end()
+                    }
+                    return
+                }
                 val what = left(older, recorded.inputs.size)
                 if (what == Left.OLDER) {
                     // (said once in a project: it is so for every task of it)
@@ -275,7 +306,7 @@ class RustDebugRunner : ProgramRunner<RunnerSettings> {
              * The solution is debugged reading the test, as that of a task that is not run twice is: the one
              * run of a Debug that is starting until its session is there, as any is.
              */
-            private fun asItIs() {
+            private fun asItIs(given: java.nio.file.Path? = null, header: String? = null) {
                 val sequence = RunSequence<ExecutionEnvironment>(1, ::sameExecution,
                     {
                         try {
@@ -283,7 +314,7 @@ class RustDebugRunner : ProgramRunner<RunnerSettings> {
                             if ((environment.runProfile as? RustTaskConfiguration)?.taskName != task) {
                                 throw ExecutionException("the run configuration was given another task while $task was debugged")
                             }
-                            handOver(environment, null, 0, null, test, again, chain.announced)
+                            handOver(environment, given, 0, header, test, again, chain.announced)
                         } catch (e: Exception) {
                             failed(e)
                             null
@@ -613,7 +644,9 @@ class RustDebugRunner : ProgramRunner<RunnerSettings> {
     }
 
     /** What every run of the solution was sent, and how the run of the test that left it ended. */
-    class Recorded(val inputs: List<java.nio.file.Path>, val exitCode: Int, val printed: String, val errors: String = "") {
+    class Recorded(val inputs: List<java.nio.file.Path>, val exitCode: Int, val printed: String, val errors: String = "",
+                   /** The generated test that was run, as the tester left it, and its answer if it has one. */
+                   val whole: java.nio.file.Path? = null, val answer: java.nio.file.Path? = null) {
         /** The end of what the run printed, for a notification: of its output and of its errors, each. */
         val text: String
             get() = listOf(printed, errors).filter { it.isNotBlank() }.joinToString("\n") { tail(it) }
@@ -832,6 +865,20 @@ class RustDebugRunner : ProgramRunner<RunnerSettings> {
             else -> "tester/src/interactive.rs"
         })
 
+        /** What a generated test is called where the tester leaves it and what its runs were sent: `extra.in`, `extra.1.in`. */
+        const val GENERATED = "extra"
+
+        /**
+         * Whether the tester of the project runs a generated test by its number and leaves it for a debugger
+         * (CHELPER_EXTRA_TESTS): one of a project whose files are older than that does not.
+         */
+        fun leavesExtra(workspace: RustWorkspace): Boolean =
+            RustWorkspace.readOrNull(workspace.root.resolve(when (workspace.language) {
+                Language.CPP -> "tools/tester.cpp"
+                Language.PYTHON -> RustTaskConfiguration.PYTHON_SCRIPT
+                else -> "tester/src/test_set.rs"
+            }))?.contains("CHELPER_EXTRA_TESTS") == true
+
         /**
          * Whether the tester of the project leaves what the runs of a solution were sent when it is told
          * to by CHELPER_RUN_INPUTS: one of a project whose files are older than that does not.
@@ -929,7 +976,8 @@ class RustDebugRunner : ProgramRunner<RunnerSettings> {
          * What the console of a debugged run of a run twice task starts with: the test and the run, what
          * the run reads, the answer of the test if the run is the one whose output is checked.
          */
-        fun runHeader(workspace: RustWorkspace, task: String, test: String, given: java.nio.file.Path, run: Int, checked: Boolean): String {
+        fun runHeader(workspace: RustWorkspace, task: String, test: String, given: java.nio.file.Path, run: Int, checked: Boolean,
+                      title: String? = null, answerFile: java.nio.file.Path? = null): String {
             fun shown(text: String): String {
                 val cut = if (text.length > SHOWN) text.substring(0, SHOWN).trimEnd() + "\n..." else text.trimEnd()
                 return cut.replace("\r\n", "\n") + "\n"
@@ -940,8 +988,10 @@ class RustDebugRunner : ProgramRunner<RunnerSettings> {
             } catch (e: java.io.IOException) {
                 ""
             }
-            val header = StringBuilder("Test $test, run $run\nInput:\n").append(shown(start))
-            val answer = RustWorkspace.readOrNull(workspace.taskDirectory(task).resolve("tests").resolve(test + workspace.answerExtension))
+            val header = StringBuilder((title ?: "Test $test, run $run") + "\nInput:\n").append(shown(start))
+            // (a generated test has its answer where the tester left it, and no other)
+            val answer = if (title != null) answerFile?.let { RustWorkspace.readOrNull(it) }
+                else RustWorkspace.readOrNull(workspace.taskDirectory(task).resolve("tests").resolve(test + workspace.answerExtension))
             if (checked && answer != null) {
                 header.append("\nExpected:\n").append(shown(answer))
             }
@@ -978,7 +1028,8 @@ class RustDebugRunner : ProgramRunner<RunnerSettings> {
          */
         fun recordRuns(configuration: RustTaskConfiguration, workspace: RustWorkspace, test: String,
                        indicator: com.intellij.openapi.progress.ProgressIndicator? = null,
-                       extra: Map<String, String> = emptyMap(), kept: (java.nio.file.Path) -> Unit = {}): Recorded {
+                       extra: Map<String, String> = emptyMap(), generated: Int? = null,
+                       kept: (java.nio.file.Path) -> Unit = {}): Recorded {
             val task = configuration.taskName
             if (!isPlainName(task)) {
                 // (the directory of what its runs read is made of the name, and cleared of what was there)
@@ -1021,7 +1072,8 @@ class RustDebugRunner : ProgramRunner<RunnerSettings> {
             val relative = recordDirectory(workspace, task) + "/" + own
             val directory = workspace.root.resolve(relative)
             kept(directory)
-            val (_, variables) = configuration.runCommand(workspace, test, false, null)
+            // (a generated test is asked for by its number, and is called the same whatever its number)
+            val (_, variables) = configuration.runCommand(workspace, generated?.let { RustTaskConfiguration.extraTest(it) } ?: test, false, null)
             val told = variables.filterKeys { it != "CHELPER_TEAMCITY" } + extra + ("CHELPER_RUN_INPUTS" to relative)
             val handler = com.intellij.execution.process.CapturingProcessHandler(
                 workspace.commandLine(configuration.cargoCommand(workspace, false), told))
@@ -1034,7 +1086,9 @@ class RustDebugRunner : ProgramRunner<RunnerSettings> {
             }
             val inputs = generateSequence(1) { it + 1 }.map { directory.resolve("$test.$it.in") }
                 .takeWhile { java.nio.file.Files.isRegularFile(it) }.toList()
-            return Recorded(inputs, output.exitCode, output.stdout, output.stderr)
+            val whole = directory.resolve("$GENERATED.in").takeIf { generated != null && java.nio.file.Files.isRegularFile(it) }
+            val answer = directory.resolve("$GENERATED.ans").takeIf { generated != null && java.nio.file.Files.isRegularFile(it) }
+            return Recorded(inputs, output.exitCode, output.stdout, output.stderr, whole, answer)
         }
 
         private val LABELS = setOf("Input:", "Expected:", "Output:")

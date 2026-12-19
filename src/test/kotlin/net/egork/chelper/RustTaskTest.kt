@@ -818,6 +818,40 @@ class RustTaskTest : JavaCodeInsightFixtureTestCase() {
         override fun isPassParentEnvs(): Boolean = parent
     }
 
+    fun testAGeneratedTestOfTheTestTreeIsRunByItsNumber() {
+        val workspace = RustWorkspace.of(project)!!
+        RustTasks.create(workspace, RustTasks.parse(json("B. Second")))
+        val part = RustTaskSettings.createPart(workspace, "b_second", "extra_tests")
+        val file = workspace.virtualFile(part)!!
+        val psi = com.intellij.psi.PsiManager.getInstance(project).findFile(file)!!
+        // what Run and Debug on a node of the test tree are given: where the test is said to be, and the node
+        fun context(url: String?): com.intellij.execution.actions.ConfigurationContext {
+            val data = com.intellij.openapi.actionSystem.impl.SimpleDataContext.builder()
+                .add(com.intellij.openapi.actionSystem.CommonDataKeys.PROJECT, project)
+                .add(com.intellij.execution.Location.DATA_KEY, com.intellij.execution.PsiLocation(project, psi))
+            if (url != null) {
+                data.add(com.intellij.execution.testframework.AbstractTestProxy.DATA_KEY,
+                    com.intellij.execution.testframework.sm.runner.SMTestProxy("Extra test 3", false, url))
+            }
+            return com.intellij.execution.actions.ConfigurationContext.getFromContext(data.build(), com.intellij.openapi.actionSystem.ActionPlaces.UNKNOWN)
+        }
+        val producer = net.egork.chelper.rust.RustSingleTestProducer()
+        val made = producer.createConfigurationFromContext(context("chelper-extra://b_second/3"))
+        assertNotNull(made)
+        val configuration = made!!.configuration as RustTaskConfiguration
+        assertEquals(listOf("b_second", "extra/3", "b_second #extra 3"), listOf(configuration.taskName, configuration.tests, configuration.name))
+        assertTrue(producer.isConfigurationFromContext(configuration, context("chelper-extra://b_second/3")))
+        assertFalse(producer.isConfigurationFromContext(configuration, context("chelper-extra://b_second/4")))
+        // the tester is told the number, and no stored test
+        val told = configuration.testerEnvironment(workspace, configuration.tests, false)
+        assertEquals("3", told["CHELPER_EXTRA_TESTS"])
+        assertFalse(told.containsKey("CHELPER_TESTS"))
+        // the program that makes the tests is not a test by itself, nor is a generated test of a task that is not there
+        assertNull(producer.createConfigurationFromContext(context(null)))
+        assertNull(producer.createConfigurationFromContext(context("chelper-extra://no_such_task/3")))
+        RustSupport.removeConfigurations(project, "b_second")
+    }
+
     fun testWhatTheIdeSaysOfTheRunsOfADebugReachesTheirSequence() {
         val workspace = RustWorkspace.of(project)!!
         RustTasks.create(workspace, RustTasks.parse(json("B. Second")))
@@ -1364,6 +1398,22 @@ class RustTaskTest : JavaCodeInsightFixtureTestCase() {
         // Rerun Failed takes the stored tests by where they are, not by what they are called
         assertEquals("2,_1", RustTaskConfiguration.failedTests(listOf(
             "chelper-rust://b_second/2", null, "chelper-rust://./b_second/_1", "java:test://x/y", "chelper-rust://b_second/2")))
+        // and the generated ones by their numbers: they are told to the tester apart from the stored ones
+        assertEquals("2,extra/3", RustTaskConfiguration.failedTests(listOf("chelper-rust://b_second/2", "chelper-extra://b_second/3", "chelper-extra://b_second/x")))
+        assertEquals("b_second" to "extra/3", RustTaskConfiguration.testAt("chelper-extra://./b_second/3"))
+        assertEquals("b_second" to "_1", RustTaskConfiguration.testAt("chelper-rust://b_second/_1"))
+        assertNull(RustTaskConfiguration.testAt("chelper-extra://b_second/0"))
+        assertEquals(3, RustTaskConfiguration.onlyExtra(" extra/3 "))
+        assertNull(RustTaskConfiguration.onlyExtra("extra/3,1"))
+        assertNull(RustTaskConfiguration.onlyExtra("extra"))
+        val generated = RustSupport.configuration(project, "b_second", false).configuration as RustTaskConfiguration
+        val told = generated.testerEnvironment(RustWorkspace.of(project)!!, "extra/3,2,extra/1", false)
+        assertEquals(listOf("3,1", "2"), listOf(told["CHELPER_EXTRA_TESTS"], told["CHELPER_TESTS"]))
+        val alone = generated.testerEnvironment(RustWorkspace.of(project)!!, "extra/3", false)
+        assertEquals("3", alone["CHELPER_EXTRA_TESTS"])
+        assertFalse(alone.containsKey("CHELPER_TESTS"))
+        assertNull(generated.testerEnvironment(RustWorkspace.of(project)!!, "2", false)["CHELPER_EXTRA_TESTS"])
+        RustSupport.removeConfigurations(project, "b_second")
     }
 
     fun testBuildSwitch() {

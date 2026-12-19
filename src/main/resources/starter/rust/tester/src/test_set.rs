@@ -21,6 +21,9 @@ pub struct Request {
     pub skipped: Vec<String>,
     /// Generate tests until one fails.
     pub stress: bool,
+    /// The numbers of the generated tests to run, and no others; all of them without it, where
+    /// the stored tests are all run.
+    pub extra: Option<Vec<u64>>,
 }
 
 impl Request {
@@ -29,6 +32,8 @@ impl Request {
             tests: std::env::var_os("CHELPER_TESTS").map(|_| names_from("CHELPER_TESTS")),
             skipped: names_from("CHELPER_SKIP_TESTS"),
             stress: std::env::var_os("CHELPER_STRESS").is_some(),
+            extra: std::env::var_os("CHELPER_EXTRA_TESTS")
+                .map(|_| names_from("CHELPER_EXTRA_TESTS").iter().filter_map(|number| number.parse().ok()).collect()),
         }
     }
 }
@@ -43,10 +48,11 @@ pub fn run_tests(task: &mut Task, request: &Request) -> bool {
     if request.stress {
         return run_stress(task);
     }
-    let mut passed = run_stored(task, request);
-    // the generated tests are not among the ones that can be chosen: they are run with all of them
-    if request.tests.is_none() && task.extra_tests.is_some() {
-        passed = run_extra(task) && passed;
+    // The generated tests are run with all the stored ones, and not with chosen ones; or it is they
+    // that are chosen, by their numbers, and then the stored ones are only those that are named.
+    let mut passed = request.extra.is_some() && request.tests.is_none() || run_stored(task, request);
+    if task.extra_tests.is_some() && (request.extra.is_some() || request.tests.is_none()) {
+        passed = run_extra(task, request.extra.as_deref()) && passed;
     }
     passed
 }
@@ -472,7 +478,9 @@ fn stress_test(worker: &mut Task, number: u64) -> Option<Failed> {
 }
 
 /// The tests the extra_tests part of the task prints, each run once. Returns whether all passed.
-fn run_extra(task: &mut Task) -> bool {
+///
+/// @param chosen the numbers of the ones to run, all without it
+fn run_extra(task: &mut Task, chosen: Option<&[u64]>) -> bool {
     let set = "Extra tests";
     say(format!("{LINE}\n{BLUE}Test set: {set}{DEF}"));
     ide_message("testSuiteStarted", &[("name", set)]);
@@ -508,6 +516,9 @@ fn run_extra(task: &mut Task) -> bool {
     }
     let (mut total, mut failed, mut max_time) = (0, 0, 0);
     for number in 1..=count {
+        if chosen.is_some_and(|chosen| !chosen.contains(&number)) {
+            continue;
+        }
         let ide_name = format!("Extra test {number}");
         let _ = std::fs::remove_file(&answer);
         let mut problem = produce(&extra_tests, &[number.to_string().as_ref()], Stream::Null, &input, 60000);
@@ -520,8 +531,23 @@ fn run_extra(task: &mut Task) -> bool {
             }
         }
         total += 1;
-        ide_message("testStarted", &[("name", &ide_name)]);
+        // (told apart from a stored test by where it is said to be: there is no file of it)
+        let location = format!("chelper-extra://{}/{}", task.name, number);
+        ide_message("testStarted", &[("name", &ide_name), ("locationHint", &location)]);
         let expected = read_file(&answer);
+        if let Some(directory) = crate::task::record_directory() {
+            // A run that is to leave what it was sent, one before a debugger, leaves the test itself
+            // there as well, and its answer if there is one: a generated test is no file otherwise.
+            let _ = std::fs::remove_file(directory.join("extra.ans"));
+            if problem.is_empty() {
+                if let Err(error) = std::fs::copy(&input, directory.join("extra.in")) {
+                    eprintln!("The generated test could not be kept in {}: {error}", directory.display());
+                }
+                if answer.is_file() {
+                    let _ = std::fs::copy(&answer, directory.join("extra.ans"));
+                }
+            }
+        }
         print_test(&format!("extra {number}"), read_file(&input), expected.as_deref());
         let (verdict, printed) = if !problem.is_empty() {
             (Verdict::new(Kind::RuntimeError, problem), None)

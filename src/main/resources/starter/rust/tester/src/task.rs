@@ -144,6 +144,16 @@ pub struct Task {
     answer_extension: String,
 }
 
+/// Where a run that is told to leaves what the runs of the solution were sent, see
+/// CHELPER_RUN_INPUTS in main.rs: the directory, made if it is not there. None if the run is not
+/// told to, is a stress run, or cannot make it.
+pub fn record_directory() -> Option<PathBuf> {
+    let directory = std::env::var_os("CHELPER_RUN_INPUTS")
+        .filter(|directory| !directory.is_empty() && std::env::var_os("CHELPER_STRESS").is_none())?;
+    let directory = PathBuf::from(directory);
+    std::fs::create_dir_all(&directory).is_ok().then_some(directory)
+}
+
 impl Task {
     /// The task of that directory, its programs taken by their names from the ones cargo built:
     /// `<name>` is the solution, `<name>_checker` its checker and so on. Nothing if the solution

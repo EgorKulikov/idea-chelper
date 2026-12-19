@@ -328,7 +328,15 @@ class RustTaskConfiguration(project: Project, factory: ConfigurationFactory, nam
         if (stress) {
             variables["CHELPER_STRESS"] = "1"
         } else if (tests != null) {
-            variables["CHELPER_TESTS"] = tests
+            // (the generated tests among them are told by their numbers, and the stored ones by their names)
+            val names = tests.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+            val extra = names.mapNotNull { extraNumber(it) }
+            if (extra.isEmpty()) {
+                variables["CHELPER_TESTS"] = tests
+            } else {
+                variables["CHELPER_EXTRA_TESTS"] = extra.joinToString(",")
+                names.filter { extraNumber(it) == null }.takeIf { it.isNotEmpty() }?.let { variables["CHELPER_TESTS"] = it.joinToString(",") }
+            }
         } else {
             val skipped = RustTaskSettings.disabledTests(workspace, taskName)
             if (skipped.isNotEmpty()) {
@@ -400,6 +408,14 @@ class RustTaskConfiguration(project: Project, factory: ConfigurationFactory, nam
         override fun getTestLocator(): SMTestLocator = object : SMTestLocator {
             override fun getLocation(protocol: String, path: String, project: Project,
                                      scope: GlobalSearchScope): List<Location<*>> {
+                if (protocol == EXTRA_PROTOCOL) {
+                    // a generated test is no file: it is where the program that makes it is
+                    val task = path.substringBeforeLast('/').removePrefix("./")
+                    val workspace = RustWorkspace.of(project) ?: return emptyList()
+                    val file = workspace.knownFile(RustTaskSettings.partFile(workspace, task, "extra_tests")) ?: return emptyList()
+                    val psiFile = PsiManager.getInstance(project).findFile(file) ?: return emptyList()
+                    return listOf(PsiLocation(project, psiFile))
+                }
                 if (protocol != PROTOCOL) {
                     return emptyList()
                 }
@@ -501,6 +517,34 @@ class RustTaskConfiguration(project: Project, factory: ConfigurationFactory, nam
     companion object {
         const val PROTOCOL = "chelper-rust"
 
+        /** How a generated test is said to be located: `chelper-extra://<task>/<number>`. */
+        const val EXTRA_PROTOCOL = "chelper-extra"
+
+        /** What a generated test is called among the tests of a configuration: no stored test is called so, a file has no `/` in its name. */
+        fun extraTest(number: Int): String = "extra/$number"
+
+        /** The number of the generated test that is called so, if it is one. */
+        fun extraNumber(test: String): Int? = if (test.startsWith("extra/")) test.removePrefix("extra/").toIntOrNull()?.takeIf { it > 0 } else null
+
+        /** The number of the generated test, if the tests of a configuration are that one test. */
+        fun onlyExtra(tests: String?): Int? =
+            tests?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }?.singleOrNull()?.let { extraNumber(it) }
+
+        /** The task and the test, as a configuration names it, that a test of the test tree is by where it is said to be. */
+        fun testAt(url: String?): Pair<String, String>? {
+            val extra = url?.startsWith("$EXTRA_PROTOCOL://") == true
+            if (url == null || !extra && !url.startsWith("$PROTOCOL://")) {
+                return null
+            }
+            val path = url.substringAfter("://")
+            val task = path.substringBeforeLast('/', "").removePrefix("./")
+            val test = path.substringAfterLast('/')
+            if (task.isEmpty() || test.isEmpty()) {
+                return null
+            }
+            return task to (if (extra) extraTest(test.toIntOrNull()?.takeIf { it > 0 } ?: return null) else test)
+        }
+
         /** The script of a C++ project that builds a task and runs it, or writes its submission. */
         const val CMAKE_SCRIPT = "tools/chelper.cmake"
 
@@ -530,8 +574,7 @@ class RustTaskConfiguration(project: Project, factory: ConfigurationFactory, nam
          * reported with the location `chelper-rust://<task>/<test>`, whatever it is called in the tree.
          */
         fun failedTests(locations: List<String?>): String =
-            locations.mapNotNull { it?.takeIf { url -> url.startsWith("$PROTOCOL://") }?.substringAfterLast('/') }
-                .filter { it.isNotEmpty() }.distinct().joinToString(",")
+            locations.mapNotNull { testAt(it)?.second }.distinct().joinToString(",")
 
         /** Set on the execution environment of a run started by Stress Test. */
         val STRESS: com.intellij.openapi.util.Key<Boolean> = com.intellij.openapi.util.Key.create("chelper.rust.stress")
@@ -543,6 +586,18 @@ class RustSingleTestProducer : LazyRunConfigurationProducer<RustTaskConfiguratio
     override fun getConfigurationFactory(): ConfigurationFactory = RustTaskConfigurationType.instance().factory
 
     private fun testOf(context: ConfigurationContext): Pair<String, String>? {
+        // A generated test is no file: it is known by what the test tree has of it. (A stored one is known
+        // by its file, as it is where it is not the tree that it is run from.)
+        val reported = try {
+            AbstractTestProxy.DATA_KEY.getData(context.dataContext)?.locationUrl
+        } catch (e: Exception) {
+            null
+        }
+        val generated = RustTaskConfiguration.testAt(reported)
+            ?.takeIf { RustTaskConfiguration.extraNumber(it.second) != null }
+        if (generated != null) {
+            return generated.takeIf { RustWorkspace.of(context.project)?.isKnownTask(it.first) == true }
+        }
         val file = context.location?.virtualFile ?: return null
         return RustWorkspace.of(context.project)?.testOf(file)
     }
@@ -552,7 +607,7 @@ class RustSingleTestProducer : LazyRunConfigurationProducer<RustTaskConfiguratio
         val (task, test) = testOf(context) ?: return false
         configuration.taskName = task
         configuration.tests = test
-        configuration.name = "$task #$test"
+        configuration.name = "$task #${test.replace('/', ' ')}"
         return true
     }
 

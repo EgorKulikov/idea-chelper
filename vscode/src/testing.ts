@@ -103,7 +103,7 @@ export class Testing implements vscode.Disposable {
      * @param debug starts the debugger on a task, reading a test
      */
     constructor(private readonly workspace: () => Workspace | null,
-                private readonly debug: (task: string, test: string | null) => Thenable<unknown>) {
+                private readonly debug: (task: string, test: string | null, extra?: number) => Thenable<unknown>) {
         this.controller = vscode.tests.createTestController('chelper', 'CHelper');
         this.controller.refreshHandler = () => this.refresh();
         this.profiles = {
@@ -111,7 +111,9 @@ export class Testing implements vscode.Disposable {
             debug: this.controller.createRunProfile('Debug', vscode.TestRunProfileKind.Debug, async request => {
                 const [task, test] = (request.include?.[0]?.id ?? '').split('/');
                 if (task) {
-                    await this.debug(task, test === undefined || test.startsWith(':') ? null : test);
+                    // (a generated test, which a run has reported, is debugged by its number: there is no file of it)
+                    const extra = /^:Extra test ([1-9][0-9]*)$/.exec(test ?? '');
+                    await this.debug(task, test === undefined || test.startsWith(':') ? null : test, extra ? Number(extra[1]) : undefined);
                 }
             }, true),
         };

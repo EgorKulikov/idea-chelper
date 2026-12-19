@@ -154,6 +154,7 @@ class RustStarterTest : JavaCodeInsightFixtureTestCase() {
         assertTrue(submission, submission.contains("fn solve(") && submission.contains("pub struct Input"))
         built(workspace, main)
         stressed(main, target)
+        generated(workspace, target)
         assertFalse(submission, submission.contains("tester") || submission.contains("feature"))
         assertEquals("7\n", run("cargo", "run", "--quiet", "--package", "main", input = "1\n3 4\n").takeLast(2))
 
@@ -185,6 +186,46 @@ class RustStarterTest : JavaCodeInsightFixtureTestCase() {
      * every test: a test that fails is run once more by programs started for it, and that run is the one
      * told of; a solution that fails only because of what it kept from the tests before is said to be that.
      */
+    private fun generated(workspace: RustWorkspace, target: String) {
+        val part = RustTaskSettings.createPart(workspace, "a_sum", "extra_tests").toFile()
+        try {
+            val written = part.readText()
+            assertTrue(written, written.contains("const TESTS: u64 = 1;") && written.contains("    // out.println(n);\n"))
+            part.writeText(written.replace("const TESTS: u64 = 1;", "const TESTS: u64 = 2;")
+                .replace("    // out.println(n);\n", "    out.println(format!(\"1\\n{number} 100\"));\n"))
+            fun run(vararg told: Pair<String, String>): String {
+                val builder = ProcessBuilder("cargo", "run", "--quiet", "--package", "tester", "--", "run", "a_sum")
+                    .directory(root).redirectErrorStream(true)
+                builder.environment()["CARGO_TARGET_DIR"] = target
+                told.forEach { builder.environment()[it.first] = it.second }
+                val process = builder.start()
+                process.outputStream.close()
+                val output = net.egork.chelper.rust.RustBuild.plain(process.inputStream.readBytes().toString(Charsets.UTF_8))
+                assertTrue(output, process.waitFor(20, TimeUnit.MINUTES))
+                assertEquals(output, 0, process.exitValue())
+                return output
+            }
+            // the generated tests are run after the stored ones, and said to be where no stored test is
+            val all = run("CHELPER_TEAMCITY" to "1")
+            assertTrue(all, all.contains("##teamcity[testStarted name='Extra test 2' locationHint='chelper-extra://a_sum/2']") &&
+                all.contains("name='Extra test 1'") && all.contains("name='Test 1'"))
+            // one of them is run by its number, with no stored test, or with the stored tests that are named
+            val one = run("CHELPER_TEAMCITY" to "1", "CHELPER_EXTRA_TESTS" to "2")
+            assertTrue(one, one.contains("name='Extra test 2'") && !one.contains("name='Extra test 1'") && !one.contains("name='Test 1'"))
+            val named = run("CHELPER_TEAMCITY" to "1", "CHELPER_EXTRA_TESTS" to "1", "CHELPER_TESTS" to "1")
+            assertTrue(named, named.contains("name='Extra test 1'") && !named.contains("name='Extra test 2'") && named.contains("name='Test 1'"))
+            // and is left for a debugger where it is told: a generated test is no file otherwise
+            assertFalse(File(root, "kept_extra").exists())
+            run("CHELPER_EXTRA_TESTS" to "2", "CHELPER_RUN_INPUTS" to "kept_extra")
+            assertEquals("1\n2 100\n", File(root, "kept_extra/extra.in").readText())
+            assertFalse(File(root, "kept_extra/extra.ans").exists())
+            assertTrue(net.egork.chelper.rust.RustDebugRunner.leavesExtra(workspace))
+        } finally {
+            File(root, "kept_extra").deleteRecursively()
+            part.delete()
+        }
+    }
+
     private fun stressed(main: File, target: String) {
         val solution = main.readText()
         val stress = File(root, "tasks/a_sum/src/bin/a_sum_stress.rs")

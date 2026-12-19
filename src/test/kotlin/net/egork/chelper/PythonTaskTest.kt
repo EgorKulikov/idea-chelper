@@ -422,9 +422,21 @@ class PythonTaskTest : JavaCodeInsightFixtureTestCase() {
             "    print(1)\n    print(sys.argv[1], 100)\n")
         val extra = run(mapOf("CHELPER_TEAMCITY" to "1"))
         assertTrue(extra, extra.contains("##teamcity[testSuiteStarted name='Extra tests']") &&
-            extra.contains("##teamcity[testStarted name='Extra test 2']") && extra.contains("\n102\n"))
+            extra.contains("##teamcity[testStarted name='Extra test 2' locationHint='chelper-extra://a_sum/2']") && extra.contains("\n102\n"))
         assertFalse(extra, extra.contains("testFailed"))
         assertFalse(run(mapOf("CHELPER_TEAMCITY" to "1", "CHELPER_TESTS" to "1")).contains("Extra test"))
+        // one of them is run by its number, with no stored test, or with the stored tests that are named
+        val one = run(mapOf("CHELPER_TEAMCITY" to "1", "CHELPER_EXTRA_TESTS" to "2"))
+        assertTrue(one, one.contains("name='Extra test 2'") && !one.contains("name='Extra test 1'") && !one.contains("name='Test 1'"))
+        val named = run(mapOf("CHELPER_TEAMCITY" to "1", "CHELPER_EXTRA_TESTS" to "1", "CHELPER_TESTS" to "1"))
+        assertTrue(named, named.contains("name='Extra test 1'") && !named.contains("name='Extra test 2'") && named.contains("name='Test 1'"))
+        // and is left for a debugger where it is told: a generated test is no file otherwise
+        assertFalse(File(root, "kept_extra").exists())
+        run(mapOf("CHELPER_EXTRA_TESTS" to "2", "CHELPER_RUN_INPUTS" to "kept_extra"))
+        assertEquals("1\n2 100\n", File(root, "kept_extra/extra.in").readText().replace("\r\n", "\n"))
+        assertFalse(File(root, "kept_extra/extra.ans").exists())
+        File(root, "kept_extra").deleteRecursively()
+        assertTrue(net.egork.chelper.rust.RustDebugRunner.leavesExtra(workspace))
         File(root, "tasks/a_sum/extra_tests.py").delete()
 
         // a wrong answer is one, and a stress set finds a test that fails

@@ -10,7 +10,7 @@ import { Properties } from '../src/properties';
 import { LANGUAGES, Settings, Workspace, isMemoryLimit, language, replaceFile } from '../src/workspace';
 import * as starter from '../src/starter';
 import * as tasks from '../src/tasks';
-import { Debugged, debugConfiguration, debugOneByOne, freeRecording, freeRecordings, isPlainName, isRecordingKept, keepRecording, leavesRuns, newRecording, recordDirectory, recordedRun, recordedRuns, defaultPython, gone, kill, pythonCommand, runCommand, splitArguments, submissionCommand,
+import { Debugged, debugConfiguration, debugOneByOne, freeRecording, freeRecordings, isPlainName, isRecordingKept, keepRecording, leavesExtra, leavesRuns, newRecording, recordDirectory, recordedRun, recordedRuns, defaultPython, gone, kill, pythonCommand, runCommand, splitArguments, submissionCommand,
     submissionCopy, submissionPlace, writtenSince,
     JUDGES, SUBMITTER_SITES, judgeOf, judgesFor, loginCommand, submitterCommand, submitterRefusal, testerEnvironment, testsCommand, testsLeft } from '../src/commands';
 import { Printed, lineReader, parseMessage, plain, storedTest } from '../src/teamcity';
@@ -495,6 +495,9 @@ test('C++: a task, its names, its commands, archive and restore', () => {
     tasks.save(workspace, 'a_sum', described);
     assert.deepEqual(testerEnvironment(workspace, 'a_sum', {}), { CHELPER_TEAMCITY: '1', CHELPER_SKIP_TESTS: '2' });
     assert.deepEqual(testerEnvironment(workspace, 'a_sum', { tests: ['1', '_2'] }), { CHELPER_TEAMCITY: '1', CHELPER_TESTS: '1,_2' });
+    // (generated tests are told by their numbers, and with them only the stored ones that are named)
+    assert.deepEqual(testerEnvironment(workspace, 'a_sum', { extra: [3] }), { CHELPER_TEAMCITY: '1', CHELPER_EXTRA_TESTS: '3' });
+    assert.deepEqual(testerEnvironment(workspace, 'a_sum', { extra: [3, 1], tests: ['2'] }), { CHELPER_TEAMCITY: '1', CHELPER_EXTRA_TESTS: '3,1', CHELPER_TESTS: '2' });
     assert.deepEqual(testerEnvironment(workspace, 'a_sum', { stress: true, report: false }), { CHELPER_STRESS: '1' });
     // a task that is run whole is run as it is; with a test left out, what is left is named, less what is switched off
     assert.equal(testsLeft(workspace, 'a_sum', () => false), undefined);
@@ -691,6 +694,12 @@ test('the runs of a run twice task are debugged one after the other', async () =
     assert.equal(leavesRuns(cpp), false);
     assert.equal(leavesRuns(project('python')), true);
     assert.equal(leavesRuns(project('rust')), true);
+    // and one that is older than generated tests that are run by their numbers does not leave one for a debugger
+    assert.equal(leavesExtra(cpp), true);
+    fs.writeFileSync(tester, fs.readFileSync(tester, 'utf8').split('CHELPER_EXTRA_TESTS').join('CHELPER_NOTHING'));
+    assert.equal(leavesExtra(cpp), false);
+    assert.equal(leavesExtra(project('python')), true);
+    assert.equal(leavesExtra(project('rust')), true);
 });
 
 test('how a task is debugged', () => {

@@ -67,6 +67,10 @@ tells who that is.
 What the IDE asks for comes through the environment:
     CHELPER_TEAMCITY    tests are also reported as TeamCity service messages (a test tree)
     CHELPER_TESTS       the names of the tests to run, comma separated; all without it
+    CHELPER_EXTRA_TESTS the numbers of the generated tests to run, comma separated, and no others: the
+                        stored tests are then only those CHELPER_TESTS names. A debugger is given a
+                        generated test so: with CHELPER_RUN_INPUTS the test is left in that directory
+                        as extra.in, with its answer, if it has one, as extra.ans
     CHELPER_SKIP_TESTS  the names of the tests that are switched off
     CHELPER_RUN_INPUTS  a directory, from where the tool is started: what an interactor sent every run
                         of the solution on a test is left there, as <test>.<run>.in. A debugger, which starts the solution by itself,
@@ -3726,7 +3730,11 @@ def run_extra(task):
     if problem:
         return broken("extra_tests.py, asked how many tests it has: " + problem)
     total = failed = max_time = 0
+    # (the numbers of the ones to run, if it is said which: all without that)
+    chosen = names_from("CHELPER_EXTRA_TESTS") if "CHELPER_EXTRA_TESTS" in os.environ else None
     for number in range(1, count + 1):
+        if chosen is not None and str(number) not in chosen:
+            continue
         ide_name = "Extra test %d" % number
         if answer.exists():
             answer.unlink()
@@ -3738,8 +3746,23 @@ def run_extra(task):
             if problem:
                 problem = "brute.py failed: " + problem
         total += 1
-        ide_message("testStarted", name=ide_name)
+        # (told apart from a stored test by where it is said to be: there is no file of it)
+        ide_message("testStarted", name=ide_name, locationHint="chelper-extra://%s/%d" % (task.name, number))
         expected = read_file(answer)
+        if os.environ.get("CHELPER_RUN_INPUTS") and "CHELPER_STRESS" not in os.environ:
+            # A run that is to leave what it was sent, one before a debugger, leaves the test itself there
+            # as well, and its answer if there is one: a generated test is no file otherwise.
+            directory = Path(os.environ["CHELPER_RUN_INPUTS"])
+            try:
+                os.makedirs(directory, exist_ok=True)
+                if (directory / "extra.ans").exists():
+                    (directory / "extra.ans").unlink()
+                if not problem:
+                    shutil.copyfile(input, directory / "extra.in")
+                    if answer.exists():
+                        shutil.copyfile(answer, directory / "extra.ans")
+            except OSError as error:
+                print("The generated test could not be kept in %s: %s" % (directory, error.strerror or error), file=sys.stderr)
         print_test("extra %d" % number, read_file(input), expected)
         printed = None
         if problem:
@@ -3769,9 +3792,11 @@ def run_tests(task):
         say(BLUE, "The task has run_twice.py, which is what the solution is run against: interactor.py is not used", DEF)
     if "CHELPER_STRESS" in os.environ:
         return run_stress(task)
-    passed = run_stored(task)
-    # the generated tests are not among the ones that can be chosen: they are run with all of them
-    if "CHELPER_TESTS" not in os.environ and task.extra_tests:
+    # The generated tests are run with all the stored ones, and not with chosen ones; or it is they that
+    # are chosen, by their numbers, and then the stored ones are only those that are named.
+    extra = "CHELPER_EXTRA_TESTS" in os.environ
+    passed = (extra and "CHELPER_TESTS" not in os.environ) or run_stored(task)
+    if task.extra_tests and (extra or "CHELPER_TESTS" not in os.environ):
         passed = run_extra(task) and passed
     return passed
 

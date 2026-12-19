@@ -6,6 +6,8 @@
   `run_twice` sends it; it used to give the solution the test as it is, which a solution takes for its
   second run. (The tester has to leave what the runs are sent: **Update Project Files** in a project that
   was set up before.)
+- A generated test (one the part `extra_tests` makes) is debugged from the Testing view: Debug on "Extra test N",
+  once a run has reported it. (**Update Project Files** in a project that was set up before.)
 - **Debug Task** is not started for a task while an earlier Debug of it is still starting; the message that
   says so offers to debug anyway.
 - Python on Windows: a debugged solution reads its test in the encoding of the standard input, also by its

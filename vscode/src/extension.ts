@@ -6,7 +6,7 @@ import { LANGUAGES, Language, PROPERTIES_ENCODING, SETTINGS_FILE, Settings, Work
 import { Properties } from './properties';
 import * as tasks from './tasks';
 import * as starter from './starter';
-import { JUDGES, Judge, SESSIONS, SUBMITTER_SITES, debugBuildCommand, Debugged, debugConfiguration, debugOneByOne, freeRecording, freeRecordings, keepRecording, leavesRuns, newRecording, recordedRuns, fromRoot, gone, kill, runCommand, submissionCommand, submissionCopy,
+import { JUDGES, Judge, SESSIONS, SUBMITTER_SITES, debugBuildCommand, Debugged, debugConfiguration, debugOneByOne, freeRecording, freeRecordings, keepRecording, leavesExtra, leavesRuns, GENERATED, newRecording, recordedRuns, fromRoot, gone, kill, runCommand, submissionCommand, submissionCopy,
     submissionPlace, judgesFor, loginCommand, sessionsAreTracked, submitterCommand, submitterRefusal, testerEnvironment, testsCommand, writtenSince } from './commands';
 import { Listener } from './listener';
 import { DRAIN, Failure, Testing } from './testing';
@@ -833,7 +833,11 @@ async function submit(): Promise<string[] | undefined> {
 }
 
 /** Starts the debugger on a task reading a test, the first one if none is named. Resolves to whether it started. */
-async function debug(task?: string, test?: string | null, anyway = false): Promise<boolean> {
+/**
+ * @param extra the number of a generated test, one the part extra_tests makes, to debug the task on in the
+ *     place of a stored one: the tester is run first, to leave it
+ */
+async function debug(task?: string, test?: string | null, anyway = false, extra?: number): Promise<boolean> {
     const workspace = requireProject();
     task = task ?? (workspace && await requireTask(workspace)) ?? undefined;
     if (!workspace || !task) {
@@ -852,7 +856,7 @@ async function debug(task?: string, test?: string | null, anyway = false): Promi
         void vscode.window.showWarningMessage(`A Debug of ${named} is still starting: this one is not started. ` +
             '(Once its session is there, Debug starts the task anew.)', 'Debug Anyway').then(choice => {
             if (choice !== undefined) {
-                debug(named, asked, true).then(undefined, error => report(error, `Could not debug ${named}`));
+                debug(named, asked, true, extra).then(undefined, error => report(error, `Could not debug ${named}`));
             }
         });
         return false;
@@ -897,11 +901,17 @@ async function debug(task?: string, test?: string | null, anyway = false): Promi
     let twice: boolean;
     let alone: boolean;
     try {
-        if (test === undefined || test === null) {
+        alone = workspace.language.id !== 'rust' || workspace.processTester;
+        if (extra !== undefined && !alone) {
+            // (a task that is debugged with its tester runs its generated tests there)
+            extra = undefined;
+        }
+        if (extra !== undefined) {
+            test = GENERATED;
+        } else if (test === undefined || test === null) {
             const skipped = tasks.disabledTests(workspace, task);
             test = tasks.testNames(workspace, task).find(name => !skipped.includes(name)) ?? null;
         }
-        alone = workspace.language.id !== 'rust' || workspace.processTester;
         twice = test !== null && alone && tasks.interaction(workspace, named).interaction === 'RUN_TWICE';
     } catch (error) {
         backOut();
@@ -942,10 +952,15 @@ async function debug(task?: string, test?: string | null, anyway = false): Promi
                 return null;
             }
         }
-        if (!twice) {
+        if (extra !== undefined && (!leavesExtra(workspace) || (twice && !leavesRuns(workspace)))) {
+            vscode.window.showWarningMessage(`${named} is not debugged on a generated test: the tester of the project is older than this extension, ` +
+                'or was changed, and does not leave such a test for a debugger. CHelper: Update Project Files (Tester, Templates) brings one that is older up to date.');
+            return null;
+        }
+        if (!twice && extra === undefined) {
             return {};
         }
-        if (!leavesRuns(workspace)) {
+        if (extra === undefined && !leavesRuns(workspace)) {
             // (said once for a project: it is so for every task of it)
             if (!olderSaid.has(workspace.root)) {
                 olderSaid.add(workspace.root);
@@ -956,7 +971,7 @@ async function debug(task?: string, test?: string | null, anyway = false): Promi
         }
         // The solution is debugged by itself, and reads what the tester would have sent it: the tester runs
         // the test first, leaving what every run was sent, and the runs are debugged one after the other.
-        const recorded = await recordRuns(workspace, named, on!, chain);
+        const recorded = await recordRuns(workspace, named, on!, chain, extra);
         if (recorded !== null && (replaced() || recorded.inputs.length === 0)) {
             freeRecording(workspace, recorded.recording);
         }
@@ -989,11 +1004,22 @@ async function debug(task?: string, test?: string | null, anyway = false): Promi
             return ' What the run printed is in the output of CHelper.';
         };
         const ended = recorded.code === 0 ? '' : ` (it ended with ${recorded.code ?? 'no exit code'})`;
+        if (extra !== undefined && recorded.inputs.length === 0 && recorded.whole === undefined) {
+            // there is nothing to read a generated test from but what the tester left
+            vscode.window.showWarningMessage(recorded.recording === '' ? `${named} could not be run before it is debugged: ${recorded.text}. Nothing is debugged.`
+                : `The run of ${named} on extra test ${extra} that comes before the debugger left no test${ended}: nothing is debugged.` + printed());
+            freeRecording(workspace, recorded.recording);
+            over();
+            return false;
+        }
         if (recorded.recording === '') {
             // (nowhere to keep it: the test was not run)
             vscode.window.showWarningMessage(`${named} could not be run before it is debugged: ${recorded.text}. ` +
                 'The solution is debugged reading the test as it is.');
-        } else if (recorded.inputs.length > 0) {
+        } else if (recorded.inputs.length > 0 || recorded.whole !== undefined) {
+            // (a generated test of a task that is not run twice is read as it is, in the one session)
+            const runs = recorded.inputs.length > 0 ? recorded.inputs : [recorded.whole!];
+            const numbered = recorded.inputs.length > 0;
             if (recorded.inputs.length === 1) {
                 // (a first run that failed is the usual reason, and the run says it)
                 vscode.window.showWarningMessage(`The run of ${named} on test ${on} left what only its first run read${ended}: ` +
@@ -1003,8 +1029,8 @@ async function debug(task?: string, test?: string | null, anyway = false): Promi
             let lost = false;
             let configurations: vscode.DebugConfiguration[];
             try {
-                configurations = recorded.inputs.map((input, index) =>
-                    debugConfiguration(workspace, named, on, lldb, process.platform, input, index + 1) as unknown as vscode.DebugConfiguration);
+                configurations = runs.map((input, index) =>
+                    debugConfiguration(workspace, named, on, lldb, process.platform, input, numbered ? index + 1 : 0) as unknown as vscode.DebugConfiguration);
             } catch (error) {
                 over();
                 freeRecording(workspace, recorded.recording);
@@ -1075,6 +1101,8 @@ interface Chain extends Running {
 /** What the run that comes before the sessions of a Debug left: the files in the order of the runs, in their directory (from the root of the project), and how it ended. */
 interface Recorded {
     inputs: string[];
+    /** The generated test that was run, as the tester left it. */
+    whole?: string;
     recording: string;
     code: number | null;
     text: string;
@@ -1093,7 +1121,7 @@ const chains = new Map<string, Chain>();
  * it is freed. No files if the task could not be run, fewer than there are runs if a run
  * failed; null if the run was cancelled.
  */
-async function recordRuns(workspace: Workspace, task: string, test: string, running: Running): Promise<Recorded | null> {
+async function recordRuns(workspace: Workspace, task: string, test: string, running: Running, extra?: number): Promise<Recorded | null> {
     const command = runCommand(workspace, task, tasks.load(workspace, task), false);
     let recording: string;
     try {
@@ -1107,8 +1135,11 @@ async function recordRuns(workspace: Workspace, task: string, test: string, runn
     let ran: { code: number | null; text: string };
     try {
         // (told what a run of the task is told, but for the tests: what the programs print is not kept back)
-        ran = await execute(workspace, `Running ${task} on test ${test} for what its runs read`, command,
-            { ...testerEnvironment(workspace, task, { report: false, tests: [test] }), CHELPER_RUN_INPUTS: recording },
+        // (a generated test is asked for by its number, and is called the same whatever its number)
+        ran = await execute(workspace, extra === undefined ? `Running ${task} on test ${test} for what its runs read`
+            : `Running ${task} on extra test ${extra} for the debugger to have it`, command,
+            { ...testerEnvironment(workspace, task, extra === undefined ? { report: false, tests: [test] } : { report: false, extra: [extra] }),
+                CHELPER_RUN_INPUTS: recording },
             () => cancelled = true, running);
     } catch (error) {
         freeRecording(workspace, recording);
@@ -1118,7 +1149,9 @@ async function recordRuns(workspace: Workspace, task: string, test: string, runn
         freeRecording(workspace, recording);
         return null;
     }
-    return { inputs: recordedRuns(workspace, recording, test), recording, code: ran.code, text: ran.text };
+    const whole = path.join(workspace.root, ...recording.split('/'), GENERATED + '.in');
+    return { inputs: recordedRuns(workspace, recording, test), whole: extra !== undefined && fs.existsSync(whole) ? whole : undefined,
+        recording, code: ran.code, text: ran.text };
 }
 
 /** How many debug sessions were started by [debugged]: what tells the session of one from that of another. */
@@ -1572,7 +1605,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<Api> {
             createAndOpen(workspace, task).catch(error => report(error, 'Could not open the task that came from the browser'));
         }
     });
-    testing = new Testing(project, (task, test) => debug(task, test));
+    testing = new Testing(project, (task, test, extra) => debug(task, test, false, extra));
     const commands: Record<string, (...given: unknown[]) => unknown> = {
         'chelper.setup': setup,
         'chelper.updateProjectFiles': () => updateProjectFiles(context, true),

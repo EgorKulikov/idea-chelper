@@ -756,6 +756,42 @@ export async function run(): Promise<void> {
                 }
                 debugged.dispose();
             }
+
+            // A test that a program of the task makes is no file: a run reports it, and the Debug profile on
+            // it has the tester leave it, for the solution to read under the debugger.
+            const generator = path.join(path.dirname(tests), 'extra_tests.py');
+            fs.writeFileSync(generator, 'import sys\nif len(sys.argv) < 2:\n    print(2)\nelse:\n    print(1)\n    print(sys.argv[1], 100)\n');
+            const generated = new Debugged();
+            const started: vscode.DebugSession[] = [];
+            const starting = vscode.debug.onDidStartDebugSession(session => {
+                if (session.parentSession === undefined) {
+                    started.push(session);
+                }
+            });
+            try {
+                await api.runProfile('run', [task], []);
+                const second = `${task}/:Extra test 2`;
+                assert.ok(api.tests().includes(second), `the generated tests are in the view once a run has reported them: ${api.tests().join(', ')}`);
+                assert.deepEqual(api.failedTests(), [], 'the generated tests pass');
+                await api.runProfile('debug', [second], []);
+                await until('a debugging session of the generated test starts', () => started.length > 0, 5 * MINUTE);
+                const configuration = started[0].configuration;
+                assert.equal(configuration.name, `CHelper: ${task}`, 'the session that was started');
+                const file = /"((?:[^"\\]|\\.)*extra\.in)"/.exec(JSON.stringify(configuration));
+                assert.ok(file, `the solution reads the generated test: ${JSON.stringify(configuration)}`);
+                assert.equal(fs.readFileSync(JSON.parse(`"${file[1]}"`), 'utf8').replace(/\r/g, ''), '1\n2 100\n', 'the test that was left is the second one');
+                await until('the program ends', () => generated.ended, 2 * MINUTE);
+                if (generated.exitCode !== undefined) {
+                    assert.equal(generated.exitCode, 0, `the program ends well; the debugger said: ${generated.output.join('').slice(-2000)}`);
+                }
+            } finally {
+                starting.dispose();
+                if (!generated.ended) {
+                    await vscode.debug.stopDebugging();
+                }
+                generated.dispose();
+                fs.rmSync(generator, { force: true });
+            }
         });
     }
 

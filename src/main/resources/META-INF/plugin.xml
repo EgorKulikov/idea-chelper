@@ -39,6 +39,8 @@
             <li>Rust (with a tester that is a program), C++, Python: Debug of a run twice task debugs its runs one after the other, each reading
                 what it is sent (run Tools | CHelper | Update Project Files in a project set up before).</li>
             <li>Rust, C++, Python: one Debug of a run twice task is started at a time.</li>
+            <li>Rust (with a tester that is a program), C++, Python: a test that the part extra_tests makes is run and debugged
+                by itself from the test tree (after Update Project Files in a project set up before).</li>
             <li>Python: a debugged solution reads its test in the encoding of the standard input, also by its descriptor
                 (after Update Project Files in a project set up before).</li>
             <li>Java, Kotlin: an interactor that throws is a Wrong Answer (not where it is a VirtualMachineError, an InterruptedException or an IOException,

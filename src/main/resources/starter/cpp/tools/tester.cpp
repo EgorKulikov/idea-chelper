@@ -54,6 +54,10 @@
 //     CHELPER_TEAMCITY    tests are also reported as TeamCity service messages (a test tree)
 //     CHELPER_TESTS       the names of the tests to run, comma separated; all without it
 //     CHELPER_SKIP_TESTS  the names of the tests that are switched off
+//     CHELPER_EXTRA_TESTS the numbers of the generated tests to run, comma separated, and no others:
+//                         the stored tests are then only those CHELPER_TESTS names. A debugger is
+//                         given a generated test so: with CHELPER_RUN_INPUTS the test is left in
+//                         that directory as extra.in, with its answer, if it has one, as extra.ans
 //     CHELPER_RUN_INPUTS  a directory, from where the tester is started: what an interactor sent
 //                         every run of the solution on a test is left there, as <test>.<run>.in. A debugger, which starts the solution
 //                         by itself, gives it that: Debug of a run twice task runs the test this
@@ -4019,7 +4023,13 @@ static bool run_extra(const Task& task) {
         return broken("Extra tests", "extra_tests.cpp, asked how many tests it has: " + problem);
     }
     bool was_quiet = quiet;
+    // (the numbers of the ones to run, if it is said which: all without that)
+    const bool some = has_environment("CHELPER_EXTRA_TESTS");
+    const std::vector<std::string> chosen = names_from("CHELPER_EXTRA_TESTS");
     for (long long number = 1; number <= count; number++) {
+        if (some && std::find(chosen.begin(), chosen.end(), std::to_string(number)) == chosen.end()) {
+            continue;
+        }
         std::string ide_name = "Extra test " + std::to_string(number);
         std::error_code ignored;
         fs::remove(answer, ignored);
@@ -4033,8 +4043,27 @@ static bool run_extra(const Task& task) {
             problem = "extra_tests.cpp failed: " + problem;
         }
         total++;
-        ide_message("testStarted", {{"name", ide_name}});
+        // (told apart from a stored test by where it is said to be: there is no file of it)
+        ide_message("testStarted", {{"name", ide_name}, {"locationHint", "chelper-extra://" + task.name + "/" + std::to_string(number)}});
         std::optional<std::string> expected = read_file(answer);
+        if (const char* directory = std::getenv("CHELPER_RUN_INPUTS");
+                directory != nullptr && *directory != 0 && !has_environment("CHELPER_STRESS")) {
+            // A run that is to leave what it was sent, one before a debugger, leaves the test itself there
+            // as well, and its answer if there is one: a generated test is no file otherwise.
+            std::error_code failed;
+            fs::create_directories(fs::path(directory), failed);
+            fs::remove(fs::path(directory) / "extra.ans", failed);
+            if (problem.empty()) {
+                failed.clear();
+                fs::copy_file(input, fs::path(directory) / "extra.in", fs::copy_options::overwrite_existing, failed);
+                if (failed) {
+                    std::cerr << "The generated test could not be kept in " << directory << ": " << failed.message() << std::endl;
+                }
+                if (fs::is_regular_file(answer, failed)) {
+                    fs::copy_file(answer, fs::path(directory) / "extra.ans", fs::copy_options::overwrite_existing, failed);
+                }
+            }
+        }
         print_test("extra " + std::to_string(number), read_file(input), expected);
         Verdict verdict;
         std::optional<std::string> printed;
@@ -4138,9 +4167,11 @@ static int run(int argc, char** argv) {
     if (has_environment("CHELPER_STRESS")) {
         return run_stress(task) ? 0 : 1;
     }
-    bool passed = run_stored(task);
-    // the generated tests are not among the ones that can be chosen: they are run with all of them
-    if (!has_environment("CHELPER_TESTS") && !task.extra_tests.empty()) {
+    // The generated tests are run with all the stored ones, and not with chosen ones; or it is they that
+    // are chosen, by their numbers, and then the stored ones are only those that are named.
+    const bool extra = has_environment("CHELPER_EXTRA_TESTS");
+    bool passed = (extra && !has_environment("CHELPER_TESTS")) || run_stored(task);
+    if (!task.extra_tests.empty() && (extra || !has_environment("CHELPER_TESTS"))) {
         passed = run_extra(task) && passed;
     }
     return passed ? 0 : 1;

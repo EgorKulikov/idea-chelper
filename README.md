@@ -559,7 +559,12 @@ first, without a debugger, and leaves it in the directory of that Debug (`extra.
 `extra.ans` if the task has a `brute`), which the solution then reads under the debugger; a run twice task
 is debugged run by run on it, as on a stored test. It needs a tester that knows `CHELPER_EXTRA_TESTS`
 (*Update Project Files* in a project that was set up before), and a solution that is debugged by itself:
-not a Rust task whose tester is a library.
+not a Rust task whose tester is a library (Run of such a test by itself is refused there, and with a tester
+that is older, with a message that says so). The test is made anew by its number each time, so the program
+that makes the tests is to print the same test for the same number, as its template does; a number there is
+no test of any more is a test that failed. In a configuration a generated test is `extra/<number>` among its
+tests ("Only tests"), and Rerun Failed Tests takes the generated tests that failed with the stored ones; a
+debugger takes the first of the tests of its configuration.
 
 Only run twice tasks are debugged so. A task with an interactor of its own, or with an external one, is
 debugged reading the test as it is, as before, though the tester leaves what its runs were sent as well
@@ -606,7 +611,9 @@ is offered in a notification, once for a version of the plugin's files (*Not now
   told through its environment:
   - `CHELPER_TEAMCITY`: report tests as TeamCity service messages. A test kept in files is started with
     `locationHint='chelper-rust://<task>/<test name>'`: that is what opens its file, and what
-    *Rerun Failed Tests* takes the name of the test from, so the node itself can be called anything.
+    *Rerun Failed Tests* takes the name of the test from, so the node itself can be called anything. A
+    generated test is reported with `locationHint='chelper-extra://<task>/<number>'`, which opens the
+    program that makes it, and is what it is run and debugged by itself by.
   - `CHELPER_TESTS`: comma separated names of the tests to run, and nothing else; a test named here is run
     even if it is switched off. A test name is the name of its input file without the extension, so it has
     no comma in it.

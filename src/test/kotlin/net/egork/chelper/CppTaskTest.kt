@@ -269,15 +269,65 @@ class CppTaskTest : JavaCodeInsightFixtureTestCase() {
         // one of them is run by its number, with no stored test, or with the stored tests that are named
         val one = run(mapOf("CHELPER_TEAMCITY" to "1", "CHELPER_EXTRA_TESTS" to "2"))
         assertTrue(one, one.contains("name='Extra test 2'") && !one.contains("name='Extra test 1'") && !one.contains("name='Test 1'"))
-        val named = run(mapOf("CHELPER_TEAMCITY" to "1", "CHELPER_EXTRA_TESTS" to "1", "CHELPER_TESTS" to "1"))
-        assertTrue(named, named.contains("name='Extra test 1'") && !named.contains("name='Extra test 2'") && named.contains("name='Test 1'"))
+        File(root, "tasks/a_sum/tests/2.in").writeText("1\n7 8\n")
+        File(root, "tasks/a_sum/tests/2.ans").writeText("15\n")
+        try {
+            val named = run(mapOf("CHELPER_TEAMCITY" to "1", "CHELPER_EXTRA_TESTS" to "1", "CHELPER_TESTS" to "1"))
+            assertTrue(named, named.contains("name='Extra test 1'") && !named.contains("name='Extra test 2'") && named.contains("name='Test 1'") &&
+                !named.contains("name='Test 2'"))
+            assertTrue(named, named.indexOf("name='Test 1'") < named.indexOf("name='Extra test 1'"))
+            // several of them, as they are counted, and with none of them chosen none is run, nor is the program asked
+            val both = run(mapOf("CHELPER_TEAMCITY" to "1", "CHELPER_EXTRA_TESTS" to "2, 1,01,x"))
+            assertTrue(both, both.contains("name='Extra test 1'") && both.contains("name='Extra test 2'") && !both.contains("name='Test "))
+            val neither = run(mapOf("CHELPER_TEAMCITY" to "1", "CHELPER_EXTRA_TESTS" to "", "CHELPER_TESTS" to "2"))
+            assertTrue(neither, neither.contains("name='Test 2'") && !neither.contains("Extra test") && !neither.contains("name='Test 1'"))
+        } finally {
+            File(root, "tasks/a_sum/tests/2.in").delete()
+            File(root, "tasks/a_sum/tests/2.ans").delete()
+        }
+        // one that is not there is a test that failed: it was there when it was chosen
+        val missing = run(mapOf("CHELPER_TEAMCITY" to "1", "CHELPER_EXTRA_TESTS" to "2,7"), false)
+        assertTrue(missing, missing.contains("testFailed name='Extra test 7' message='there is no generated test 7: extra_tests.cpp has 2'") &&
+            missing.contains("testFinished name='Extra test 2'"))
         // and is left for a debugger where it is told: a generated test is no file otherwise
         assertFalse(File(root, "kept_extra").exists())
-        run(mapOf("CHELPER_EXTRA_TESTS" to "2", "CHELPER_RUN_INPUTS" to "kept_extra"))
-        assertEquals("1\n2 100\n", File(root, "kept_extra/extra.in").readText().replace("\r\n", "\n"))
-        assertFalse(File(root, "kept_extra/extra.ans").exists())
-        File(root, "kept_extra").deleteRecursively()
-        assertTrue(net.egork.chelper.rust.RustDebugRunner.leavesExtra(workspace))
+        try {
+            run(mapOf("CHELPER_EXTRA_TESTS" to "2", "CHELPER_RUN_INPUTS" to "kept_extra"))
+            assertEquals("1\n2 100\n", File(root, "kept_extra/extra.in").readText().replace("\r\n", "\n"))
+            assertFalse(File(root, "kept_extra/extra.ans").exists())
+            // with its answer, where the task has a slow solution that is right; what the test before it left is gone
+            File(root, "tasks/a_sum/brute.cpp").writeText("#include <iostream>\nint main() {\n    int t, a, b;\n    std::cin >> t >> a >> b;\n    std::cout << a + b << \"\\n\";\n}\n")
+            run(mapOf("CHELPER_EXTRA_TESTS" to "1", "CHELPER_RUN_INPUTS" to "kept_extra"))
+            assertEquals("1\n1 100\n", File(root, "kept_extra/extra.in").readText().replace("\r\n", "\n"))
+            assertEquals("101\n", File(root, "kept_extra/extra.ans").readText().replace("\r\n", "\n"))
+            File(root, "tasks/a_sum/brute.cpp").delete()
+            run(mapOf("CHELPER_EXTRA_TESTS" to "2", "CHELPER_RUN_INPUTS" to "kept_extra"))
+            assertFalse(File(root, "kept_extra/extra.ans").exists())
+            assertEquals(listOf("extra.in"), File(root, "kept_extra").list()!!.filter { it.startsWith("extra.") }.sorted())
+            // the plugin has it of that run, with what the console of its debugger starts with
+            val configuration = net.egork.chelper.rust.RustSupport.configuration(project, "a_sum", false).configuration as net.egork.chelper.rust.RustTaskConfiguration
+            val recorded = net.egork.chelper.rust.RustDebugRunner.recordRuns(configuration, workspace, net.egork.chelper.rust.RustDebugRunner.GENERATED, null, emptyMap(), 2)
+            assertEquals(recorded.text, "1\n2 100\n", recorded.whole?.toFile()?.readText()?.replace("\r\n", "\n"))
+            assertEquals(recorded.text, emptyList<java.nio.file.Path>(), recorded.inputs)
+            assertNull(recorded.answer)
+            assertEquals("Extra test 2\nInput:\n1\n2 100\n\nOutput:\n",
+                net.egork.chelper.rust.RustDebugRunner.runHeader(workspace, "a_sum", net.egork.chelper.rust.RustDebugRunner.GENERATED, recorded.whole!!, 0, true, "Extra test 2", recorded.answer))
+            com.intellij.openapi.util.io.FileUtil.delete(workspace.root.resolve(net.egork.chelper.rust.RustDebugRunner.recordDirectory(workspace, "a_sum")).toFile())
+            net.egork.chelper.rust.RustSupport.removeConfigurations(project, "a_sum")
+            // a tester that is older than that is told from one that knows of it
+            assertTrue(net.egork.chelper.rust.RustDebugRunner.leavesExtra(workspace))
+            val tester = File(root, "tools/tester.cpp")
+            val written = tester.readText()
+            tester.writeText(written.replace("CHELPER_EXTRA_TESTS", "CHELPER_EXTRA_NOTHING"))
+            try {
+                assertFalse(net.egork.chelper.rust.RustDebugRunner.leavesExtra(workspace))
+            } finally {
+                tester.writeText(written)
+            }
+        } finally {
+            File(root, "kept_extra").deleteRecursively()
+            File(root, "tasks/a_sum/brute.cpp").delete()
+        }
         File(root, "tasks/a_sum/extra_tests.cpp").delete()
         assertEquals(1, Regex("#include <vector>").findAll(submission).count())
 

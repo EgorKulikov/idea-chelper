@@ -3701,6 +3701,14 @@ def left_alone(generator):
         return False
 
 
+def extra_numbers():
+    """The numbers of the generated tests that are chosen (CHELPER_EXTRA_TESTS), None if none is said: numbers as
+    they are counted, and nothing else that could be read as one."""
+    if "CHELPER_EXTRA_TESTS" not in os.environ:
+        return None
+    return [int(name) for name in names_from("CHELPER_EXTRA_TESTS") if name.isascii() and name.isdigit()]
+
+
 def run_extra(task):
     """The tests the extra_tests part of the task prints, each run once. Returns whether all passed."""
     test_set = "Extra tests"
@@ -3716,6 +3724,8 @@ def run_extra(task):
         ide_message("testSuiteFinished", name=test_set)
         return False
 
+    if not task.extra_tests:
+        return broken("The task has no extra_tests.py")
     if task.interaction == Task.CONSOLE:
         return broken("An interactive task needs an interactor for its generated tests")
     input, answer, output = task.scratch / "extra.in", task.scratch / "extra.ans", task.scratch / "extra.out"
@@ -3731,9 +3741,20 @@ def run_extra(task):
         return broken("extra_tests.py, asked how many tests it has: " + problem)
     total = failed = max_time = 0
     # (the numbers of the ones to run, if it is said which: all without that)
-    chosen = names_from("CHELPER_EXTRA_TESTS") if "CHELPER_EXTRA_TESTS" in os.environ else None
+    chosen = extra_numbers()
+    # a test that is asked for and is not there is a test that failed: it was there when it was chosen
+    for number in chosen or []:
+        if 1 <= number <= count:
+            continue
+        missing = "there is no generated test %d: extra_tests.py has %d" % (number, count)
+        ide_message("testStarted", name="Extra test %d" % number)
+        ide_message("testFailed", name="Extra test %d" % number, message=missing)
+        ide_message("testFinished", name="Extra test %d" % number)
+        say(RED, missing, DEF)
+        total += 1
+        failed += 1
     for number in range(1, count + 1):
-        if chosen is not None and str(number) not in chosen:
+        if chosen is not None and number not in chosen:
             continue
         ide_name = "Extra test %d" % number
         if answer.exists():
@@ -3751,16 +3772,19 @@ def run_extra(task):
         expected = read_file(answer)
         if os.environ.get("CHELPER_RUN_INPUTS") and "CHELPER_STRESS" not in os.environ:
             # A run that is to leave what it was sent, one before a debugger, leaves the test itself there
-            # as well, and its answer if there is one: a generated test is no file otherwise.
+            # as well, and its answer if there is one: a generated test is no file otherwise. What a test
+            # before this one left there is gone first, and a file is there whole or not at all. (The test
+            # is left where it was made, whatever became of its answer.)
             directory = Path(os.environ["CHELPER_RUN_INPUTS"])
+            made = not problem or not problem.startswith("extra_tests.py failed")
             try:
                 os.makedirs(directory, exist_ok=True)
-                if (directory / "extra.ans").exists():
-                    (directory / "extra.ans").unlink()
-                if not problem:
-                    shutil.copyfile(input, directory / "extra.in")
-                    if answer.exists():
-                        shutil.copyfile(answer, directory / "extra.ans")
+                for source, name, there in ((input, "extra.in", made), (answer, "extra.ans", not problem and answer.exists())):
+                    if (directory / name).exists():
+                        (directory / name).unlink()
+                    if there:
+                        shutil.copyfile(source, directory / (name + ".part"))
+                        os.replace(directory / (name + ".part"), directory / name)
             except OSError as error:
                 print("The generated test could not be kept in %s: %s" % (directory, error.strerror or error), file=sys.stderr)
         print_test("extra %d" % number, read_file(input), expected)
@@ -3794,9 +3818,10 @@ def run_tests(task):
         return run_stress(task)
     # The generated tests are run with all the stored ones, and not with chosen ones; or it is they that
     # are chosen, by their numbers, and then the stored ones are only those that are named.
-    extra = "CHELPER_EXTRA_TESTS" in os.environ
-    passed = (extra and "CHELPER_TESTS" not in os.environ) or run_stored(task)
-    if task.extra_tests and (extra or "CHELPER_TESTS" not in os.environ):
+    # (none of them where none is chosen; ones that are chosen of a task that has none are tests that failed)
+    extra = extra_numbers()
+    passed = (extra is not None and "CHELPER_TESTS" not in os.environ) or run_stored(task)
+    if extra if extra is not None else ("CHELPER_TESTS" not in os.environ and task.extra_tests):
         passed = run_extra(task) and passed
     return passed
 

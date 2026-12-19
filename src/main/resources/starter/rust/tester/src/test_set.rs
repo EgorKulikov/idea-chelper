@@ -33,7 +33,12 @@ impl Request {
             skipped: names_from("CHELPER_SKIP_TESTS"),
             stress: std::env::var_os("CHELPER_STRESS").is_some(),
             extra: std::env::var_os("CHELPER_EXTRA_TESTS")
-                .map(|_| names_from("CHELPER_EXTRA_TESTS").iter().filter_map(|number| number.parse().ok()).collect()),
+                .map(|_| {
+                    // (numbers as they are counted, and nothing else that could be read as one)
+                    names_from("CHELPER_EXTRA_TESTS").iter()
+                        .filter(|number| number.bytes().all(|digit| digit.is_ascii_digit()))
+                        .filter_map(|number| number.parse().ok()).collect()
+                }),
         }
     }
 }
@@ -51,8 +56,10 @@ pub fn run_tests(task: &mut Task, request: &Request) -> bool {
     // The generated tests are run with all the stored ones, and not with chosen ones; or it is they
     // that are chosen, by their numbers, and then the stored ones are only those that are named.
     let mut passed = request.extra.is_some() && request.tests.is_none() || run_stored(task, request);
-    if task.extra_tests.is_some() && (request.extra.is_some() || request.tests.is_none()) {
-        passed = run_extra(task, request.extra.as_deref()) && passed;
+    // (none of them where none is chosen; ones that are chosen of a task that has none are tests that failed)
+    let chosen = request.extra.as_deref();
+    if chosen.is_some_and(|chosen| !chosen.is_empty()) || chosen.is_none() && request.tests.is_none() && task.extra_tests.is_some() {
+        passed = run_extra(task, chosen) && passed;
     }
     passed
 }
@@ -515,6 +522,17 @@ fn run_extra(task: &mut Task, chosen: Option<&[u64]>) -> bool {
         return broken(format!("{}, asked how many tests it has: {problem}", task.part_file("extra_tests")));
     }
     let (mut total, mut failed, mut max_time) = (0, 0, 0);
+    // a test that is asked for and is not there is a test that failed: it was there when it was chosen
+    for &number in chosen.unwrap_or_default().iter().filter(|&&number| number == 0 || number > count) {
+        let ide_name = format!("Extra test {number}");
+        let problem = format!("there is no generated test {number}: {} has {count}", task.part_file("extra_tests"));
+        ide_message("testStarted", &[("name", &ide_name)]);
+        ide_message("testFailed", &[("name", &ide_name), ("message", &problem)]);
+        ide_message("testFinished", &[("name", &ide_name)]);
+        say(format!("{RED}{problem}{DEF}"));
+        total += 1;
+        failed += 1;
+    }
     for number in 1..=count {
         if chosen.is_some_and(|chosen| !chosen.contains(&number)) {
             continue;
@@ -538,13 +556,18 @@ fn run_extra(task: &mut Task, chosen: Option<&[u64]>) -> bool {
         if let Some(directory) = crate::task::record_directory() {
             // A run that is to leave what it was sent, one before a debugger, leaves the test itself
             // there as well, and its answer if there is one: a generated test is no file otherwise.
-            let _ = std::fs::remove_file(directory.join("extra.ans"));
-            if problem.is_empty() {
-                if let Err(error) = std::fs::copy(&input, directory.join("extra.in")) {
-                    eprintln!("The generated test could not be kept in {}: {error}", directory.display());
+            // What a test before this one left there is gone first, and a file is there whole or not
+            // at all. (The test is left where it was made, whatever became of its answer.)
+            let made = problem.is_empty() || !problem.starts_with(&format!("{} failed", task.part_file("extra_tests")));
+            for (from, name, there) in [(&input, "extra.in", made), (&answer, "extra.ans", problem.is_empty() && answer.is_file())] {
+                let _ = std::fs::remove_file(directory.join(name));
+                if !there {
+                    continue;
                 }
-                if answer.is_file() {
-                    let _ = std::fs::copy(&answer, directory.join("extra.ans"));
+                let part = directory.join(format!("{name}.part"));
+                if let Err(error) = std::fs::copy(from, &part).and_then(|_| std::fs::rename(&part, directory.join(name))) {
+                    let _ = std::fs::remove_file(&part);
+                    eprintln!("The generated test could not be kept in {}: {error}", directory.display());
                 }
             }
         }

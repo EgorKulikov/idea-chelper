@@ -287,6 +287,12 @@ class RustTaskConfiguration(project: Project, factory: ConfigurationFactory, nam
         if (built != null && built.task != taskName) {
             throw ExecutionException("The run configuration was given another task while ${built.task} was being built")
         }
+        if (!stress && hasExtra(tests) && !RustDebugRunner.leavesExtra(workspace)) {
+            // (a tester that does not know of it would run every test of the task, and say nothing)
+            throw ExecutionException("A generated test is run by itself by a tester that is a program and knows CHELPER_EXTRA_TESTS: " +
+                "the tester of this project is a library, is older than this plugin, or was changed. " +
+                "Tools | CHelper | Update Project Files brings one that is older up to date.")
+        }
         val variables = LinkedHashMap(testerEnvironment(workspace, tests, stress, built?.programs))
         if (workspace.language == Language.RUST && built == null) {
             // no build was done for this run: what the IDE itself may have been told of one is not for it
@@ -405,32 +411,7 @@ class RustTaskConfiguration(project: Project, factory: ConfigurationFactory, nam
         /** The console takes input: an interactive task with no interactor reads what is typed there. */
         override fun isEditable(): Boolean = true
 
-        override fun getTestLocator(): SMTestLocator = object : SMTestLocator {
-            override fun getLocation(protocol: String, path: String, project: Project,
-                                     scope: GlobalSearchScope): List<Location<*>> {
-                if (protocol == EXTRA_PROTOCOL) {
-                    // a generated test is no file: it is where the program that makes it is
-                    val task = path.substringBeforeLast('/').removePrefix("./")
-                    val workspace = RustWorkspace.of(project) ?: return emptyList()
-                    val file = workspace.knownFile(RustTaskSettings.partFile(workspace, task, "extra_tests")) ?: return emptyList()
-                    val psiFile = PsiManager.getInstance(project).findFile(file) ?: return emptyList()
-                    return listOf(PsiLocation(project, psiFile))
-                }
-                if (protocol != PROTOCOL) {
-                    return emptyList()
-                }
-                // <task folder>/<test>, the folder possibly written as ./<task>
-                val test = path.substringAfterLast('/')
-                val task = path.substringBeforeLast('/').removePrefix("./")
-                val workspace = RustWorkspace.of(project) ?: return emptyList()
-                // called under a read action: only what the IDE knows already, no re-reading of the disk
-                val file = workspace.knownFile(
-                    workspace.taskDirectory(task).resolve("tests").resolve(test + workspace.inputExtension))
-                    ?: return emptyList()
-                val psiFile = PsiManager.getInstance(project).findFile(file) ?: return emptyList()
-                return listOf(PsiLocation(project, psiFile))
-            }
-        }
+        override fun getTestLocator(): SMTestLocator = LOCATOR
 
         override fun createRerunFailedTestsAction(consoleView: ConsoleView): AbstractRerunFailedTestsAction {
             val action = object : AbstractRerunFailedTestsAction(consoleView) {
@@ -515,6 +496,34 @@ class RustTaskConfiguration(project: Project, factory: ConfigurationFactory, nam
     }
 
     companion object {
+        /** Where the tests of the test tree are: a stored one its input file, a generated one the program that makes it. */
+        val LOCATOR: SMTestLocator = object : SMTestLocator {
+            override fun getLocation(protocol: String, path: String, project: Project,
+                                     scope: GlobalSearchScope): List<Location<*>> {
+                if (protocol == EXTRA_PROTOCOL) {
+                    // a generated test is no file: it is where the program that makes it is
+                    val task = path.substringBeforeLast('/').removePrefix("./")
+                    val workspace = RustWorkspace.of(project) ?: return emptyList()
+                    val file = workspace.knownFile(RustTaskSettings.partFile(workspace, task, "extra_tests")) ?: return emptyList()
+                    val psiFile = PsiManager.getInstance(project).findFile(file) ?: return emptyList()
+                    return listOf(PsiLocation(project, psiFile))
+                }
+                if (protocol != PROTOCOL) {
+                    return emptyList()
+                }
+                // <task folder>/<test>, the folder possibly written as ./<task>
+                val test = path.substringAfterLast('/')
+                val task = path.substringBeforeLast('/').removePrefix("./")
+                val workspace = RustWorkspace.of(project) ?: return emptyList()
+                // called under a read action: only what the IDE knows already, no re-reading of the disk
+                val file = workspace.knownFile(
+                    workspace.taskDirectory(task).resolve("tests").resolve(test + workspace.inputExtension))
+                    ?: return emptyList()
+                val psiFile = PsiManager.getInstance(project).findFile(file) ?: return emptyList()
+                return listOf(PsiLocation(project, psiFile))
+            }
+        }
+
         const val PROTOCOL = "chelper-rust"
 
         /** How a generated test is said to be located: `chelper-extra://<task>/<number>`. */
@@ -529,6 +538,17 @@ class RustTaskConfiguration(project: Project, factory: ConfigurationFactory, nam
         /** The number of the generated test, if the tests of a configuration are that one test. */
         fun onlyExtra(tests: String?): Int? =
             tests?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }?.singleOrNull()?.let { extraNumber(it) }
+
+        /**
+         * The number of the generated test a configuration is debugged on: the first of its tests, if that
+         * is a generated one. (A debugger takes one test, the first, as it does of stored ones.)
+         */
+        fun firstExtra(tests: String?): Int? =
+            tests?.split(',')?.map { it.trim() }?.firstOrNull { it.isNotEmpty() }?.let { extraNumber(it) }
+
+        /** Whether generated tests are among the tests of a configuration. */
+        fun hasExtra(tests: String?): Boolean =
+            tests?.split(',')?.any { extraNumber(it.trim()) != null } == true
 
         /** The task and the test, as a configuration names it, that a test of the test tree is by where it is said to be. */
         fun testAt(url: String?): Pair<String, String>? {
@@ -570,8 +590,9 @@ class RustTaskConfiguration(project: Project, factory: ConfigurationFactory, nam
             workspace.pythonCommand() + listOf(PYTHON_SCRIPT, action, task)
 
         /**
-         * The names of the stored tests among the failed ones, comma separated: a stored test is the one
-         * reported with the location `chelper-rust://<task>/<test>`, whatever it is called in the tree.
+         * The failed tests as a configuration names them, comma separated: a stored test is the one
+         * reported with the location `chelper-rust://<task>/<test>`, whatever it is called in the tree,
+         * and a generated one, `extra/<number>`, the one reported with `chelper-extra://<task>/<number>`.
          */
         fun failedTests(locations: List<String?>): String =
             locations.mapNotNull { testAt(it)?.second }.distinct().joinToString(",")
@@ -590,6 +611,8 @@ class RustSingleTestProducer : LazyRunConfigurationProducer<RustTaskConfiguratio
         // by its file, as it is where it is not the tree that it is run from.)
         val reported = try {
             AbstractTestProxy.DATA_KEY.getData(context.dataContext)?.locationUrl
+        } catch (e: com.intellij.openapi.progress.ProcessCanceledException) {
+            throw e
         } catch (e: Exception) {
             null
         }
@@ -610,6 +633,16 @@ class RustSingleTestProducer : LazyRunConfigurationProducer<RustTaskConfiguratio
         configuration.name = "$task #${test.replace('/', ' ')}"
         return true
     }
+
+    // A generated test is where the program that makes it is, a file that other kinds of configurations are
+    // made of as well: the test of the tree it was asked on is what is meant.
+    override fun isPreferredConfiguration(self: com.intellij.execution.actions.ConfigurationFromContext,
+                                          other: com.intellij.execution.actions.ConfigurationFromContext): Boolean =
+        RustTaskConfiguration.hasExtra((self.configuration as? RustTaskConfiguration)?.tests) || super.isPreferredConfiguration(self, other)
+
+    override fun shouldReplace(self: com.intellij.execution.actions.ConfigurationFromContext,
+                               other: com.intellij.execution.actions.ConfigurationFromContext): Boolean =
+        RustTaskConfiguration.hasExtra((self.configuration as? RustTaskConfiguration)?.tests) || super.shouldReplace(self, other)
 
     override fun isConfigurationFromContext(configuration: RustTaskConfiguration,
                                             context: ConfigurationContext): Boolean {

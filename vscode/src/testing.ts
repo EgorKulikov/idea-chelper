@@ -112,7 +112,8 @@ export class Testing implements vscode.Disposable {
                 const [task, test] = (request.include?.[0]?.id ?? '').split('/');
                 if (task) {
                     // (a generated test, which a run has reported, is debugged by its number: there is no file of it)
-                    const extra = /^:Extra test ([1-9][0-9]*)$/.exec(test ?? '');
+                    // (and no stored test is called so: an item of one has its file)
+                    const extra = request.include?.[0]?.uri === undefined ? /^:Extra test ([1-9][0-9]*)$/.exec(test ?? '') : null;
                     await this.debug(task, test === undefined || test.startsWith(':') ? null : test, extra ? Number(extra[1]) : undefined);
                 }
             }, true),

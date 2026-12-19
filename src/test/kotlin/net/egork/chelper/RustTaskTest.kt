@@ -835,6 +835,12 @@ class RustTaskTest : JavaCodeInsightFixtureTestCase() {
             }
             return com.intellij.execution.actions.ConfigurationContext.getFromContext(data.build(), com.intellij.openapi.actionSystem.ActionPlaces.UNKNOWN)
         }
+        // the test tree has a generated test where the program that makes it is, and a stored one at its input
+        val scope = com.intellij.psi.search.GlobalSearchScope.allScope(project)
+        val located = RustTaskConfiguration.LOCATOR.getLocation(RustTaskConfiguration.EXTRA_PROTOCOL, "b_second/3", project, scope)
+        assertEquals(listOf(file), located.map { it.virtualFile })
+        assertEquals(emptyList<Any>(), RustTaskConfiguration.LOCATOR.getLocation(RustTaskConfiguration.EXTRA_PROTOCOL, "no_such_task/3", project, scope))
+        assertEquals(emptyList<Any>(), RustTaskConfiguration.LOCATOR.getLocation("java:test", "b_second/3", project, scope))
         val producer = net.egork.chelper.rust.RustSingleTestProducer()
         val made = producer.createConfigurationFromContext(context("chelper-extra://b_second/3"))
         assertNotNull(made)
@@ -1406,6 +1412,9 @@ class RustTaskTest : JavaCodeInsightFixtureTestCase() {
         assertEquals(3, RustTaskConfiguration.onlyExtra(" extra/3 "))
         assertNull(RustTaskConfiguration.onlyExtra("extra/3,1"))
         assertNull(RustTaskConfiguration.onlyExtra("extra"))
+        // a debugger takes one test, the first: a generated one if that is first
+        assertEquals(listOf(3, 3, null, null), listOf("extra/3", " extra/3,extra/5,1", "1,extra/3", null).map { RustTaskConfiguration.firstExtra(it) })
+        assertEquals(listOf(true, true, false, false), listOf("extra/3", "1, extra/3", "1,2", null).map { RustTaskConfiguration.hasExtra(it) })
         val generated = RustSupport.configuration(project, "b_second", false).configuration as RustTaskConfiguration
         val told = generated.testerEnvironment(RustWorkspace.of(project)!!, "extra/3,2,extra/1", false)
         assertEquals(listOf("3,1", "2"), listOf(told["CHELPER_EXTRA_TESTS"], told["CHELPER_TESTS"]))

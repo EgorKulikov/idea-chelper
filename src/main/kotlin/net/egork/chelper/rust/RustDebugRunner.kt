@@ -59,7 +59,7 @@ class RustDebugRunner : ProgramRunner<RunnerSettings> {
         // A generated test, one the part extra_tests makes, where the solution is debugged by itself: there is
         // no file of it, and the tester is run first to leave it, as it is to leave what the runs are sent.
         val generated = if (configuration != null && workspace != null && workspace.hasTask(configuration.taskName) &&
-            (workspace.language != Language.RUST || workspace.processTester)) RustTaskConfiguration.onlyExtra(configuration.tests) else null
+            (workspace.language != Language.RUST || workspace.processTester)) RustTaskConfiguration.firstExtra(configuration.tests) else null
         val test = if (generated != null) GENERATED
             else if (configuration != null && workspace != null && workspace.hasTask(configuration.taskName) &&
                 runsApart(configuration, workspace)) debuggedTest(configuration, workspace) else null
@@ -119,6 +119,8 @@ class RustDebugRunner : ProgramRunner<RunnerSettings> {
             if (generated != null) "Running $task on extra test $generated for the debugger to have it" else "Running $task on test $test for what its runs read", true) {
             /** What the console of the one session starts with, where the solution reads a generated test as it is. */
             private var whole: String? = null
+            /** Whether the runs of the task are debugged one by one. */
+            private var twice = false
             private var recorded = Recorded(emptyList(), 0, "")
             private var headers = emptyList<String>()
             /** Whether the tester of the project is older than what is asked of it here. */
@@ -146,7 +148,8 @@ class RustDebugRunner : ProgramRunner<RunnerSettings> {
                         indicator.cancel()
                     }
                     indicator.checkCanceled()
-                    older = if (generated != null) !leavesExtra(workspace) || (runsApart(asked, workspace) && !leavesRuns(workspace))
+                    twice = runsApart(asked, workspace)
+                    older = if (generated != null) !leavesExtra(workspace) || (twice && !leavesRuns(workspace))
                         else !leavesRuns(workspace)
                     if (older) {
                         return
@@ -199,15 +202,22 @@ class RustDebugRunner : ProgramRunner<RunnerSettings> {
             private fun debugged() {
                 val printed = if (recorded.text.isBlank()) "" else
                     "<br><br>" + com.intellij.openapi.util.text.StringUtil.escapeXmlEntities(recorded.text).replace("\n", "<br>")
-                if (generated != null && (older || recorded.inputs.isEmpty())) {
-                    // A generated test is read as it is where the task is not run twice; there is nothing to
-                    // read it from but what the tester left.
+                if (generated != null && (older || !twice || recorded.inputs.isEmpty())) {
+                    // A generated test is read as it is where the task is not run twice, whatever its
+                    // interactor was sent, as a stored one is; there is nothing to read it from but what
+                    // the tester left.
                     val left = recorded.whole
                     if (older) {
                         warn(project, "$named is not debugged on a generated test: the tester of the project is older than this plugin, " +
                             "or was changed, and does not leave such a test for a debugger. Tools | CHelper | Update Project Files brings one that is older up to date.")
                         chain.end()
                     } else if (left != null) {
+                        if (twice) {
+                            // (as with a stored test whose run left nothing of what its runs read)
+                            warn(project, "The run of $shown that comes before the debugger left nothing of what its runs read" +
+                                (if (recorded.exitCode != 0) " (it ended with ${recorded.exitCode})" else "") +
+                                ": the solution is debugged reading the test as it is." + printed)
+                        }
                         asItIs(left, whole)
                     } else {
                         warn(project, (if (recorded.exitCode == NOT_RUN) "$named could not be run before it is debugged"

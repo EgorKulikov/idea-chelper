@@ -903,8 +903,11 @@ async function debug(task?: string, test?: string | null, anyway = false, extra?
     try {
         alone = workspace.language.id !== 'rust' || workspace.processTester;
         if (extra !== undefined && !alone) {
-            // (a task that is debugged with its tester runs its generated tests there)
-            extra = undefined;
+            // (a task that is debugged with its tester is debugged on all its tests, or on stored ones)
+            vscode.window.showWarningMessage(`${named} is not debugged on a generated test: the tester of this project is a library, ` +
+                'with which a task is debugged whole. Debug Task debugs it on its tests.');
+            backOut();
+            return false;
         }
         if (extra !== undefined) {
             test = GENERATED;
@@ -972,7 +975,8 @@ async function debug(task?: string, test?: string | null, anyway = false, extra?
         // The solution is debugged by itself, and reads what the tester would have sent it: the tester runs
         // the test first, leaving what every run was sent, and the runs are debugged one after the other.
         const recorded = await recordRuns(workspace, named, on!, chain, extra);
-        if (recorded !== null && (replaced() || recorded.inputs.length === 0)) {
+        if (recorded !== null && (replaced() || (recorded.inputs.length === 0 && recorded.whole === undefined))) {
+            // (nothing of it is read: a generated test that was left is, by the one session)
             freeRecording(workspace, recorded.recording);
         }
         return recorded === null || replaced() ? null : { recorded };
@@ -1004,6 +1008,7 @@ async function debug(task?: string, test?: string | null, anyway = false, extra?
             return ' What the run printed is in the output of CHelper.';
         };
         const ended = recorded.code === 0 ? '' : ` (it ended with ${recorded.code ?? 'no exit code'})`;
+        const label = extra !== undefined ? `extra test ${extra}` : `test ${on}`;
         if (extra !== undefined && recorded.inputs.length === 0 && recorded.whole === undefined) {
             // there is nothing to read a generated test from but what the tester left
             vscode.window.showWarningMessage(recorded.recording === '' ? `${named} could not be run before it is debugged: ${recorded.text}. Nothing is debugged.`
@@ -1017,12 +1022,18 @@ async function debug(task?: string, test?: string | null, anyway = false, extra?
             vscode.window.showWarningMessage(`${named} could not be run before it is debugged: ${recorded.text}. ` +
                 'The solution is debugged reading the test as it is.');
         } else if (recorded.inputs.length > 0 || recorded.whole !== undefined) {
-            // (a generated test of a task that is not run twice is read as it is, in the one session)
-            const runs = recorded.inputs.length > 0 ? recorded.inputs : [recorded.whole!];
-            const numbered = recorded.inputs.length > 0;
-            if (recorded.inputs.length === 1) {
+            // A generated test of a task that is not run twice is read as it is, in the one session, whatever
+            // its interactor was sent: as a stored one is.
+            const numbered = recorded.inputs.length > 0 && (extra === undefined || twice);
+            const runs = numbered ? recorded.inputs : [recorded.whole!];
+            if (!numbered && twice) {
+                // (as with a stored test whose run left nothing of what its runs read)
+                vscode.window.showWarningMessage(`The run of ${named} on ${label} left nothing of what its runs read${ended}` +
+                    ': the solution is debugged reading the test as it is.' + printed());
+            }
+            if (numbered && recorded.inputs.length === 1) {
                 // (a first run that failed is the usual reason, and the run says it)
-                vscode.window.showWarningMessage(`The run of ${named} on test ${on} left what only its first run read${ended}: ` +
+                vscode.window.showWarningMessage(`The run of ${named} on ${label} left what only its first run read${ended}: ` +
                     'that run is debugged, and no second one.' + (/stopped after/.test(recorded.text)
                         ? ' (The run before the debugger is of the build that is debugged, and is stopped at twice the time limit.)' : '') + printed());
             }

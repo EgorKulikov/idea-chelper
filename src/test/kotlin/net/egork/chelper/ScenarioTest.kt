@@ -535,6 +535,43 @@ class ScenarioTest : JavaCodeInsightFixtureTestCase() {
                         project.getService(RustWorkspace.Holder::class.java).forget()
                     }
                 }
+                if (recorded.inputs.size > 1) {
+                    // A test that a program of the task makes, the second of three, is run by its number and
+                    // left for a debugger, with what its runs read: it is the test that is in the file here.
+                    val generator = net.egork.chelper.rust.RustTaskSettings.partFile(workspace, task!!, "extra_tests")
+                    val input = text(File(tests, "1.in"))
+                    val literal = input.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n")
+                    assertFalse(what, Files.exists(generator))
+                    Files.writeString(generator, when (language) {
+                        Language.PYTHON -> "import sys\nif len(sys.argv) < 2:\n    print(3)\nelif sys.argv[1] == '2':\n" +
+                            "    sys.stdout.write(\"$literal\")\nelse:\n    print('no test')\n"
+                        Language.CPP -> "#include <cstring>\n#include <iostream>\nint main(int argc, char** argv) {\n" +
+                            "    if (argc < 2) { std::cout << 3 << std::endl; return 0; }\n" +
+                            "    if (std::strcmp(argv[1], \"2\") == 0) { std::cout << \"$literal\"; } else { std::cout << \"no test\\n\"; }\n}\n"
+                        else -> "fn main() {\n    match std::env::args().nth(1).as_deref() {\n        None => println!(\"3\"),\n" +
+                            "        Some(\"2\") => print!(\"{}\", \"$literal\"),\n        _ => println!(\"no test\"),\n    }\n}\n"
+                    })
+                    try {
+                        val name = net.egork.chelper.rust.RustDebugRunner.GENERATED
+                        val made = net.egork.chelper.rust.RustDebugRunner.recordRuns(configuration, workspace, name, null, tools, 2)
+                        assertEquals("$what, the generated test\n${made.text}", input, made.whole?.let { text(it.toFile()) })
+                        assertEquals("$what, the generated test\n${made.text}", strings(runs.asJsonArray), made.inputs.map { text(it.toFile()) })
+                        assertEquals(what, (1..made.inputs.size).map { "extra.$it.in" }, made.inputs.map { it.fileName.toString() })
+                        assertNull("$what: a generated test has an answer where the task has a slow solution that is right", made.answer)
+                        val header = net.egork.chelper.rust.RustDebugRunner.runHeader(workspace, task!!, name, made.whole!!, 0, true, "Extra test 2", made.answer)
+                        assertEquals("$what: $header", "Extra test 2\nInput:\n" + input.trimEnd() + "\n\nOutput:\n", header)
+                        val second = net.egork.chelper.rust.RustDebugRunner.runHeader(workspace, task!!, name, made.inputs[1], 2, true, "Extra test 2, run 2", made.answer)
+                        assertTrue("$what: $second", second.startsWith("Extra test 2, run 2\nInput:\n" + text(made.inputs[1].toFile()).trimEnd() + "\n") &&
+                            !second.contains("Expected:"))
+                        // one that there is none of is a test that failed, and leaves nothing
+                        val none = net.egork.chelper.rust.RustDebugRunner.recordRuns(configuration, workspace, name, null, tools, 7)
+                        assertNull("$what\n${none.text}", none.whole)
+                        assertEquals("$what\n${none.text}", emptyList<java.nio.file.Path>(), none.inputs)
+                        assertTrue("$what: ${none.text}", none.text.contains("there is no generated test 7") && none.exitCode != 0 == failedRunEndsWithError(language))
+                    } finally {
+                        Files.deleteIfExists(generator)
+                    }
+                }
                 com.intellij.openapi.util.io.FileUtil.delete(all.toFile())
                 // what a Debug that goes on reads from stays when the task is debugged anew, and goes once it does not
                 val first = net.egork.chelper.rust.RustDebugRunner.recordRuns(configuration, workspace, "1", null, tools)

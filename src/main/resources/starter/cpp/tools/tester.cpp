@@ -3975,6 +3975,18 @@ static bool run_stress(const Task& task) {
                 verdict_name(verdict) + (verdict.message.empty() ? "" : " (" + verdict.message + ")"));
 }
 
+/// The numbers of the generated tests that are chosen (CHELPER_EXTRA_TESTS): numbers as they are counted, and
+/// nothing else that could be read as one.
+static std::vector<long long> extra_numbers() {
+    std::vector<long long> numbers;
+    for (const std::string& name : names_from("CHELPER_EXTRA_TESTS")) {
+        if (!name.empty() && name.size() <= 18 && std::all_of(name.begin(), name.end(), [](unsigned char digit) { return std::isdigit(digit) != 0; })) {
+            numbers.push_back(std::stoll(name));
+        }
+    }
+    return numbers;
+}
+
 /// The tests the extra_tests part of the task prints, each run once. Returns whether all passed.
 static bool run_extra(const Task& task) {
     const char* set = "Extra tests";
@@ -4005,6 +4017,9 @@ static bool run_extra(const Task& task) {
         ide_message("testSuiteFinished", {{"name", set}});
         return false;
     };
+    if (task.extra_tests.empty()) {
+        return broken("Extra tests", "The task has no extra_tests.cpp");
+    }
     if (task.interaction == Task::CONSOLE) {
         return broken("Extra tests", "An interactive task needs an interactor for its generated tests");
     }
@@ -4025,9 +4040,26 @@ static bool run_extra(const Task& task) {
     bool was_quiet = quiet;
     // (the numbers of the ones to run, if it is said which: all without that)
     const bool some = has_environment("CHELPER_EXTRA_TESTS");
-    const std::vector<std::string> chosen = names_from("CHELPER_EXTRA_TESTS");
+    const std::vector<long long> chosen = extra_numbers();
+    // a test that is asked for and is not there is a test that failed: it was there when it was chosen
+    for (long long number : chosen) {
+        if (number >= 1 && number <= count) {
+            continue;
+        }
+        std::string ide_name = "Extra test " + std::to_string(number);
+        std::string missing = "there is no generated test " + std::to_string(number) + ": extra_tests.cpp has " + std::to_string(count);
+        ide_message("testStarted", {{"name", ide_name}});
+        ide_message("testFailed", {{"name", ide_name}, {"message", missing}});
+        ide_message("testFinished", {{"name", ide_name}});
+        {
+            std::lock_guard<std::mutex> lock(print_mutex);
+            std::cout << RED << missing << DEF << std::endl;
+        }
+        total++;
+        failed++;
+    }
     for (long long number = 1; number <= count; number++) {
-        if (some && std::find(chosen.begin(), chosen.end(), std::to_string(number)) == chosen.end()) {
+        if (some && std::find(chosen.begin(), chosen.end(), number) == chosen.end()) {
             continue;
         }
         std::string ide_name = "Extra test " + std::to_string(number);
@@ -4049,18 +4081,31 @@ static bool run_extra(const Task& task) {
         if (const char* directory = std::getenv("CHELPER_RUN_INPUTS");
                 directory != nullptr && *directory != 0 && !has_environment("CHELPER_STRESS")) {
             // A run that is to leave what it was sent, one before a debugger, leaves the test itself there
-            // as well, and its answer if there is one: a generated test is no file otherwise.
-            std::error_code failed;
-            fs::create_directories(fs::path(directory), failed);
-            fs::remove(fs::path(directory) / "extra.ans", failed);
-            if (problem.empty()) {
-                failed.clear();
-                fs::copy_file(input, fs::path(directory) / "extra.in", fs::copy_options::overwrite_existing, failed);
-                if (failed) {
-                    std::cerr << "The generated test could not be kept in " << directory << ": " << failed.message() << std::endl;
+            // as well, and its answer if there is one: a generated test is no file otherwise. What a test
+            // before this one left there is gone first, and a file is there whole or not at all. (The test
+            // is left where it was made, whatever became of its answer.)
+            std::error_code failed_to;
+            fs::create_directories(fs::path(directory), failed_to);
+            const bool made = problem.empty() || problem.rfind("extra_tests.cpp failed", 0) != 0;
+            const std::pair<fs::path, std::string> kept[] = {{input, "extra.in"}, {answer, "extra.ans"}};
+            for (const auto& [from, name] : kept) {
+                failed_to.clear();
+                fs::remove(fs::path(directory) / name, failed_to);
+                failed_to.clear();
+                const bool there = name == "extra.in" ? made : problem.empty() && fs::is_regular_file(from, failed_to);
+                if (!there) {
+                    continue;
                 }
-                if (fs::is_regular_file(answer, failed)) {
-                    fs::copy_file(answer, fs::path(directory) / "extra.ans", fs::copy_options::overwrite_existing, failed);
+                const fs::path part = fs::path(directory) / (name + ".part");
+                failed_to.clear();
+                fs::copy_file(from, part, fs::copy_options::overwrite_existing, failed_to);
+                if (!failed_to) {
+                    fs::rename(part, fs::path(directory) / name, failed_to);
+                }
+                if (failed_to) {
+                    std::cerr << "The generated test could not be kept in " << directory << ": " << failed_to.message() << std::endl;
+                    std::error_code ignored_too;
+                    fs::remove(part, ignored_too);
                 }
             }
         }
@@ -4169,9 +4214,10 @@ static int run(int argc, char** argv) {
     }
     // The generated tests are run with all the stored ones, and not with chosen ones; or it is they that
     // are chosen, by their numbers, and then the stored ones are only those that are named.
+    // (none of them where none is chosen; ones that are chosen of a task that has none are tests that failed)
     const bool extra = has_environment("CHELPER_EXTRA_TESTS");
     bool passed = (extra && !has_environment("CHELPER_TESTS")) || run_stored(task);
-    if (!task.extra_tests.empty() && (extra || !has_environment("CHELPER_TESTS"))) {
+    if (extra ? !extra_numbers().empty() : !has_environment("CHELPER_TESTS") && !task.extra_tests.empty()) {
         passed = run_extra(task) && passed;
     }
     return passed ? 0 : 1;

@@ -756,44 +756,71 @@ export async function run(): Promise<void> {
                 }
                 debugged.dispose();
             }
-
-            // A test that a program of the task makes is no file: a run reports it, and the Debug profile on
-            // it has the tester leave it, for the solution to read under the debugger.
-            const generator = path.join(path.dirname(tests), 'extra_tests.py');
-            fs.writeFileSync(generator, 'import sys\nif len(sys.argv) < 2:\n    print(2)\nelse:\n    print(1)\n    print(sys.argv[1], 100)\n');
-            const generated = new Debugged();
-            const started: vscode.DebugSession[] = [];
-            const starting = vscode.debug.onDidStartDebugSession(session => {
-                if (session.parentSession === undefined) {
-                    started.push(session);
-                }
-            });
-            try {
-                await api.runProfile('run', [task], []);
-                const second = `${task}/:Extra test 2`;
-                assert.ok(api.tests().includes(second), `the generated tests are in the view once a run has reported them: ${api.tests().join(', ')}`);
-                assert.deepEqual(api.failedTests(), [], 'the generated tests pass');
-                await api.runProfile('debug', [second], []);
-                await until('a debugging session of the generated test starts', () => started.length > 0, 5 * MINUTE);
-                const configuration = started[0].configuration;
-                assert.equal(configuration.name, `CHelper: ${task}`, 'the session that was started');
-                const file = /"((?:[^"\\]|\\.)*extra\.in)"/.exec(JSON.stringify(configuration));
-                assert.ok(file, `the solution reads the generated test: ${JSON.stringify(configuration)}`);
-                assert.equal(fs.readFileSync(JSON.parse(`"${file[1]}"`), 'utf8').replace(/\r/g, ''), '1\n2 100\n', 'the test that was left is the second one');
-                await until('the program ends', () => generated.ended, 2 * MINUTE);
-                if (generated.exitCode !== undefined) {
-                    assert.equal(generated.exitCode, 0, `the program ends well; the debugger said: ${generated.output.join('').slice(-2000)}`);
-                }
-            } finally {
-                starting.dispose();
-                if (!generated.ended) {
-                    await vscode.debug.stopDebugging();
-                }
-                generated.dispose();
-                fs.rmSync(generator, { force: true });
-            }
         });
     }
+
+    await step('debug a generated test', async () => {
+        const needed = id === 'python' ? ['ms-python.debugpy'] : id === 'rust' ? ['vadimcn.vscode-lldb'] : ['vadimcn.vscode-lldb', 'ms-vscode.cpptools'];
+        if (!needed.some(one => vscode.extensions.getExtension(one) !== undefined)) {
+            throw new Skipped(`${needed.join(' or ')} is not installed in this Visual Studio Code: ${process.env.CHELPER_E2E_EXTENSIONS ?? ''}`);
+        }
+        // A test that a program of the task makes is no file: a run reports it, and the Debug profile on it
+        // has the tester leave it, for the solution to read under the debugger. Three tests, each of one
+        // case whose first number is the number of the test, and the second of them is debugged.
+        const workspace = Workspace.detect(root);
+        assert.ok(workspace, 'the folder is a project');
+        const generator = tasks.createPart(workspace, task, 'extra_tests');
+        fs.writeFileSync(generator, id === 'python'
+            ? 'import sys\nif len(sys.argv) < 2:\n    print(3)\nelse:\n    print(1)\n    print(sys.argv[1], 100)\n'
+            : id === 'cpp'
+                ? '#include <iostream>\nint main(int argc, char** argv) {\n    if (argc < 2) {\n        std::cout << 3 << std::endl;\n        return 0;\n    }\n' +
+                    '    std::cout << 1 << "\\n" << argv[1] << " 100\\n";\n}\n'
+                : 'fn main() {\n    match std::env::args().nth(1) {\n        None => println!("3"),\n        Some(number) => println!("1\\n{number} 100"),\n    }\n}\n');
+        const line = data.edits[data.edits.length - 1].replace.split('\n').filter(text => text.trim() !== '').pop()!;
+        const breakpoint = new vscode.SourceBreakpoint(new vscode.Location(vscode.Uri.file(main), new vscode.Position(read(main).split('\n').indexOf(line), 0)));
+        const debugged = new Debugged();
+        const started: vscode.DebugSession[] = [];
+        const starting = vscode.debug.onDidStartDebugSession(session => {
+            if (session.parentSession === undefined) {
+                started.push(session);
+            }
+        });
+        try {
+            await api.runProfile('run', [task], []);
+            const second = `${task}/:Extra test 2`;
+            assert.ok([1, 2, 3].every(number => api.tests().includes(`${task}/:Extra test ${number}`)),
+                `the generated tests are in the view once a run has reported them: ${api.tests().join(', ')}; ${api.lastRun().output.slice(-2000)}`);
+            assert.deepEqual(api.failedTests(), [], `the generated tests pass: ${api.lastRun().output.slice(-2000)}`);
+            vscode.debug.addBreakpoints([breakpoint]);
+            await api.runProfile('debug', [second], []);
+            // the solution has read the second test, and no other: what it holds where it prints the sum
+            assert.equal(Number(await debugged.valueAt(0, 'a', 10 * MINUTE)), 2, 'a of the generated test');
+            assert.equal(Number(await debugged.valueAt(0, 'b', MINUTE)), 100, 'b of the generated test');
+            assert.equal(started.length, 1, `one session: ${started.map(session => session.name).join(', ')}`);
+            assert.equal(started[0].configuration.name, `CHelper: ${task}`, 'the session that was started');
+            const file = /"((?:[^"\\]|\\.)*extra\.in)"/.exec(JSON.stringify(started[0].configuration));
+            assert.ok(file, `the solution reads the generated test: ${JSON.stringify(started[0].configuration)}`);
+            const left = JSON.parse(`"${file[1]}"`);
+            assert.equal(read(left), '1\n2 100\n', 'the test that was left is the second one');
+            // what it reads is kept while it is debugged: the file beside its directory says so
+            assert.ok(fs.existsSync(path.dirname(left) + '.in_use'), `the directory of the test is said to be read from: ${path.dirname(left)}`);
+            await debugged.proceed(0);
+            await until('the program ends', () => debugged.ended, MINUTE);
+            assert.equal(debugged.stops.length, 1, 'the stops: the test has one case');
+            if (debugged.exitCode !== undefined) {
+                assert.equal(debugged.exitCode, 0, `the program ends well; the debugger said: ${debugged.output.join('').slice(-2000)}`);
+            }
+            await until('what the session read is let go of', () => !fs.existsSync(path.dirname(left) + '.in_use'), MINUTE);
+        } finally {
+            starting.dispose();
+            vscode.debug.removeBreakpoints([breakpoint]);
+            if (!debugged.ended && started.length > 0) {
+                await vscode.debug.stopDebugging();
+            }
+            debugged.dispose();
+            fs.rmSync(generator, { force: true });
+        }
+    });
 
     if (id === 'python') {
         // the Python of the machine, as the extension calls it where the project does not say

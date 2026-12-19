@@ -193,7 +193,7 @@ class RustStarterTest : JavaCodeInsightFixtureTestCase() {
             assertTrue(written, written.contains("const TESTS: u64 = 1;") && written.contains("    // out.println(n);\n"))
             part.writeText(written.replace("const TESTS: u64 = 1;", "const TESTS: u64 = 2;")
                 .replace("    // out.println(n);\n", "    out.println(format!(\"1\\n{number} 100\"));\n"))
-            fun run(vararg told: Pair<String, String>): String {
+            fun run(vararg told: Pair<String, String>, succeeds: Boolean = true): String {
                 val builder = ProcessBuilder("cargo", "run", "--quiet", "--package", "tester", "--", "run", "a_sum")
                     .directory(root).redirectErrorStream(true)
                 builder.environment()["CARGO_TARGET_DIR"] = target
@@ -202,7 +202,7 @@ class RustStarterTest : JavaCodeInsightFixtureTestCase() {
                 process.outputStream.close()
                 val output = net.egork.chelper.rust.RustBuild.plain(process.inputStream.readBytes().toString(Charsets.UTF_8))
                 assertTrue(output, process.waitFor(20, TimeUnit.MINUTES))
-                assertEquals(output, 0, process.exitValue())
+                assertEquals(output, succeeds, process.exitValue() == 0)
                 return output
             }
             // the generated tests are run after the stored ones, and said to be where no stored test is
@@ -214,6 +214,16 @@ class RustStarterTest : JavaCodeInsightFixtureTestCase() {
             assertTrue(one, one.contains("name='Extra test 2'") && !one.contains("name='Extra test 1'") && !one.contains("name='Test 1'"))
             val named = run("CHELPER_TEAMCITY" to "1", "CHELPER_EXTRA_TESTS" to "1", "CHELPER_TESTS" to "1")
             assertTrue(named, named.contains("name='Extra test 1'") && !named.contains("name='Extra test 2'") && named.contains("name='Test 1'"))
+            assertTrue(named, named.indexOf("name='Test 1'") < named.indexOf("name='Extra test 1'"))
+            // not with stored tests that are chosen and no generated one; several of them, as they are counted
+            assertFalse(run("CHELPER_TEAMCITY" to "1", "CHELPER_TESTS" to "1").contains("Extra test"))
+            val both = run("CHELPER_TEAMCITY" to "1", "CHELPER_EXTRA_TESTS" to "2, 1,01,x")
+            assertTrue(both, both.contains("name='Extra test 1'") && both.contains("name='Extra test 2'") && !both.contains("name='Test "))
+            assertFalse(run("CHELPER_TEAMCITY" to "1", "CHELPER_EXTRA_TESTS" to "", "CHELPER_TESTS" to "1").contains("Extra test"))
+            // one that is not there is a test that failed: it was there when it was chosen
+            val missing = run("CHELPER_TEAMCITY" to "1", "CHELPER_EXTRA_TESTS" to "2,7", succeeds = false)
+            assertTrue(missing, missing.contains("testFailed name='Extra test 7' message='there is no generated test 7: a_sum_extra_tests.rs has 2'") &&
+                missing.contains("testFinished name='Extra test 2'"))
             // and is left for a debugger where it is told: a generated test is no file otherwise
             assertFalse(File(root, "kept_extra").exists())
             run("CHELPER_EXTRA_TESTS" to "2", "CHELPER_RUN_INPUTS" to "kept_extra")

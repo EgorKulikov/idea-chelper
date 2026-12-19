@@ -354,7 +354,9 @@ public class NewTester {
                 int depth = 0;
                 for (Throwable cause = e; cause != null && depth < 100; cause = cause.getCause(), depth++) {
                     // (also where the interactor has it in a failure of its own)
-                    itself &= !(cause instanceof VirtualMachineError) && !(cause instanceof InterruptedException);
+                    // (nor where it could not read or write what it needs: the files of a program of the setters, say)
+                    itself &= !(cause instanceof VirtualMachineError) && !(cause instanceof InterruptedException)
+                            && !(cause instanceof java.io.IOException) && !(cause instanceof java.io.UncheckedIOException);
                 }
                 verdict = new Verdict(itself ? Verdict.VerdictType.WA : Verdict.VerdictType.RTE, "interactor: " + e.getClass().getSimpleName());
             }

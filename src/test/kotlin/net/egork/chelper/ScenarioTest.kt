@@ -480,6 +480,11 @@ class ScenarioTest : JavaCodeInsightFixtureTestCase() {
                 assertEquals("$what: the run before a debugger leaves what the solution printed with what it was sent, and not by the test",
                     "of the run before", printedBefore.readText())
                 if (wasThere != null) printedBefore.writeText(wasThere) else printedBefore.delete()
+                if (recorded.inputs.size > 1 && case.get("passes")?.asBoolean != false && case.get("out")?.isJsonNull == false) {
+                    // (and there it is what the test is told to have printed)
+                    assertEquals("$what: what the solution printed, where the run before a debugger leaves it",
+                        case.get("out").asString.trim(), text(recorded.inputs[0].parent.resolve("1.out").toFile()).trim())
+                }
                 assertEquals("$what: what the runs were sent\n${recorded.text}", strings(runs.asJsonArray), recorded.inputs.map { text(it.toFile()) })
                 val kept = Files.list(all).use { it.toList() }
                 assertEquals("$what: one directory, of this Debug, and what is no such directory",

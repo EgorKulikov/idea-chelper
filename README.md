@@ -253,7 +253,7 @@ An interactor that throws, on reading something the solution should not have pri
 Answer, with its stack trace before the verdict; if the solution itself had thrown by then, that is the
 Runtime Error (so it is with the testers of the other languages: a solution that failed first is what is
 reported). Not where it is the machine that gave out or the test that was interrupted (a
-`VirtualMachineError` such as a stack overflow or no memory left, an `InterruptedException`): that is a
+`VirtualMachineError` such as a stack overflow or no memory left, an `InterruptedException`, an `IOException`): that is a
 Runtime Error, "interactor: ...", and so is a checker that throws where the interactor asks it
 (`runner.check`), "checker: ...", unless the interactor catches what it threw, which comes to it as it is. An interactor class that cannot be created, one with no public constructor without arguments,
 say, or whose class cannot be initialized, is a Runtime Error that says so: it tells nothing of the
@@ -517,8 +517,8 @@ there in RustRover and in IDEA with that plugin installed.
 A **run twice** task whose solution is debugged by itself (Rust with a tester that is a program, C++,
 Python) is debugged run by run. Debug first runs the test with the tester, without a debugger, to have what
 every run of the solution is sent (the tester leaves it in `target/chelper_debug/<task>/`, or
-`build/chelper_debug/<task>/`, in a directory of that Debug, which is there until the Debug after its
-last session removes it, as `<test>.<run>.in`; a file `<directory>.in_use` beside it says, to another IDE or
+`build/chelper_debug/<task>/`, in a directory of that Debug, which is there until a Debug of the task that runs the test
+so again, after its last session, removes it, as `<test>.<run>.in`; a file `<directory>.in_use` beside it says, to another IDE or
 editor that has the project open, that it is read from, and is believed for a day. It is the test Debug
 would take that is run so, a test that is a file: a task that has none is debugged as any other is. A task whose name is not a plain directory name, with
 a `:` in it say, has no such directory: it is debugged reading the test as it is); then the first run is
@@ -545,6 +545,11 @@ notification shows what it printed and the solution is debugged reading the test
 project that was set up by an older plugin does not leave these files: the solution is then debugged reading
 the test as it is, and a notification says so, once in a project while the IDE is open, until *Update
 Project Files* has brought the tester up to date.
+
+(The test is named to the tester as `CHELPER_TESTS` names tests: one whose name has a comma in it, or a
+space at its start or end, is debugged reading the test as it is. In CLion the run before the debugger is of
+the Debug build, and the debugger is given the first CMake profile that takes the configuration: keep a
+Debug profile first for the two to be the same program.)
 
 Only run twice tasks are debugged so. A task with an interactor of its own, or with an external one, is
 debugged reading the test as it is, as before, though the tester leaves what its runs were sent as well
@@ -600,8 +605,9 @@ is offered in a notification, once for a version of the plugin's files (*Not now
   - `CHELPER_RUN_INPUTS` (a tester that is a program only): a directory, from where the tester is started (the root of the project, when it
     is the plugin that starts it); what an interactor (the part
     `run_twice` among them) sends every run of the solution on a test is left there, as
-    `<test>.<run>.in`, and what the solution printed as `<test>.out`, which the file by the test is not
-    changed for (not in a stress run; a run that is told this is stopped as one nobody watches
+    `<test>.<run>.in`, and what the solution printed, where the tester keeps it (a run twice task whose runs
+    were both made), as `<test>.out`, which the file by the test is not changed for; what a generated test
+    before it left there under the same name may remain (not in a stress run; a run that is told this is stopped as one nobody watches
     is; a run that was to be started has a file, also one that could not be). It is for the tests that are files: the tests a program makes are all called `extra` there, each
     over the one before, and nothing is left of a testing tool, which runs the solution itself. Debug of a run twice task sets it, on a run of one test that comes before the
     debugger, and gives every run that file to read.

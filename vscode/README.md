@@ -100,7 +100,8 @@ with a message and leaves it as it is.
   say how the first ended), and so is one of a Debug that another one of the task replaced. The run of the tester is stopped at twice the time
   limit, or two seconds over it, so a solution that never ends is debugged too; if it leaves what only the
   first run read (a first run that failed), a warning says so and that run is debugged. If it leaves
-  nothing (the task does not build, say), a warning says so, what the run printed is in the output of
+  nothing (the task does not build, say; a C++ task that does not build, with its interactor and its other
+  parts, is not debugged at all: the build comes first there), a warning says so, what the run printed is in the output of
   CHelper, and the solution is debugged reading the test as it is. A project whose
   tester is older needs **Update Project Files** for that (which leaves a tester you have changed as it
   is: such a project is debugged as before). A task whose name is not a plain directory

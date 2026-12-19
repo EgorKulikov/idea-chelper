@@ -873,7 +873,12 @@ async function debug(task?: string, test?: string | null, anyway = false): Promi
     };
     // Nothing comes of this Debug before it has done anything: the one before it is the Debug of the task still.
     const backOut = () => {
-        settled();
+        // (what the one before it is still preparing is waited for by the Debug after this one: through this one)
+        if (before !== undefined) {
+            before.prepared.then(settled, settled);
+        } else {
+            settled();
+        }
         if (!replaced()) {
             if (before !== undefined) {
                 chains.set(key, before);
@@ -1128,6 +1133,9 @@ const UNKNOWN = 5000;
 /** How long the debugger of a session that is started anew is waited for, once the one before it is gone: there is a build before it, at times. */
 const RESTART = 10 * 60 * 1000;
 
+/** How long what a debugger said last is waited for once the debugger is gone. */
+const LAST_WORDS = 250;
+
 /** How long the exit code of a program is waited for once its debug session is over: a debugger may tell it last. */
 const EXIT_CODE = 2000;
 
@@ -1227,8 +1235,14 @@ function debugged(root: vscode.WorkspaceFolder | undefined, configuration: vscod
                         }, RESTART);
                         return;
                     }
-                    silent = true;
-                    told?.();
+                    // (what it said last may still be on its way: how the program ended is waited for a moment longer)
+                    setTimeout(() => {
+                        if (mine === generation) {
+                            silent = true;
+                            endOfOld = false;
+                            told?.();
+                        }
+                    }, LAST_WORDS);
                 },
             };
         },

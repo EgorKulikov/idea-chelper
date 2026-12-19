@@ -158,11 +158,31 @@ class LateCrashTask {
         inp.int()
         out.line("not a number")
         out.flush()
-        Thread.sleep(1)
+        // (once the interactor has made nothing of that, and is failing on it)
+        LateCrashTask.heard.await(10, java.util.concurrent.TimeUnit.SECONDS)
         throw IllegalStateException("boom")
     }
 
     fun run(inp: Reader, out: Printer) = solve(1, inp, out)
+
+    companion object {
+        /** Down once the interactor has read what was handed on. */
+        @Volatile
+        var heard = java.util.concurrent.CountDownLatch(1)
+    }
+}
+
+/** One that makes nothing of what is no number, and says that it has read it before it fails on it. */
+class HeardInteractor : Interactor {
+    override fun interact(input: String, expected: String?, runner: SolutionRunner): Verdict {
+        val solution = runner.run()
+        solution.toSolution.write(input.toByteArray())
+        solution.toSolution.close()
+        val line = BufferedReader(InputStreamReader(solution.fromSolution)).readLine()
+        LateCrashTask.heard.countDown()
+        line.trim().toInt()
+        return Verdict.OK
+    }
 }
 
 /** Hands on what no interactor makes anything of, and waits for an answer to it. */
@@ -1193,7 +1213,8 @@ sys.exit(0 if sys.stdin.readline().strip() == open(sys.argv[1][9:]).read().strip
         }
         // and one that had handed them on by itself, and fails a moment after the interactor has failed on them
         repeat(5) {
-            interacted(LateCrashTask::class.java, NumberInteractor::class.java, null, mapOf(), Test("5\n", null)) { ok, output, _ ->
+            LateCrashTask.heard = java.util.concurrent.CountDownLatch(1)
+            interacted(LateCrashTask::class.java, HeardInteractor::class.java, null, mapOf(), Test("5\n", null)) { ok, output, _ ->
                 assertFalse(output, ok)
                 assertTrue(output, output.contains("RunTime Error (IllegalStateException)"))
             }

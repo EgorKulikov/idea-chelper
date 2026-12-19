@@ -578,6 +578,25 @@ test('the runs of a run twice task are debugged one after the other', async () =
     end({ code: 0 });
     await settled();
     assert.deepEqual([going, errors.map(String)], [[0, 1], ['Error: no debugger']]);
+    // when no session of the runs is there any more, and none is to come, that is told: after the last one is over
+    let endLast: (result: { code: number | undefined }) => void = () => undefined;
+    let done = 0;
+    assert.equal(await debugOneByOne(2, index => ({
+        started: Promise.resolve(true),
+        over: index === 0 ? Promise.resolve({ code: 0 }) : new Promise(resolve => endLast = resolve),
+    }), () => false, last, () => undefined, () => done++), true);
+    await settled();
+    assert.equal(done, 0);
+    endLast({ code: 3 });
+    await settled();
+    assert.equal(done, 1);
+    // (and so it is when a run did not start, or failed)
+    for (const plan of [[{ starts: false }, {}], [{ code: 1 }, {}]]) {
+        done = 0;
+        await debugOneByOne(2, sessions(plan).start, () => false, () => undefined, () => undefined, () => done++);
+        await settled();
+        assert.equal(done, 1);
+    }
 
     // every Debug has a directory of its own for what the runs were sent; what the ones before left goes
     const cpp = project('cpp');
@@ -591,8 +610,11 @@ test('the runs of a run twice task are debugged one after the other', async () =
     // (the runs are those that are there one after the other)
     assert.deepEqual(recordedRuns(cpp, earlier, '1'), [recordedRun(cpp, earlier, '1', 1), recordedRun(cpp, earlier, '1', 2)]);
     assert.deepEqual(recordedRuns(cpp, earlier, '2'), []);
+    // (one that a Debug still reads from stays)
+    const meanwhile = newRecording(cpp, 'a', recording => recording === earlier);
+    assert.deepEqual(fs.readdirSync(path.join(cpp.root, 'build', 'chelper_debug', 'a')), [earlier.split('/').pop()]);
     const later = newRecording(cpp, 'a');
-    assert.notEqual(later, earlier);
+    assert.ok(later !== earlier && later !== meanwhile);
     assert.deepEqual(fs.readdirSync(path.join(cpp.root, 'build', 'chelper_debug', 'a')), []);
     // a project whose tester is older than that leaves nothing, and is not asked to
     const tester = path.join(cpp.root, 'tools', 'tester.cpp');

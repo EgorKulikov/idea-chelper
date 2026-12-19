@@ -528,7 +528,10 @@ impl Run {
         let (to_solution, sent) = std::sync::mpsc::channel::<Vec<u8>>();
         // (a run that is sent nothing has a file too)
         let record = record.and_then(|(directory, test)| {
-            std::fs::create_dir_all(directory).ok()?;
+            if let Err(error) = std::fs::create_dir_all(directory) {
+                eprintln!("What the runs are sent could not be kept in {}: {error}", directory.display());
+                return None;
+            }
             let file = directory.join(format!("{test}.{number}.in"));
             match std::fs::File::create(&file) {
                 Ok(created) => Some((created, file)),

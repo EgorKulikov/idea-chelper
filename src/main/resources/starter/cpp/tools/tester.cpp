@@ -1881,7 +1881,8 @@ struct Task {
     /// a task that is kept as a test, and the generated tests of a stress run.
     bool stops_runs() const {
         // (a run that is to leave what it was sent is one before a debugger: it is to end)
-        return stopping || std::getenv("CHELPER_KEPT") != nullptr || has_environment("CHELPER_RUN_INPUTS");
+        const char* recording = std::getenv("CHELPER_RUN_INPUTS");
+        return stopping || std::getenv("CHELPER_KEPT") != nullptr || (recording != nullptr && *recording != 0);
     }
 
     /// A solution that runs longer than this is stopped, where runs are stopped at all: those of a
@@ -2725,13 +2726,16 @@ static void from_interactor(Dialogue* dialogue, const std::atomic<bool>* stop) {
             dialogue->next_asked = true;
             dialogue->changed.notify_all();
             dialogue->changed.wait(lock, [&] { return !dialogue->next_asked || dialogue->stopped; });
+            if (!dialogue->next_asked) {
+                // the next run was started, and has a file whatever became of it since
+                number++;
+                record();
+            }
             if (dialogue->stopped) {
                 dialogue->interactor_silent = true;
                 return;
             }
             lock.unlock();
-            number++;
-            record();
         }
         send();
     }
@@ -2784,9 +2788,13 @@ static Verdict run_interactor(const Task& task, const fs::path& input, const fs:
     Dialogue dialogue;
     if (const char* directory = std::getenv("CHELPER_RUN_INPUTS");
             directory != nullptr && *directory != 0 && !has_environment("CHELPER_STRESS")) {
-        std::error_code ignored;
+        std::error_code failed;
         dialogue.record = fs::path(directory);
-        fs::create_directories(dialogue.record, ignored);
+        fs::create_directories(dialogue.record, failed);
+        if (failed) {
+            std::cerr << "What the runs are sent could not be kept in " << directory << ": " << failed.message() << std::endl;
+            dialogue.record.clear();
+        }
         // the test is named as its file is, less the extension of an input
         const std::string file = input.filename().string(), &extension = task.layout.input;
         dialogue.recorded_test = file.size() > extension.size() && !extension.empty() &&

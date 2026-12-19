@@ -21,6 +21,12 @@ import java.util.*;
  * @author Egor Kulikov (kulikov@devexperts.com)
  */
 public class NewTester {
+    /** What stands for the interactor of a task whose interactor class could not be loaded: nothing is made of it. */
+    private static final class NoInteractor {
+        private NoInteractor() {
+        }
+    }
+
     private static ObjectMapper mapper = new ObjectMapper().setSerializationInclusion(JsonInclude.Include.NON_NULL)
             .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false)
             .enable(SerializationFeature.INDENT_OUTPUT);
@@ -157,9 +163,18 @@ public class NewTester {
         Class readerClass = ownStreams ? null : Class.forName(readerFQN);
         Class writerClass = ownStreams ? null : Class.forName(writerFQN);
         Class checkerClass = Class.forName(task.checkerClass);
-        // (not initialized here: an interactor that cannot be is one that cannot be created, see runTest)
-        Class interactorClass = task.interactor == null ? null
-                : Class.forName(task.interactor, false, NewTester.class.getClassLoader());
+        // (Not initialized here: an interactor that cannot be is one that cannot be created, which every
+        // test says for itself. So is one that is not there, or lacks what it is made of.)
+        Class interactorClass = null;
+        if (task.interactor != null) {
+            try {
+                interactorClass = Class.forName(task.interactor, false, NewTester.class.getClassLoader());
+            } catch (ClassNotFoundException | LinkageError e) {
+                System.out.println(bad("The interactor " + task.interactor + " could not be loaded:"));
+                e.printStackTrace(System.out);
+                interactorClass = NoInteractor.class;
+            }
+        }
         TestType testType = task.testType;
         boolean truncate = task.truncate;
         if (task.contestName.isEmpty()) {

@@ -446,14 +446,18 @@ class SmokeTest {
         fun debugTwice() {
             val extension = language.main.substringAfterLast('.')
             // The task is given the part that runs it twice, as Edit Task gives it: from its template. It
-            // is changed to give both runs the test as it is, so that the solution, which knows nothing
-            // of two runs, does on both what it does.
+            // is changed for a solution that knows nothing of two runs: the first run is sent the test as
+            // it is, and stops at the breakpoint, which is on a line that is come to for every case of a
+            // test; the second is sent a test of no cases, and ends without stopping there. So a run that
+            // read what the other one was sent, or the test in the place of what it was sent, is seen.
             var part = root.resolve("templates/parts/run_twice.$extension").readText().replace("\$TASK", task)
             val changes = when (language.id) {
-                "rust" -> listOf("    send(b\"first\");\n" to "", "    send(b\"second\");\n" to "", "for line in &printed {" to "for line in &test {")
-                "cpp" -> listOf("cout << \"first\\n\" << test" to "cout << test", "    cout << \"second\\n\";\n" to "",
-                    "cout << printed << flush;" to "cout << test << flush;")
-                else -> listOf("    send(b\"first\")\n" to "", "    send(b\"second\")\n" to "", "for line in printed:" to "for line in test:")
+                "rust" -> listOf("    send(b\"first\");\n" to "", "    send(b\"second\");\n" to "    send(b\"0\");\n",
+                    "for line in &printed {" to "for line in printed.iter().take(0) {")
+                "cpp" -> listOf("cout << \"first\\n\" << test" to "cout << test", "    cout << \"second\\n\";\n" to "    cout << \"0\\n\";\n",
+                    "cout << printed << flush;" to "cout << flush;")
+                else -> listOf("    send(b\"first\")\n" to "", "    send(b\"second\")\n" to "    send(b\"0\")\n",
+                    "for line in printed:" to "for line in printed[:0]:")
             }
             for ((find, replace) in changes) {
                 assertEquals(1, part.replace("\r\n", "\n").split(find).size - 1, "the template of the part has '$find' once")
@@ -499,26 +503,40 @@ class SmokeTest {
                 driver.withContext(OnDispatcher.EDT) { current.stop() }
                 await("the debug session to end", 2.minutes) { debugger.getDebugSessions().isEmpty() }
             }
+            /** The run of the second session, once there is one: its tab, which stays when the session is over. */
+            fun second() = driver.service<RunContentManagerRef>(project).getAllDescriptors().firstOrNull { it.getDisplayName() == "$task (debug, run 2)" }
             // a first run that is stopped is the last: the second is not debugged
             act("Debug")
             awaitRun(1)
+            assertTrue(second() == null, "the second run is not debugged while the first is")
             stop(1)
             // (no session is the proof here, and one that were started would be there by now)
             Thread.sleep(15_000)
-            assertTrue(debugger.getDebugSessions().isEmpty(), "no run is debugged after one that was stopped: " +
+            assertTrue(debugger.getDebugSessions().isEmpty() && second() == null, "no run is debugged after one that was stopped: " +
                 debugger.getDebugSessions().joinToString { it.getSessionName() })
             // and one that ends well is followed by the second
             act("Debug")
             awaitRun(1)
             await("run 1 to end", 2.minutes) {
                 val current = session(1)
-                if (current != null && current.isSuspended()) {
-                    driver.withContext(OnDispatcher.EDT) { current.resume() }
+                if (current != null) {
+                    assertTrue(second() == null, "the second run is not debugged while the first is")
+                    if (current.isSuspended()) {
+                        driver.withContext(OnDispatcher.EDT) { current.resume() }
+                    }
                 }
                 current == null
             }
-            awaitRun(2)
-            stop(2)
+            // the second run reads a test with no case in it: it ends, and well, without coming to the line
+            await("run 2 to end without stopping at the breakpoint", 5.minutes) {
+                val current = session(2)
+                if (current != null && current.isSuspended()) {
+                    throw AssertionError("run 2 stopped at line ${current.getCurrentPosition()?.getLine()}: it does not read what the second run was sent")
+                }
+                second()?.getProcessHandler()?.isProcessTerminated() == true
+            }
+            assertEquals(0, second()!!.getProcessHandler()!!.getExitCode(), "how the second run ended")
+            await("the debug sessions to end", 2.minutes) { debugger.getDebugSessions().isEmpty() }
             ok("Debug of a run twice task debugged its two runs, one after the other")
         }
 

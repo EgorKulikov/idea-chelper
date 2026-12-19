@@ -453,10 +453,15 @@ let recordings = 0;
  * The directory, from the root of the project, a Debug of the task that starts now has what its runs were
  * sent left in: a new one, so that a Debug that still goes on keeps what it reads. What Debugs before it
  * left is removed, as far as it lets itself: a file a debugged program still reads may stay.
+ *
+ * @param kept whether a directory of an earlier Debug, from the root of the project, is still read from
  */
-export function newRecording(workspace: Workspace, task: string): string {
+export function newRecording(workspace: Workspace, task: string, kept: (recording: string) => boolean = () => false): string {
     const all = path.join(workspace.root, ...recordDirectory(workspace, task).split('/'));
     for (const left of fs.existsSync(all) ? fs.readdirSync(all) : []) {
+        if (kept(`${recordDirectory(workspace, task)}/${left}`)) {
+            continue;
+        }
         try {
             fs.rmSync(path.join(all, left), { recursive: true, force: true });
         } catch {
@@ -509,11 +514,18 @@ export interface Debugged {
  * @param replaced whether another Debug has taken the place of this one, which starts no session then
  * @param last is told the run after which no other was debugged though there was one, and how it ended
  * @param failed is told what went wrong with a run after the first, if something did
+ * @param done is told when no session of these runs is there any more, and none is to come
  */
 export async function debugOneByOne(runs: number, start: (index: number) => Debugged, replaced: () => boolean,
                                     last: (index: number, code: number | undefined) => void,
-                                    failed: (error: unknown) => void = () => undefined): Promise<boolean> {
-    const first = start(0);
+                                    failed: (error: unknown) => void = () => undefined, done: () => void = () => undefined): Promise<boolean> {
+    let first: Debugged;
+    try {
+        first = start(0);
+    } catch (error) {
+        done();
+        throw error;
+    }
     void (async () => {
         let run = first;
         for (let index = 1; index < runs; index++) {
@@ -530,8 +542,10 @@ export async function debugOneByOne(runs: number, start: (index: number) => Debu
             }
             run = start(index);
         }
-        await run.started;
-    })().catch(failed);
+        if (await run.started) {
+            await run.over;
+        }
+    })().catch(failed).then(done, done);
     return await first.started;
 }
 

@@ -1469,6 +1469,12 @@ class Dialogue:
             except OSError as error:
                 if capture:
                     capture.close()
+                if self.record:
+                    # a run that there was none of has no file
+                    try:
+                        os.remove("%s%d.in" % (self.record, number))
+                    except OSError:
+                        pass
                 message = "it could not be started: %s (%s)" % (command[0], error.strerror or error)
                 self.fail(Verdict.RUNTIME_ERROR,
                           "run %d: %s" % (number, message) if self.named or number > 1 else message)
@@ -1946,8 +1952,9 @@ def run_dialogue(task, input, answer, output, solution=None):
             test = file[:-len(extension)] if extension and file.endswith(extension) and len(file) > len(extension) \
                 else Path(input).stem
             record = os.path.join(os.environ["CHELPER_RUN_INPUTS"], test + ".")
-        except OSError:
-            pass
+        except OSError as error:
+            print("What the runs are sent could not be kept in %s: %s" % (os.environ["CHELPER_RUN_INPUTS"], error.strerror or error),
+                  file=sys.stderr)
     verdict = Dialogue(task, interactor, last_run if twice else None, solution, twice, record).wait()
     if twice and verdict.kind == Verdict.OK:
         elapsed = verdict.milliseconds
@@ -4452,7 +4459,8 @@ def action_debug(settings, name, test, given=None):
             pass
     # A run that was given what it reads says that it came to its end, with a file by that one: a debugger
     # that is told to stop it may end this process with 0 as well, and the run after it is not for it then.
-    ended = None if given is None else str(given) + ENDED
+    # (named from here: the solution may go to another directory)
+    ended = None if given is None else os.path.abspath(str(given)) + ENDED
 
     def mark():
         # (where it cannot be said, the run is taken for one that was stopped: that is all)

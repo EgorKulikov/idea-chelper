@@ -333,7 +333,7 @@ class BrokenInteractor : Interactor {
 
     companion object {
         init {
-            check(System.nanoTime() < 0) { "nothing to interact with" }
+            check(System.getProperty("java.version").isEmpty()) { "nothing to interact with" }
         }
     }
 }

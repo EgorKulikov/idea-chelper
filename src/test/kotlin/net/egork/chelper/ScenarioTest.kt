@@ -490,6 +490,15 @@ class ScenarioTest : JavaCodeInsightFixtureTestCase() {
                         val again = net.egork.chelper.rust.RustDebugRunner.recordRuns(configuration, renamed, "1", null, tools)
                         assertEquals("$what, with inputs that are .in.txt\n${again.text}", strings(runs.asJsonArray), again.inputs.map { text(it.toFile()) })
                         assertEquals(what, (1..again.inputs.size).map { "1.$it.in" }, again.inputs.map { it.fileName.toString() })
+                        // and by its own name, whatever that is
+                        Files.copy(tests.toPath().resolve("1.in.txt"), tests.toPath().resolve("of a.kind.in.txt"))
+                        try {
+                            val other = net.egork.chelper.rust.RustDebugRunner.recordRuns(configuration, renamed, "of a.kind", null, tools)
+                            assertEquals("$what, a test called otherwise\n${other.text}", (1..runs.asJsonArray.size()).map { "of a.kind.$it.in" },
+                                other.inputs.map { it.fileName.toString() })
+                        } finally {
+                            Files.delete(tests.toPath().resolve("of a.kind.in.txt"))
+                        }
                     } finally {
                         Files.move(tests.toPath().resolve("1.in.txt"), tests.toPath().resolve("1.in"))
                         Files.writeString(properties, written)
@@ -497,6 +506,15 @@ class ScenarioTest : JavaCodeInsightFixtureTestCase() {
                     }
                 }
                 com.intellij.openapi.util.io.FileUtil.delete(all.toFile())
+                // where nothing can be kept, nothing is, and the run says so: it is a run of the test all the same
+                Files.writeString(all, "in the way")
+                try {
+                    val none = net.egork.chelper.rust.RustDebugRunner.recordRuns(configuration, workspace, "1", null, tools)
+                    assertEquals("$what\n${none.text}", emptyList<java.nio.file.Path>(), none.inputs)
+                    assertTrue("$what: ${none.text}", none.text.contains("could not be kept"))
+                } finally {
+                    Files.delete(all)
+                }
             }
         }
         kept(language, tools, workspace, section.getAsJsonObject("kept"))

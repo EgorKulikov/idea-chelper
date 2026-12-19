@@ -496,8 +496,14 @@ async function libraryTests(): Promise<string[] | undefined> {
  * program has ended and what it printed is read, which is waited for no longer than [DRAIN]: a program
  * that outlives it, a build server for one, may keep its output open for as long as it likes.
  */
+/** What is run by [execute] and can be stopped from elsewhere: how, while its program is there, and whether it was asked to. */
+interface Running {
+    stop?: () => void;
+    stopping?: boolean;
+}
+
 function execute(workspace: Workspace, title: string, command: string[], environment: Record<string, string> = {},
-                 cancelled: () => void = () => undefined, running?: { stop?: () => void }): Thenable<{ code: number | null; text: string }> {
+                 cancelled: () => void = () => undefined, running?: Running): Thenable<{ code: number | null; text: string }> {
     return vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title, cancellable: true }, (_, token) =>
         new Promise(resolve => {
             let text = '';
@@ -517,11 +523,15 @@ function execute(workspace: Workspace, title: string, command: string[], environ
                 kill(process);
             });
             if (running) {
-                // (stopped from here as by the one who cancels it)
+                // (stopped from here as by the one who cancels it, for as long as its program is there)
                 running.stop = () => {
+                    running.stop = undefined;
                     cancelled();
                     kill(process);
                 };
+                if (running.stopping) {
+                    running.stop();
+                }
             }
             for (const stream of [process.stdout, process.stderr]) {
                 stream?.setEncoding('utf8');
@@ -530,6 +540,9 @@ function execute(workspace: Workspace, title: string, command: string[], environ
             let over = false;
             let draining: NodeJS.Timeout | undefined;
             process.on('error', error => {
+                if (running) {
+                    running.stop = undefined;
+                }
                 if (over) {
                     return;
                 }
@@ -551,6 +564,10 @@ function execute(workspace: Workspace, title: string, command: string[], environ
                 resolve({ code: token.isCancellationRequested ? null : code, text });
             };
             process.on('exit', code => {
+                if (running) {
+                    // (its number may be another program's from now on)
+                    running.stop = undefined;
+                }
                 draining = setTimeout(() => ended(code), DRAIN);
             });
             process.on('close', code => ended(code));
@@ -825,9 +842,10 @@ async function debug(task?: string, test?: string | null): Promise<boolean> {
         return false;
     }
     // One Debug of a task at a time: this one takes the place of the one before, which starts no session
-    // any more, and whose run of the test, if it is still going, is over before anything is built here.
-    const named: string = task, key = workspace.root + '\n' + named;
-    const chain: Chain = { recorded: Promise.resolve() };
+    // any more, and whose build and run of the test, if they are still going, are over before anything is
+    // built here.
+    const named: string = task, on = test, key = workspace.root + '\n' + named;
+    const chain: Chain = { prepared: Promise.resolve() };
     const before = chains.get(key);
     chains.set(key, chain);
     const replaced = () => chains.get(key) !== chain;
@@ -836,105 +854,133 @@ async function debug(task?: string, test?: string | null): Promise<boolean> {
             chains.delete(key);
         }
     };
-    before?.stop?.();
-    await before?.recorded;
-    if (replaced()) {
-        return false;
-    }
-    const build = debugBuildCommand(workspace, task);
-    if (build !== null) {
-        const built = await execute(workspace, `Building ${task}`, build);
-        if (replaced()) {
-            return false;
-        }
-        if (built.code !== 0) {
-            over();
-            output.appendLine(plain(built.text));
-            output.show();
-            vscode.window.showErrorMessage(`${task} could not be built`);
-            return false;
-        }
-    }
     const root = vscode.workspace.workspaceFolders?.find(candidate => candidate.uri.fsPath === workspace.root);
     const alone = workspace.language.id !== 'rust' || workspace.processTester;
-    if (test !== null && alone && tasks.interaction(workspace, task).interaction === 'RUN_TWICE') {
-        const on: string = test;
+    const twice = on !== null && alone && tasks.interaction(workspace, named).interaction === 'RUN_TWICE';
+    // What comes before the sessions: null if there are to be none, and what the runs read if the tester left it.
+    const preparing = (async (): Promise<{ recorded?: Recorded } | null> => {
+        if (before) {
+            before.stopping = true;
+            before.stop?.();
+            await before.prepared;
+        }
+        if (replaced()) {
+            return null;
+        }
+        const build = debugBuildCommand(workspace, named);
+        if (build !== null) {
+            const built = await execute(workspace, `Building ${named}`, build, {}, () => undefined, chain);
+            if (replaced()) {
+                return null;
+            }
+            if (built.code !== 0) {
+                output.appendLine(plain(built.text));
+                output.show();
+                vscode.window.showErrorMessage(`${named} could not be built`);
+                return null;
+            }
+        }
+        if (!twice) {
+            return {};
+        }
         if (!leavesRuns(workspace)) {
             vscode.window.showWarningMessage(`${named} is debugged reading test ${on} as it is, and not what each of its runs is sent: ` +
-                'the files of the project are older than this extension. CHelper: Update Project Files brings them up to date.');
-        } else {
-            // The solution is debugged by itself, and reads what the tester would have sent it: the tester runs
-            // the test first, leaving what every run was sent, and the runs are debugged one after the other.
-            const recording = recordRuns(workspace, named, on, chain);
-            chain.recorded = recording.then(() => undefined, () => undefined);
-            const recorded = await recording;
-            if (recorded === null || replaced()) {
-                over();
-                return false;
-            }
-            const printed = () => {
-                output.appendLine(plain(recorded.text));
-                return ' What the run printed is in the output of CHelper.';
-            };
-            const ended = recorded.code === 0 ? '' : ` (it ended with ${recorded.code ?? 'no exit code'})`;
-            if (recorded.inputs.length > 0) {
-                if (recorded.inputs.length === 1) {
-                    // (a first run that failed is the usual reason, and the run says it)
-                    vscode.window.showWarningMessage(`The run of ${named} on test ${on} left what only its first run read${ended}: ` +
-                        'that run is debugged, and no second one.' + printed());
-                }
-                const configurations = recorded.inputs.map((input, index) =>
-                    debugConfiguration(workspace, named, on, lldb, process.platform, input, index + 1) as unknown as vscode.DebugConfiguration);
-                return await debugOneByOne(configurations.length, index => {
-                    if (index + 1 === configurations.length) {
-                        // nothing comes after this one: the Debug is over but for its last session
-                        over();
-                    }
-                    return debugged(root, configurations[index]);
-                }, replaced, (index, code) => {
-                    over();
-                    vscode.window.showInformationMessage(`Run ${index + 1} of ${named} ` +
-                        (code === undefined ? 'was stopped, or its debugger did not say how it ended' : `ended with ${code}`) +
-                        `: run ${index + 2} is not debugged.`);
-                }, error => {
-                    over();
-                    report(error, `Could not debug the next run of ${named}`);
-                });
-            }
-            vscode.window.showWarningMessage(`The run of ${named} on test ${on} left nothing of what its runs read${ended}` +
-                ': the solution is debugged reading the test as it is.' + printed());
+                'the files of the project are older than this extension. CHelper: Update Project Files (Tester, Templates) brings them up to date.');
+            return {};
         }
+        // The solution is debugged by itself, and reads what the tester would have sent it: the tester runs
+        // the test first, leaving what every run was sent, and the runs are debugged one after the other.
+        const recorded = await recordRuns(workspace, named, on!, chain);
+        if (recorded !== null && (replaced() || recorded.inputs.length === 0)) {
+            used.delete(recorded.recording);
+        }
+        return recorded === null || replaced() ? null : { recorded };
+    })();
+    chain.prepared = preparing.then(() => undefined, () => undefined);
+    const prepared = await preparing;
+    if (prepared === null) {
+        over();
+        return false;
+    }
+    const recorded = prepared.recorded;
+    if (recorded !== undefined) {
+        const printed = () => {
+            output.appendLine(plain(recorded.text));
+            return ' What the run printed is in the output of CHelper.';
+        };
+        const ended = recorded.code === 0 ? '' : ` (it ended with ${recorded.code ?? 'no exit code'})`;
+        if (recorded.inputs.length > 0) {
+            if (recorded.inputs.length === 1) {
+                // (a first run that failed is the usual reason, and the run says it)
+                vscode.window.showWarningMessage(`The run of ${named} on test ${on} left what only its first run read${ended}: ` +
+                    'that run is debugged, and no second one.' + printed());
+            }
+            const configurations = recorded.inputs.map((input, index) =>
+                debugConfiguration(workspace, named, on, lldb, process.platform, input, index + 1) as unknown as vscode.DebugConfiguration);
+            return await debugOneByOne(configurations.length, index => {
+                if (index + 1 === configurations.length) {
+                    // nothing comes after this one: the Debug is over but for its last session
+                    over();
+                }
+                return debugged(root, configurations[index]);
+            }, replaced, (index, code) => {
+                vscode.window.showInformationMessage(`Run ${index + 1} of ${named} ` +
+                    (code === undefined ? 'was stopped, or its debugger did not say how it ended' : `ended with ${code}`) +
+                    `: run ${index + 2} is not debugged.`);
+            }, error => report(error, `Could not debug the next run of ${named}`), () => {
+                // no session of this Debug is there any more: what its runs read may go
+                over();
+                used.delete(recorded.recording);
+            });
+        }
+        vscode.window.showWarningMessage(`The run of ${named} on test ${on} left nothing of what its runs read${ended}` +
+            ': the solution is debugged reading the test as it is.' + printed());
     }
     over();
-    return await vscode.debug.startDebugging(root, debugConfiguration(workspace, task, test, lldb) as unknown as vscode.DebugConfiguration);
+    return await vscode.debug.startDebugging(root, debugConfiguration(workspace, named, on, lldb) as unknown as vscode.DebugConfiguration);
 }
 
-/** A Debug of a task that goes on: how the run that has what its runs read is stopped, and when that run is over. */
-interface Chain {
-    stop?: () => void;
-    recorded: Promise<void>;
+/**
+ * A Debug of a task that goes on: what of it is run before its sessions, the build and the run that has what
+ * its runs read, which can be stopped, and when that is over.
+ */
+interface Chain extends Running {
+    prepared: Promise<void>;
 }
+
+/** What the run that comes before the sessions of a Debug left: the files in the order of the runs, in their directory, and how it ended. */
+interface Recorded {
+    inputs: string[];
+    recording: string;
+    code: number | null;
+    text: string;
+}
+
+/** The directories of what the runs of the Debugs that go on read, each with its project before it: they are not removed. */
+const used = new Set<string>();
 
 /** The Debugs of run twice tasks that go on, by project and task: what is there for a task is the latest. */
 const chains = new Map<string, Chain>();
 
 /**
  * Runs the task on the test, with the tester, in the build that is debugged, to have what every run of the
- * solution is sent: the files, in the order of the runs, in a directory of this Debug, and how the run
- * ended. No files if the task could not be run, fewer than there are runs if a run failed; null if the run
- * was cancelled.
+ * solution is sent: the files, in the order of the runs, in a directory of this Debug, which is kept until
+ * it is taken out of [used]. No files if the task could not be run, fewer than there are runs if a run
+ * failed; null if the run was cancelled.
  */
-async function recordRuns(workspace: Workspace, task: string, test: string, running: { stop?: () => void }):
-    Promise<{ inputs: string[]; code: number | null; text: string } | null> {
-    const recording = newRecording(workspace, task);
+async function recordRuns(workspace: Workspace, task: string, test: string, running: Running): Promise<Recorded | null> {
+    const kept = (recording: string) => workspace.root + '\n' + recording;
+    const recording = newRecording(workspace, task, left => used.has(kept(left)));
+    used.add(kept(recording));
     let cancelled = false;
     const ran = await execute(workspace, `Running ${task} on test ${test} for what its runs read`,
         runCommand(workspace, task, tasks.load(workspace, task), false),
         { CHELPER_TESTS: test, CHELPER_RUN_INPUTS: recording }, () => cancelled = true, running);
     if (cancelled) {
+        used.delete(kept(recording));
         return null;
     }
-    return { inputs: recordedRuns(workspace, recording, test), code: ran.code, text: ran.text };
+    return { inputs: recordedRuns(workspace, recording, test), recording: kept(recording), code: ran.code, text: ran.text };
 }
 
 /** How many debug sessions were started by [debugged]: what tells the session of one from that of another. */
@@ -1324,5 +1370,11 @@ export async function activate(context: vscode.ExtensionContext): Promise<Api> {
 /** The runs that are under way are stopped: they are groups of programs of their own, and would go on. */
 export async function deactivate(): Promise<void> {
     listener?.stop();
+    // what is run before the sessions of a Debug is not left running
+    for (const chain of chains.values()) {
+        chain.stopping = true;
+        chain.stop?.();
+    }
+    chains.clear();
     await testing?.stop();
 }

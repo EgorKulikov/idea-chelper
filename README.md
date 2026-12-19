@@ -514,7 +514,8 @@ there in RustRover and in IDEA with that plugin installed.
 A **run twice** task whose solution is debugged by itself (Rust with a tester that is a program, C++,
 Python) is debugged run by run. Debug first runs the test with the tester, without a debugger, to have what
 every run of the solution is sent (the tester leaves it in `target/chelper_debug/<task>/`, or
-`build/chelper_debug/<task>/`, in a directory of that Debug, as `<test>.<run>.in`); then the first run is
+`build/chelper_debug/<task>/`, in a directory of that Debug, which is there until the Debug after its
+last session removes it, as `<test>.<run>.in`); then the first run is
 debugged, reading "first" and the test as the part `run_twice` sends it, and once that session has ended
 with 0 the second run is, in a session of its own ("`<configuration>` (debug, run 2)"). The run before
 the debugger is not let run for as long as it likes, as a run of yours is: a solution that never ends is
@@ -585,7 +586,8 @@ is offered in a notification, once for a version of the plugin's files (*Not now
     is the plugin that starts it); what an interactor (the part
     `run_twice` among them) sends every run of the solution on a test is left there, as
     `<test>.<run>.in` (not in a stress run; a run that is told this is stopped as one nobody watches
-    is). Debug of a run twice task sets it, on a run of one test that comes before the
+    is). It is for the tests that are files: the tests a program makes are all called `extra` there, each
+    over the one before, and nothing is left of a testing tool, which runs the solution itself. Debug of a run twice task sets it, on a run of one test that comes before the
     debugger, and gives every run that file to read.
   - `CHELPER_STRESS`: generate tests from the stress part until one fails, and keep that one as
     `tests/_<n>.in` (and `.ans`), `n` being the first number not taken. The plugin sets neither of the two
@@ -835,7 +837,7 @@ Windows. It runs the tool, and the tool runs the solutions with the same Python.
   The runs of a run twice task are debugged one after the other, as for [Rust](#rust). (What the debugger
   is started on is the tool, `tools/chelper.py debug <task> [test [file]]`, which runs the solution in its
   own process reading the test, or the file that is given in its place, through `sys.stdin` and through
-  the standard input itself. PyCharm ends a program it is told
+  the standard input itself, in the encoding the standard input has there. PyCharm ends a program it is told
   to stop with 0, so the tool says that a run came to its end with a file beside the one it read,
   `<file>.ended`, and the second run is debugged after a first one that left it: not after one that was
   stopped, nor after one that ended the process past Python, with `os._exit`.)

@@ -263,7 +263,7 @@ impl Task {
     pub fn test_of(&self, input: &Path) -> String {
         let file = input.file_name().unwrap_or_default().to_string_lossy();
         match file.strip_suffix(&self.input_extension) {
-            Some(name) if !name.is_empty() => name.to_string(),
+            Some(name) if !name.is_empty() && !self.input_extension.is_empty() => name.to_string(),
             _ => input.file_stem().unwrap_or_default().to_string_lossy().into_owned(),
         }
     }

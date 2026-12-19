@@ -333,6 +333,32 @@ class NumberInteractor : Interactor {
     }
 }
 
+/** One on which the machine gives out, once it has heard the solution: that says nothing of the solution. */
+class DeepInteractor : Interactor {
+    override fun interact(input: String, expected: String?, runner: SolutionRunner): Verdict {
+        val solution = runner.run()
+        solution.toSolution.write(input.toByteArray())
+        solution.toSolution.close()
+        BufferedReader(InputStreamReader(solution.fromSolution)).readLine()
+        throw StackOverflowError("as deep as it goes")
+    }
+}
+
+/** One that knows what the checker of its task throws, and has an answer to it. */
+class CatchingInteractor : Interactor {
+    override fun interact(input: String, expected: String?, runner: SolutionRunner): Verdict {
+        val solution = runner.run()
+        solution.toSolution.write(input.toByteArray())
+        solution.toSolution.close()
+        val line = BufferedReader(InputStreamReader(solution.fromSolution)).readLine()
+        return try {
+            runner.check(input, expected ?: "", line)
+        } catch (e: AssertionError) {
+            Verdict(Verdict.VerdictType.WA, "caught")
+        }
+    }
+}
+
 /** One that the tester cannot create: it takes what the tester does not give. */
 class NeedyInteractor(private val verdict: Verdict) : Interactor {
     override fun interact(input: String, expected: String?, runner: SolutionRunner): Verdict = verdict
@@ -1138,6 +1164,19 @@ sys.exit(0 if sys.stdin.readline().strip() == open(sys.argv[1][9:]).read().strip
             checker = AssertingChecker::class.java.name) { ok, output, _ ->
             assertFalse(output, ok)
             assertTrue(output, output.contains("RunTime Error (checker: AssertionError)"))
+        }
+        // (what the checker threw comes to the interactor as it is: one that catches it decides by itself)
+        interacted(LineTask::class.java, CatchingInteractor::class.java, null, mapOf(), Test("5\n", "10\n"),
+            checker = AssertingChecker::class.java.name) { ok, output, _ ->
+            assertFalse(output, ok)
+            assertFalse(output, output.contains("The checker failed:"))
+            assertTrue(output, output.contains("Wrong Answer (caught)"))
+        }
+        // an interactor on which the machine gave out says nothing of the solution: not a wrong answer
+        interacted(LineTask::class.java, DeepInteractor::class.java, null, mapOf(), Test("5\n", null)) { ok, output, _ ->
+            assertFalse(output, ok)
+            assertTrue(output, output.contains("The interactor failed:"))
+            assertTrue(output, output.contains("RunTime Error (interactor: StackOverflowError)"))
         }
     }
 

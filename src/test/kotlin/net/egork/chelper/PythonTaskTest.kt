@@ -405,6 +405,14 @@ class PythonTaskTest : JavaCodeInsightFixtureTestCase() {
             assertEquals("1\n", run(workspace.pythonCommand() + listOf("tools/chelper.py", "debug", "a_sum", "1", "given.in"), ends).replace("\r\n", "\n"))
             assertEquals("sys.exit($code)", ends, RustDebugRunner.hasEnded(given.toPath()))
         }
+        // a solution that keeps threads waiting for work, which end as the interpreter does, comes to its end
+        solution.writeText("from concurrent.futures import ThreadPoolExecutor\npool = ThreadPoolExecutor(2)\nprint(pool.submit(input).result())\n")
+        assertEquals("1\n", run(workspace.pythonCommand() + listOf("tools/chelper.py", "debug", "a_sum", "1", "given.in")).replace("\r\n", "\n"))
+        assertTrue(RustDebugRunner.hasEnded(given.toPath()))
+        // and what it left to be done at its end is done before it is said to have come to it
+        solution.writeText("import atexit, os\natexit.register(lambda: print(os.path.exists('given.in.ended')))\nprint(input())\n")
+        assertEquals("1\nFalse\n", run(workspace.pythonCommand() + listOf("tools/chelper.py", "debug", "a_sum", "1", "given.in")).replace("\r\n", "\n"))
+        assertTrue(RustDebugRunner.hasEnded(given.toPath()))
         solution.writeText(written)
         File(root, "given.in.ended").delete()
         given.delete()

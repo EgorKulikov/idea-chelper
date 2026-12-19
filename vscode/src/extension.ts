@@ -6,7 +6,7 @@ import { LANGUAGES, Language, PROPERTIES_ENCODING, SETTINGS_FILE, Settings, Work
 import { Properties } from './properties';
 import * as tasks from './tasks';
 import * as starter from './starter';
-import { JUDGES, Judge, SESSIONS, SUBMITTER_SITES, debugBuildCommand, Debugged, debugConfiguration, debugOneByOne, freeRecording, keepRecording, leavesRuns, newRecording, recordedRuns, fromRoot, kill, runCommand, submissionCommand, submissionCopy,
+import { JUDGES, Judge, SESSIONS, SUBMITTER_SITES, debugBuildCommand, Debugged, debugConfiguration, debugOneByOne, freeRecording, freeRecordings, keepRecording, leavesRuns, newRecording, recordedRuns, fromRoot, kill, runCommand, submissionCommand, submissionCopy,
     submissionPlace, judgesFor, loginCommand, sessionsAreTracked, submitterCommand, submitterRefusal, testerEnvironment, testsCommand, writtenSince } from './commands';
 import { Listener } from './listener';
 import { DRAIN, Failure, Testing } from './testing';
@@ -868,9 +868,20 @@ async function debug(task?: string, test?: string | null, anyway = false): Promi
         over();
         throw error;
     }
-    if (test === undefined || test === null) {
-        const skipped = tasks.disabledTests(workspace, task);
-        test = tasks.testNames(workspace, task).find(name => !skipped.includes(name)) ?? null;
+    // (whatever fails from here on, what a later Debug of the task waits for is over)
+    let twice: boolean;
+    let alone: boolean;
+    try {
+        if (test === undefined || test === null) {
+            const skipped = tasks.disabledTests(workspace, task);
+            test = tasks.testNames(workspace, task).find(name => !skipped.includes(name)) ?? null;
+        }
+        alone = workspace.language.id !== 'rust' || workspace.processTester;
+        twice = test !== null && alone && tasks.interaction(workspace, named).interaction === 'RUN_TWICE';
+    } catch (error) {
+        settled();
+        over();
+        throw error;
     }
     const lldb = vscode.extensions.getExtension('vadimcn.vscode-lldb') !== undefined;
     const needed = workspace.language.id === 'python' ? ['ms-python.debugpy']
@@ -883,8 +894,6 @@ async function debug(task?: string, test?: string | null, anyway = false): Promi
     }
     const on = test;
     const root = vscode.workspace.workspaceFolders?.find(candidate => candidate.uri.fsPath === workspace.root);
-    const alone = workspace.language.id !== 'rust' || workspace.processTester;
-    const twice = on !== null && alone && tasks.interaction(workspace, named).interaction === 'RUN_TWICE';
     // What comes before the sessions: null if there are to be none, and what the runs read if the tester left it.
     const preparing = (async (): Promise<{ recorded?: Recorded } | null> => {
         if (before) {
@@ -955,15 +964,26 @@ async function debug(task?: string, test?: string | null, anyway = false): Promi
             return ' What the run printed is in the output of CHelper.';
         };
         const ended = recorded.code === 0 ? '' : ` (it ended with ${recorded.code ?? 'no exit code'})`;
-        if (recorded.inputs.length > 0) {
+        if (recorded.recording === '') {
+            // (nowhere to keep it: the test was not run)
+            vscode.window.showWarningMessage(`${named} could not be run before it is debugged: ${recorded.text}. ` +
+                'The solution is debugged reading the test as it is.');
+        } else if (recorded.inputs.length > 0) {
             if (recorded.inputs.length === 1) {
                 // (a first run that failed is the usual reason, and the run says it)
                 vscode.window.showWarningMessage(`The run of ${named} on test ${on} left what only its first run read${ended}: ` +
                     'that run is debugged, and no second one.' + printed());
             }
             let lost = false;
-            const configurations = recorded.inputs.map((input, index) =>
-                debugConfiguration(workspace, named, on, lldb, process.platform, input, index + 1) as unknown as vscode.DebugConfiguration);
+            let configurations: vscode.DebugConfiguration[];
+            try {
+                configurations = recorded.inputs.map((input, index) =>
+                    debugConfiguration(workspace, named, on, lldb, process.platform, input, index + 1) as unknown as vscode.DebugConfiguration);
+            } catch (error) {
+                over();
+                freeRecording(workspace, recorded.recording);
+                throw error;
+            }
             return await debugOneByOne(configurations.length, index => {
                 if (index + 1 === configurations.length) {
                     // nothing comes after this one: the Debug is over but for its last session
@@ -971,6 +991,10 @@ async function debug(task?: string, test?: string | null, anyway = false): Promi
                 }
                 const session = debugged(root, configurations[index], () => lost = true);
                 whileStarting(key, session.started);
+                if (session.known !== undefined) {
+                    // (starting until it is known which session it is: the editor may say that it started before that)
+                    whileStarting(key, session.known);
+                }
                 return session;
             }, replaced, (index, code) => {
                 vscode.window.showInformationMessage(`Run ${index + 1} of ${named} ` +
@@ -985,8 +1009,10 @@ async function debug(task?: string, test?: string | null, anyway = false): Promi
                 }
             });
         }
-        vscode.window.showWarningMessage(`The run of ${named} on test ${on} left nothing of what its runs read${ended}` +
-            ': the solution is debugged reading the test as it is.' + printed());
+        else {
+            vscode.window.showWarningMessage(`The run of ${named} on test ${on} left nothing of what its runs read${ended}` +
+                ': the solution is debugged reading the test as it is.' + printed());
+        }
     }
     over();
     return await whileStarting(key, vscode.debug.startDebugging(root, debugConfiguration(workspace, named, on, lldb) as unknown as vscode.DebugConfiguration));
@@ -1077,6 +1103,9 @@ const LAUNCH = '__chelperLaunch';
 /** How long a session that is said to have started is waited for to be known. */
 const UNKNOWN = 5000;
 
+/** How long the debugger of a session that is started anew is waited for, once the one before it is gone: there is a build before it, at times. */
+const RESTART = 10 * 60 * 1000;
+
 /** How long the exit code of a program is waited for once its debug session is over: a debugger may tell it last. */
 const EXIT_CODE = 2000;
 
@@ -1095,15 +1124,20 @@ function debugged(root: vscode.WorkspaceFolder | undefined, configuration: vscod
     // while the program goes on was stopped, by the one who debugs it: how it ended then says nothing.
     let ending = false;
     let stopped = false;
+    // Whether the session is being started anew, by the one who debugs: what ends then is not the run.
+    let anew = false;
+    let learnt: () => void = () => undefined;
+    const known = new Promise<void>(resolve => learnt = resolve);
     const tracker = vscode.debug.registerDebugAdapterTrackerFactory(configuration.type, {
         createDebugAdapterTracker: session => {
             if (session.configuration[LAUNCH] !== launch || session.parentSession !== undefined) {
                 return undefined;
             }
             own = session.id;
+            learnt();
             // (what the debugger of a session that was started anew says is not what the one before it said)
             code = undefined;
-            ending = stopped = silent = false;
+            ending = stopped = silent = anew = false;
             return {
                 onDidSendMessage: (message: { type?: string; event?: string; body?: { exitCode?: number } }) => {
                     if (message.type === 'event' && (message.event === 'exited' || message.event === 'terminated')) {
@@ -1115,14 +1149,31 @@ function debugged(root: vscode.WorkspaceFolder | undefined, configuration: vscod
                     }
                 },
                 onWillReceiveMessage: (message: { type?: string; command?: string; arguments?: { restart?: boolean } }) => {
-                    // (one that is started anew is not stopped for that)
-                    if (message.type === 'request' && (message.command === 'terminate' || message.command === 'disconnect') && !ending &&
-                        message.arguments?.restart !== true) {
-                        stopped = true;
+                    // (one that is started anew is not stopped for that, nor is it over: how the program
+                    // that is ended for it ended says nothing)
+                    if (message.type === 'request' && (message.command === 'terminate' || message.command === 'disconnect')) {
+                        if (message.arguments?.restart === true) {
+                            anew = true;
+                            code = undefined;
+                        } else if (!ending) {
+                            stopped = true;
+                        }
                     }
                 },
                 // a debugger that is gone tells nothing any more
                 onExit: () => {
+                    if (anew) {
+                        // (the debugger that comes in its place tells the rest; should none come, the session is over)
+                        code = undefined;
+                        setTimeout(() => {
+                            if (anew) {
+                                anew = false;
+                                silent = true;
+                                over_();
+                            }
+                        }, RESTART);
+                        return;
+                    }
                     silent = true;
                     told?.();
                 },
@@ -1133,11 +1184,14 @@ function debugged(root: vscode.WorkspaceFolder | undefined, configuration: vscod
     const beginning = vscode.debug.onDidStartDebugSession(session => {
         if (session.configuration[LAUNCH] === launch && session.parentSession === undefined) {
             own = session.id;
+            learnt();
         }
     });
     const started = vscode.debug.startDebugging(root, { ...configuration, [LAUNCH]: launch });
+    let over_: () => void = () => undefined;
     const over = new Promise<{ code: number | undefined }>(resolve => {
         const done = () => {
+            learnt();
             ended.dispose();
             beginning.dispose();
             tracker.dispose();
@@ -1145,6 +1199,10 @@ function debugged(root: vscode.WorkspaceFolder | undefined, configuration: vscod
         };
         const ended = vscode.debug.onDidTerminateDebugSession(session => {
             if (session.parentSession !== undefined || (session.id !== own && session.configuration[LAUNCH] !== launch)) {
+                return;
+            }
+            if (anew) {
+                // it is started anew: the session that comes of that is this run still
                 return;
             }
             if (code !== undefined || silent || stopped) {
@@ -1157,6 +1215,7 @@ function debugged(root: vscode.WorkspaceFolder | undefined, configuration: vscod
                 done();
             };
         });
+        over_ = done;
         // one that did not start is over, and so is one that started as a session that is not known here
         // a moment later: the editor may say that it started before it says which session it is
         started.then(did => {
@@ -1172,7 +1231,7 @@ function debugged(root: vscode.WorkspaceFolder | undefined, configuration: vscod
             }
         }, done);
     });
-    return { started, over };
+    return { started, over, known };
 }
 
 // ---- the archive ----
@@ -1496,5 +1555,7 @@ export async function deactivate(): Promise<void> {
         chain.stop?.();
     }
     chains.clear();
+    // (and nothing is read from by a Debug of this editor any more, as far as another one is told)
+    freeRecordings();
     await testing?.stop();
 }

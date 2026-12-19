@@ -89,7 +89,10 @@ with a message and leaves it as it is.
   Rust, the Python Debugger for Python, CodeLLDB or the C/C++ extension for C++. The runs of a run twice
   task (Rust with a tester that is a program, C++, Python) are debugged one after the other, a session each
   ("CHelper: `<task>`, run 1"): the test is run by the tester first, in the debug build, which leaves
-  what every run of the solution is sent (`target/chelper_debug/<task>/` or `build/chelper_debug/<task>/`),
+  what every run of the solution is sent (`target/chelper_debug/<task>/` or `build/chelper_debug/<task>/`,
+  in a directory of that Debug, which the Debug after its last session removes; a file `<directory>.in_use`
+  beside it says, to an IDE or another editor that has the project open, that it is read from, and is
+  believed for a day; it is the test Debug would take that is run so, a test that is a file),
   the first run reads "first" and the test, and once the debugger says it has ended with 0 the second one
   reads what the first printed in that run of the tester (not in its debug session). A run that fails or is
   stopped is the last (a message says that the second was not debugged, also where the debugger did not
@@ -98,7 +101,8 @@ with a message and leaves it as it is.
   first run read (a first run that failed), a warning says so and that run is debugged. If it leaves
   nothing (the task does not build, say), a warning says so, what the run printed is in the output of
   CHelper, and the solution is debugged reading the test as it is. A project whose
-  tester is older needs **Update Project Files** for that. A task whose name is not a plain directory
+  tester is older needs **Update Project Files** for that (which leaves a tester you have changed as it
+  is: such a project is debugged as before). A task whose name is not a plain directory
   name, with a `:` in it say, is debugged reading the test as it is, and so is a task with an interactor of
   another kind. On Windows the debugger of a Python task is started on the tool of the project,
   `tools/chelper.py debug`, which gives the solution its input; elsewhere on the solution itself.

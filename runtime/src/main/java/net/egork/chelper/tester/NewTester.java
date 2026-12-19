@@ -328,28 +328,31 @@ public class NewTester {
         } catch (SolutionRunner.RunDidNotEnd e) {
             // the next run was asked for, and the one before it makes nothing of the end of its input
             verdict = new Verdict(Verdict.VerdictType.RTE, e.getMessage());
-        } catch (SolutionRunner.CheckerFailed e) {
-            // the checker of the task, asked by the interactor, failed: as where it is asked by the tester
-            runner.interactorGone();
-            System.out.println(bad("The checker failed:"));
-            e.getCause().printStackTrace(System.out);
-            verdict = new Verdict(Verdict.VerdictType.RTE, "checker: " + e.getCause().getClass().getSimpleName());
         } catch (Throwable e) {
-            // Usually the consequence of the solution having crashed, which is then what gets reported:
-            // a solution that had failed by now is a runtime error, and one that fails from here on was
-            // cut off by an interactor that is gone, which decides it at this point and not while the
-            // stack trace is printed.
-            Throwable failed = runner.interactorGone();
-            if (failed == null) {
-                System.out.println(bad("The interactor failed:"));
-                e.printStackTrace(System.out);
+            Throwable asked = runner.checkerFailure(e);
+            if (asked != null) {
+                // the checker of the task, asked by the interactor, failed: as where it is asked by the tester
+                runner.interactorGone();
+                System.out.println(bad("The checker failed:"));
+                asked.printStackTrace(System.out);
+                verdict = new Verdict(Verdict.VerdictType.RTE, "checker: " + asked.getClass().getSimpleName());
+            } else {
+                // Usually the consequence of the solution having crashed, which is then what gets reported:
+                // a solution that had failed by now is a runtime error, and one that fails from here on was
+                // cut off by an interactor that is gone, which decides it at this point and not while the
+                // stack trace is printed.
+                Throwable failed = runner.interactorGone();
+                if (failed == null) {
+                    System.out.println(bad("The interactor failed:"));
+                    e.printStackTrace(System.out);
+                }
+                // An interactor that could not make sense of what the solution printed, as a rule: it is the
+                // solution that is wrong, as with an interactor that is a program and ends with an error. Not
+                // where it is the machine that gave out, or the test that was interrupted: that says nothing
+                // of the solution.
+                boolean itself = !(e instanceof VirtualMachineError) && !(e instanceof InterruptedException);
+                verdict = new Verdict(itself ? Verdict.VerdictType.WA : Verdict.VerdictType.RTE, "interactor: " + e.getClass().getSimpleName());
             }
-            // An interactor that could not make sense of what the solution printed, as a rule: it is the
-            // solution that is wrong, as with an interactor that is a program and ends with an error. Not
-            // where it is the machine that gave out, or the test that was interrupted: that says nothing
-            // of the solution.
-            boolean itself = !(e instanceof VirtualMachineError) && !(e instanceof InterruptedException);
-            verdict = new Verdict(itself ? Verdict.VerdictType.WA : Verdict.VerdictType.RTE, "interactor: " + e.getClass().getSimpleName());
         }
         runner.shutdown();
         time = System.currentTimeMillis() - time;

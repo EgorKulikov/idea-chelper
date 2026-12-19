@@ -480,7 +480,9 @@ export function newRecording(workspace: Workspace, task: string): string {
             // still read
         }
     }
-    return `${recordDirectory(workspace, task)}/${Date.now().toString(36)}_${++recordings}`;
+    // (named by the moment, by chance and by its number here: an IDE or another editor that has the project
+    // open does not come to the same name)
+    return `${recordDirectory(workspace, task)}/${Date.now().toString(36)}${Math.floor(Math.random() * 36 ** 6).toString(36)}_${++recordings}`;
 }
 
 /** The directories of what the runs of the Debugs that go on here read, each with its project before it: they are not removed. */
@@ -513,12 +515,29 @@ export function keepRecording(workspace: Workspace, recording: string): void {
 
 /** No Debug reads from the directory any more: the next [newRecording] of its task removes it. */
 export function freeRecording(workspace: Workspace, recording: string): void {
+    if (recording === '') {
+        // (there was none)
+        return;
+    }
     used.delete(workspace.root + '\n' + recording);
     try {
         fs.rmSync(marker(workspace, recording), { force: true });
     } catch {
         // it grows old
     }
+}
+
+/** No Debug here reads from anything any more: the editor is closing, or the extension is turned off. */
+export function freeRecordings(): void {
+    for (const kept of [...used]) {
+        const at = kept.indexOf('\n');
+        try {
+            fs.rmSync(path.join(kept.slice(0, at), ...kept.slice(at + 1).split('/')) + IN_USE_MARK, { force: true });
+        } catch {
+            // it grows old
+        }
+    }
+    used.clear();
 }
 
 /** Whether the directory of a Debug is read from: by a Debug here, or by one elsewhere whose file is there and not old. */
@@ -570,6 +589,8 @@ export function leavesRuns(workspace: Workspace): boolean {
 /** A debug session that was asked for: whether it started, and how what it debugged ended once it is over. */
 export interface Debugged {
     started: PromiseLike<boolean>;
+    /** Settled once the session is known, or is known not to come: until then it is starting. Where there is none, `started` says it. */
+    known?: PromiseLike<unknown>;
     over: PromiseLike<{ code: number | undefined }>;
 }
 

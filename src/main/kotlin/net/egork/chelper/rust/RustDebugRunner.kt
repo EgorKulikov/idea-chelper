@@ -105,6 +105,8 @@ class RustDebugRunner : ProgramRunner<RunnerSettings> {
         // (what is said of the task is text, and a notification takes it for HTML)
         val shown = com.intellij.openapi.util.text.StringUtil.escapeXmlEntities("$task on test $test")
         val named = com.intellij.openapi.util.text.StringUtil.escapeXmlEntities(task)
+        // (the task is run as the configuration is now: one that is given another task meanwhile is not read again)
+        val asked = configuration.clone() as RustTaskConfiguration
         object : com.intellij.openapi.progress.Task.Backgroundable(project, "Running $task on test $test for what its runs read", true) {
             private var recorded = Recorded(emptyList(), 0, "")
             private var headers = emptyList<String>()
@@ -139,7 +141,7 @@ class RustDebugRunner : ProgramRunner<RunnerSettings> {
                     }
                     marks = marksEnd(workspace)
                     recorded = try {
-                        recordRuns(configuration, workspace, test, indicator, emptyMap()) { chain.keep(it) }
+                        recordRuns(asked, workspace, test, indicator, emptyMap()) { chain.keep(it) }
                     } catch (e: ExecutionException) {
                         // what runs the task could not be started: the debugger may fare better with what it starts
                         Recorded(emptyList(), NOT_RUN, e.message ?: e.javaClass.simpleName)
@@ -181,7 +183,7 @@ class RustDebugRunner : ProgramRunner<RunnerSettings> {
             /** What is made of the run of the test: the sessions. */
             private fun debugged() {
                 val printed = if (recorded.text.isBlank()) "" else
-                    "<br><br>" + com.intellij.openapi.util.text.StringUtil.escapeXmlEntities(tail(recorded.text)).replace("\n", "<br>")
+                    "<br><br>" + com.intellij.openapi.util.text.StringUtil.escapeXmlEntities(recorded.text).replace("\n", "<br>")
                 val what = left(older, recorded.inputs.size)
                 if (what == Left.OLDER) {
                     // (said once in a project: it is so for every task of it)
@@ -583,7 +585,11 @@ class RustDebugRunner : ProgramRunner<RunnerSettings> {
     }
 
     /** What every run of the solution was sent, and how the run of the test that left it ended. */
-    class Recorded(val inputs: List<java.nio.file.Path>, val exitCode: Int, val text: String)
+    class Recorded(val inputs: List<java.nio.file.Path>, val exitCode: Int, val printed: String, val errors: String = "") {
+        /** The end of what the run printed, for a notification: of its output and of its errors, each. */
+        val text: String
+            get() = listOf(printed, errors).filter { it.isNotBlank() }.joinToString("\n") { tail(it) }
+    }
 
     companion object {
         private val CHAINS = com.intellij.openapi.util.Key.create<java.util.concurrent.ConcurrentHashMap<String, Chain>>("chelper.debug.chains")
@@ -741,6 +747,8 @@ class RustDebugRunner : ProgramRunner<RunnerSettings> {
         fun keepRecording(directory: java.nio.file.Path) {
             IN_USE.add(directory)
             try {
+                // (the first Debug of a task: nothing of the task is there yet)
+                java.nio.file.Files.createDirectories(marker(directory).parent)
                 java.nio.file.Files.writeString(marker(directory), "")
             } catch (e: java.io.IOException) {
                 // (kept here all the same)
@@ -790,7 +798,7 @@ class RustDebugRunner : ProgramRunner<RunnerSettings> {
             text.replace("\r\n", "\n").replace(Regex("\u001B\\[[0-9;]*[A-Za-z]"), "").trimEnd().lines().takeLast(25).joinToString("\n").takeLast(3000)
 
         /** The file of the tester of the project that sends the runs of a solution what an interactor says. */
-        private fun dialogueSource(workspace: RustWorkspace): java.nio.file.Path = workspace.root.resolve(when (workspace.language) {
+        fun dialogueSource(workspace: RustWorkspace): java.nio.file.Path = workspace.root.resolve(when (workspace.language) {
             Language.CPP -> "tools/tester.cpp"
             Language.PYTHON -> RustTaskConfiguration.PYTHON_SCRIPT
             else -> "tester/src/interactive.rs"
@@ -949,7 +957,6 @@ class RustDebugRunner : ProgramRunner<RunnerSettings> {
                 throw ExecutionException("$task is not the name of a directory: what its runs read is not kept")
             }
             val all = workspace.root.resolve(recordDirectory(workspace, task))
-            val own = java.lang.Long.toString(System.currentTimeMillis(), 36) + "_" + RECORDINGS.incrementAndGet()
             if (java.nio.file.Files.isDirectory(all)) {
                 // (a file that a debugged program still reads stays where the system does not let it go)
                 try {
@@ -966,6 +973,11 @@ class RustDebugRunner : ProgramRunner<RunnerSettings> {
                     // what cannot be listed stays
                 }
             }
+            // (named by the moment, by chance and by its number here: another IDE or editor that has the
+            // project open does not come to the same name)
+            val own = java.lang.Long.toString(System.currentTimeMillis(), 36) +
+                java.lang.Long.toString(java.util.concurrent.ThreadLocalRandom.current().nextLong(36L * 36 * 36 * 36 * 36 * 36), 36) +
+                "_" + RECORDINGS.incrementAndGet()
             val relative = recordDirectory(workspace, task) + "/" + own
             val directory = workspace.root.resolve(relative)
             kept(directory)
@@ -980,7 +992,7 @@ class RustDebugRunner : ProgramRunner<RunnerSettings> {
             }
             val inputs = generateSequence(1) { it + 1 }.map { directory.resolve("$test.$it.in") }
                 .takeWhile { java.nio.file.Files.isRegularFile(it) }.toList()
-            return Recorded(inputs, output.exitCode, output.stdout + output.stderr)
+            return Recorded(inputs, output.exitCode, output.stdout, output.stderr)
         }
 
         private val LABELS = setOf("Input:", "Expected:", "Output:")

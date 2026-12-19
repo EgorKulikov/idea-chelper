@@ -449,6 +449,17 @@ class ScenarioTest : JavaCodeInsightFixtureTestCase() {
                 val configuration = RustSupport.configuration(project, task!!, false).configuration as RustTaskConfiguration
                 assertTrue(what, net.egork.chelper.rust.RustDebugRunner.runsApart(configuration, workspace))
                 assertTrue(what, net.egork.chelper.rust.RustDebugRunner.leavesRuns(workspace))
+                // (a tester that is older than that is told from it: by what it is written of)
+                val tester = net.egork.chelper.rust.RustDebugRunner.dialogueSource(workspace)
+                val written = Files.readString(tester)
+                val changed = Files.getLastModifiedTime(tester)
+                Files.writeString(tester, written.replace("CHELPER_RUN_INPUTS", "CHELPER_RUN_NOTHING"))
+                try {
+                    assertFalse(what, net.egork.chelper.rust.RustDebugRunner.leavesRuns(workspace))
+                } finally {
+                    Files.writeString(tester, written)
+                    Files.setLastModifiedTime(tester, changed)
+                }
                 // a run that is not told to leaves nothing: the runs before this were not
                 val all = workspace.root.resolve(net.egork.chelper.rust.RustDebugRunner.recordDirectory(workspace, task!!))
                 assertFalse("$what: nothing is left by a run that was not asked", Files.exists(all))
@@ -529,11 +540,32 @@ class ScenarioTest : JavaCodeInsightFixtureTestCase() {
                     assertTrue("$what: what another IDE reads from stays", Files.isDirectory(read))
                     Files.setLastModifiedTime(says, java.nio.file.attribute.FileTime.from(java.time.Instant.now().minus(java.time.Duration.ofDays(2))))
                     assertEquals(what, strings(runs.asJsonArray), first.inputs.map { text(it.toFile()) })
+                    // (the file that grew old is there, and believed no more: it goes with what it was for)
+                    assertTrue(what, Files.exists(says))
+                    val third = net.egork.chelper.rust.RustDebugRunner.recordRuns(configuration, workspace, "1", null, tools)
+                    assertEquals("$what: what is read from no more is gone, with the file that said it was", listOf(third.inputs[0].parent), Files.list(all).use { it.toList() })
                 } finally {
                     net.egork.chelper.rust.RustDebugRunner.freeRecording(read)
                 }
-                val third = net.egork.chelper.rust.RustDebugRunner.recordRuns(configuration, workspace, "1", null, tools)
-                assertEquals("$what: what is read from no more is gone, with the file that said it was", listOf(third.inputs[0].parent), Files.list(all).use { it.toList() })
+                com.intellij.openapi.util.io.FileUtil.delete(all.toFile())
+                // the first Debug of a task, of which nothing is there yet, says that it reads from its directory as any does
+                val fresh = all.resolve("0_1")
+                net.egork.chelper.rust.RustDebugRunner.keepRecording(fresh)
+                try {
+                    assertTrue("$what: a Debug of a task that was never debugged says what it reads from",
+                        Files.exists(fresh.resolveSibling("0_1" + net.egork.chelper.rust.RustDebugRunner.IN_USE_MARK)))
+                } finally {
+                    net.egork.chelper.rust.RustDebugRunner.freeRecording(fresh)
+                }
+                com.intellij.openapi.util.io.FileUtil.delete(all.toFile())
+                // and so does the run that comes before it, before anything is in the directory
+                var said = false
+                val firstEver = net.egork.chelper.rust.RustDebugRunner.recordRuns(configuration, workspace, "1", null, tools) {
+                    net.egork.chelper.rust.RustDebugRunner.keepRecording(it)
+                    said = Files.exists(it.resolveSibling(it.fileName.toString() + net.egork.chelper.rust.RustDebugRunner.IN_USE_MARK))
+                }
+                net.egork.chelper.rust.RustDebugRunner.freeRecording(firstEver.inputs[0].parent)
+                assertTrue(what, said)
                 com.intellij.openapi.util.io.FileUtil.delete(all.toFile())
                 // where nothing can be kept, nothing is, and the run says so: it is a run of the test all the same
                 Files.writeString(all, "in the way")

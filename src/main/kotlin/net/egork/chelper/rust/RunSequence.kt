@@ -111,20 +111,24 @@ class RunSequence<E : Any>(
      */
     fun finished(told: E, code: Int, started: Boolean) {
         val run = runs.firstOrNull { it.key === told } ?: runs.firstOrNull { same(it.key, told) } ?: return
+        // (deciding from before the run is gone: there is no moment at which nothing of the sequence is starting)
+        deciding.incrementAndGet()
         if (!runs.remove(run)) {
+            deciding.decrementAndGet()
             return
         }
         if (over) {
             // the last run, or one of a sequence that another took the place of: nothing comes after it
+            deciding.decrementAndGet()
             free()
             return
         }
         if (!started) {
             // the debugger has said why
+            deciding.decrementAndGet()
             end()
             return
         }
-        deciding.incrementAndGet()
         later {
             deciding.decrementAndGet()
             if (over) {

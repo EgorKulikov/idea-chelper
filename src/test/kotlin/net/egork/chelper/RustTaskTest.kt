@@ -873,6 +873,23 @@ class RustTaskTest : JavaCodeInsightFixtureTestCase() {
         // nothing is heard any more
         said.processTerminated("Debug", handed[1], handler, 0)
         assertEquals(2, handed.size)
+        // a run that ended badly is the last one: decided as a Debug decides it, on what the IDE said of its end
+        val failing = net.egork.chelper.rust.RustDebugRunner.Chain(project) { }
+        val more = mutableListOf<com.intellij.execution.runners.ExecutionEnvironment>()
+        val last = mutableListOf<String>()
+        val failed = net.egork.chelper.rust.RunSequence<com.intellij.execution.runners.ExecutionEnvironment>(2,
+            net.egork.chelper.rust.RustDebugRunner::sameExecution, { environment().also { more.add(it) } }, { true },
+            { _, code -> net.egork.chelper.rust.RustDebugRunner.after(code, false, false) }, { it() },
+            { index, how, code -> last.add("$index $how $code") }, { failing.release() })
+        assertTrue(failing.follow(failed))
+        failed.debug()
+        failing.preparing = false
+        said.processStarted("Debug", more[0], handler)
+        said.processTerminated("Debug", more[0], handler, 3)
+        assertEquals(1, more.size)
+        assertEquals(listOf("0 FAILED 3"), last)
+        assertTrue(failing.over)
+        assertFalse(failing.starting)
         // a Debug that ends before it has a session keeps nothing, and is not starting
         val early = net.egork.chelper.rust.RustDebugRunner.Chain(project) { }
         early.keep(directory)

@@ -251,24 +251,34 @@ public final class SolutionRunner {
         return failure != null;
     }
 
-    /** The checker of the task applied to an output. */
+    /** What the checker of the task failed with, when the interactor asked it last. */
+    private volatile Throwable checkerFailure;
+
+    /** The checker of the task applied to an output. What the checker throws is thrown as it is. */
     public Verdict check(String input, String expected, String output) throws Exception {
         this.output = output;
         try {
             return checker.check(input, expected, output);
         } catch (Throwable e) {
             // a checker that fails, with whatever, is not an interactor that makes nothing of the solution: the tester tells them apart
-            throw new CheckerFailed(e);
+            checkerFailure = e;
+            throw e;
         }
     }
 
-    /** What {@link #check} throws when the checker of the task failed: the test is a runtime error, of the checker. */
-    public static final class CheckerFailed extends RuntimeException {
-        private static final long serialVersionUID = 1L;
-
-        CheckerFailed(Throwable cause) {
-            super(cause);
+    /**
+     * What the checker of the task failed with, if what the interactor has thrown is that, or came of it;
+     * null if the interactor failed by itself.
+     */
+    Throwable checkerFailure(Throwable thrown) {
+        Throwable failed = checkerFailure;
+        int depth = 0;
+        for (Throwable cause = thrown; failed != null && cause != null && depth < 100; cause = cause.getCause(), depth++) {
+            if (cause == failed) {
+                return failed;
+            }
         }
+        return null;
     }
 
     /**

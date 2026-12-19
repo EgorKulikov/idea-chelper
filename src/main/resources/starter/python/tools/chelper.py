@@ -10,7 +10,8 @@ can you:
                                                 with no submission written: what `tests` runs each task by
     python tools/chelper.py inline <file>       print a file with what it imports put in
     python tools/chelper.py debug <task> [test [file]] run the solution in this process, reading that test
-                                                (or the file, in its place):
+                                                (or the file, in its place, by which it leaves
+                                                <file>.ended once the solution has come to its end):
                                                 what the debugger of an IDE is started on
 
 A task is a directory of the tasks directory with a main.py, the solution, and its optional parts
@@ -4469,31 +4470,33 @@ def action_debug(settings, name, test, given=None):
     # (named from here: the solution may go to another directory)
     ended = None if given is None else os.path.abspath(str(given)) + ENDED
 
+    # The solution has come to its end when all of it has: the threads it started, which the interpreter
+    # waits for as it ends, and what it left to be done at the end. The file is written after all that,
+    # by what was asked for first of all that is done at the end, and so is done last. (A run that ends
+    # without the interpreter ending as it does, by os._exit, is taken for one that was stopped.)
+    came = []
+
     def mark():
-        # The solution has come to its end when what it started has: a thread of it that goes on is the
-        # solution still. (Where it cannot be said, the run is taken for one that was stopped: that is all.)
-        import threading
-        for thread in threading.enumerate():
-            if thread is not threading.current_thread() and not thread.daemon:
-                thread.join()
-        try:
-            open(ended, "w").close()
-        except OSError:
-            pass
+        if came:
+            try:
+                open(ended, "w").close()
+            except OSError:
+                pass
 
     if ended:
         try:
             os.remove(ended)
         except OSError:
             pass
+        import atexit
+        atexit.register(mark)
     try:
         runpy.run_path(str(task.main), run_name="__main__")
     except SystemExit as exit:
-        if ended and exit.code in (None, 0):
-            mark()
+        if exit.code in (None, 0):
+            came.append(True)
         raise
-    if ended:
-        mark()
+    came.append(True)
     return True
 
 

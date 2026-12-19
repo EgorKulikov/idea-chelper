@@ -252,7 +252,10 @@ class TaskAInteractor : Interactor {
 An interactor that throws, on reading something the solution should not have printed, say, is a Wrong
 Answer, with its stack trace before the verdict; if the solution itself had thrown by then, that is the
 Runtime Error (so it is with the testers of the other languages: a solution that failed first is what is
-reported). An interactor class that cannot be created, one with no public constructor without arguments,
+reported). Not where it is the machine that gave out or the test that was interrupted (a
+`VirtualMachineError` such as a stack overflow or no memory left, an `InterruptedException`): that is a
+Runtime Error, "interactor: ...", and so is a checker that throws where the interactor asks it
+(`runner.check`), "checker: ...", unless the interactor catches what it threw, which comes to it as it is. An interactor class that cannot be created, one with no public constructor without arguments,
 say, or whose class cannot be initialized, is a Runtime Error that says so: it tells nothing of the
 solution. (An interactor of the other languages is a program, and one that cannot be started is a Wrong
 Answer there, as any way of its ending with an error is.)
@@ -516,7 +519,8 @@ Python) is debugged run by run. Debug first runs the test with the tester, witho
 every run of the solution is sent (the tester leaves it in `target/chelper_debug/<task>/`, or
 `build/chelper_debug/<task>/`, in a directory of that Debug, which is there until the Debug after its
 last session removes it, as `<test>.<run>.in`; a file `<directory>.in_use` beside it says, to another IDE or
-editor that has the project open, that it is read from. A task whose name is not a plain directory name, with
+editor that has the project open, that it is read from, and is believed for a day. It is the test Debug
+would take that is run so, a test that is a file: a task that has none is debugged as any other is. A task whose name is not a plain directory name, with
 a `:` in it say, has no such directory: it is debugged reading the test as it is); then the first run is
 debugged, reading "first" and the test as the part `run_twice` sends it, and once that session has ended
 with 0 the second run is, in a session of its own ("`<configuration>` (debug, run 2)"). The run before

@@ -10,7 +10,7 @@ import { Properties } from '../src/properties';
 import { LANGUAGES, Settings, Workspace, isMemoryLimit, language, replaceFile } from '../src/workspace';
 import * as starter from '../src/starter';
 import * as tasks from '../src/tasks';
-import { Debugged, debugConfiguration, debugOneByOne, freeRecording, isPlainName, isRecordingKept, keepRecording, leavesRuns, newRecording, recordDirectory, recordedRun, recordedRuns, defaultPython, kill, pythonCommand, runCommand, splitArguments, submissionCommand,
+import { Debugged, debugConfiguration, debugOneByOne, freeRecording, freeRecordings, isPlainName, isRecordingKept, keepRecording, leavesRuns, newRecording, recordDirectory, recordedRun, recordedRuns, defaultPython, kill, pythonCommand, runCommand, splitArguments, submissionCommand,
     submissionCopy, submissionPlace, writtenSince,
     JUDGES, SUBMITTER_SITES, judgeOf, judgesFor, loginCommand, submitterCommand, submitterRefusal, testerEnvironment, testsCommand, testsLeft } from '../src/commands';
 import { Printed, lineReader, parseMessage, plain, storedTest } from '../src/teamcity';
@@ -656,6 +656,27 @@ test('the runs of a run twice task are debugged one after the other', async () =
     const later = newRecording(cpp, 'a');
     assert.ok(later !== earlier && later !== meanwhile);
     assert.deepEqual(fs.readdirSync(path.join(cpp.root, 'build', 'chelper_debug', 'a')), []);
+    // a Debug that has no directory frees none: what is beside the project is not its file
+    const beside = cpp.root + '.in_use';
+    fs.writeFileSync(beside, 'of somebody');
+    try {
+        freeRecording(cpp, '');
+        assert.equal(fs.readFileSync(beside, 'utf8'), 'of somebody');
+    } finally {
+        fs.rmSync(beside, { force: true });
+    }
+    // an editor that closes says of everything it read from that it does not any more
+    const one = newRecording(cpp, 'a');
+    const other = newRecording(cpp, 'b');
+    assert.notEqual(one.split('/').pop()!.split('_')[0], other.split('/').pop()!.split('_')[0]);
+    keepRecording(cpp, one);
+    keepRecording(cpp, other);
+    assert.ok(fs.existsSync(path.join(cpp.root, ...other.split('/')) + '.in_use'));
+    freeRecordings();
+    assert.equal(isRecordingKept(cpp, one), false);
+    assert.equal(isRecordingKept(cpp, other), false);
+    assert.equal(fs.existsSync(path.join(cpp.root, ...one.split('/')) + '.in_use'), false);
+    assert.equal(fs.existsSync(path.join(cpp.root, ...other.split('/')) + '.in_use'), false);
     // a project whose tester is older than that leaves nothing, and is not asked to
     const tester = path.join(cpp.root, 'tools', 'tester.cpp');
     fs.writeFileSync(tester, fs.readFileSync(tester, 'utf8').split('CHELPER_RUN_INPUTS').join('CHELPER_NOTHING'));

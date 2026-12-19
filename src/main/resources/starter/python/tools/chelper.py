@@ -4488,6 +4488,11 @@ def action_debug(settings, name, test, given=None):
             mark()
         raise
     if ended:
+        # (the solution has come to its end when what it started has: a thread of it that goes on is the solution still)
+        import threading
+        for thread in threading.enumerate():
+            if thread is not threading.current_thread() and not thread.daemon:
+                thread.join()
         mark()
     return True
 

@@ -830,7 +830,11 @@ async function debug(task?: string, test?: string | null, anyway = false): Promi
         return false;
     }
     const named: string = task, key = workspace.root + '\n' + named;
-    if (!anyway && (starting.get(key) ?? 0) > 0) {
+    if (anyway) {
+        // (the one before is given up on: what it was starting is waited for no longer)
+        starting.delete(key);
+    }
+    if (!anyway && (starting.get(key)?.size ?? 0) > 0) {
         // One Debug of a task is started at a time: a session that starts is of the Debug that waits for it.
         // The one who knows that nothing will come of the earlier one says so. (Not waited for: the answer
         // may never come.)
@@ -843,6 +847,18 @@ async function debug(task?: string, test?: string | null, anyway = false): Promi
         });
         return false;
     }
+    // One Debug of a task at a time: this one takes the place of the one before from here on, which starts no
+    // session any more, and whose build and run of the test, if they are still going, are over before
+    // anything is built here.
+    const chain: Chain = { prepared: Promise.resolve() };
+    const before = chains.get(key);
+    chains.set(key, chain);
+    const replaced = () => chains.get(key) !== chain;
+    const over = () => {
+        if (!replaced()) {
+            chains.delete(key);
+        }
+    };
     await whileStarting(key, vscode.workspace.saveAll(false));
     if (test === undefined || test === null) {
         const skipped = tasks.disabledTests(workspace, task);
@@ -853,21 +869,10 @@ async function debug(task?: string, test?: string | null, anyway = false): Promi
         : workspace.language.id === 'rust' ? ['vadimcn.vscode-lldb'] : ['vadimcn.vscode-lldb', 'ms-vscode.cpptools'];
     if (!needed.some(id => vscode.extensions.getExtension(id) !== undefined)) {
         vscode.window.showWarningMessage(`Debugging a ${workspace.language.title} task needs a debugger extension: ${needed.join(' or ')}`);
+        over();
         return false;
     }
-    // One Debug of a task at a time: this one takes the place of the one before, which starts no session
-    // any more, and whose build and run of the test, if they are still going, are over before anything is
-    // built here.
     const on = test;
-    const chain: Chain = { prepared: Promise.resolve() };
-    const before = chains.get(key);
-    chains.set(key, chain);
-    const replaced = () => chains.get(key) !== chain;
-    const over = () => {
-        if (!replaced()) {
-            chains.delete(key);
-        }
-    };
     const root = vscode.workspace.workspaceFolders?.find(candidate => candidate.uri.fsPath === workspace.root);
     const alone = workspace.language.id !== 'rust' || workspace.processTester;
     const twice = on !== null && alone && tasks.interaction(workspace, named).interaction === 'RUN_TWICE';
@@ -974,17 +979,18 @@ async function debug(task?: string, test?: string | null, anyway = false): Promi
     return await whileStarting(key, vscode.debug.startDebugging(root, debugConfiguration(workspace, named, on, lldb) as unknown as vscode.DebugConfiguration));
 }
 
-/** How many things a Debug of a task is starting, by project and task: the run before its sessions, a session. */
-const starting = new Map<string, number>();
+/** What the Debug of a task is starting, by project and task: the run before its sessions, a session. */
+const starting = new Map<string, Set<object>>();
 
 /** The Debug of that project and task is starting something until the promise is settled. */
 function whileStarting<T>(key: string, promise: PromiseLike<T>): PromiseLike<T> {
-    starting.set(key, (starting.get(key) ?? 0) + 1);
+    const what = {};
+    const all = starting.get(key) ?? new Set<object>();
+    starting.set(key, all.add(what));
     const settled = () => {
-        const left = (starting.get(key) ?? 1) - 1;
-        if (left > 0) {
-            starting.set(key, left);
-        } else {
+        // (in the set it was put in: a Debug that was started anyway has a set of its own)
+        all.delete(what);
+        if (all.size === 0 && starting.get(key) === all) {
             starting.delete(key);
         }
     };
@@ -1050,6 +1056,9 @@ let launches = 0;
 /** What a configuration that [debugged] starts has the number of its launch in: sessions are alike by their names. */
 const LAUNCH = '__chelperLaunch';
 
+/** How long a session that is said to have started is waited for to be known. */
+const UNKNOWN = 5000;
+
 /** How long the exit code of a program is waited for once its debug session is over: a debugger may tell it last. */
 const EXIT_CODE = 2000;
 
@@ -1074,6 +1083,9 @@ function debugged(root: vscode.WorkspaceFolder | undefined, configuration: vscod
                 return undefined;
             }
             own = session.id;
+            // (what the debugger of a session that was started anew says is not what the one before it said)
+            code = undefined;
+            ending = stopped = silent = false;
             return {
                 onDidSendMessage: (message: { type?: string; event?: string; body?: { exitCode?: number } }) => {
                     if (message.type === 'event' && (message.event === 'exited' || message.event === 'terminated')) {
@@ -1128,9 +1140,16 @@ function debugged(root: vscode.WorkspaceFolder | undefined, configuration: vscod
             };
         });
         // one that did not start is over, and so is one that started as a session that is not known here
+        // a moment later: the editor may say that it started before it says which session it is
         started.then(did => {
-            if (!did || own === undefined) {
+            if (!did) {
                 done();
+            } else if (own === undefined) {
+                setTimeout(() => {
+                    if (own === undefined) {
+                        done();
+                    }
+                }, UNKNOWN);
             }
         }, done);
     });

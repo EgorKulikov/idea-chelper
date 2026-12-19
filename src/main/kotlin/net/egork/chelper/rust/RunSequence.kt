@@ -22,6 +22,9 @@ import java.util.concurrent.CopyOnWriteArrayList
  * @param later does a thing where the next run may be started, if it still can be
  * @param last is told the run after which none was debugged though there was one, why, and how it ended
  * @param released is told, once, that the sequence is over and no run of it is there any more
+ * @param patience for how long, in nanoseconds, a run that was handed over is taken to be starting while the
+ *     IDE says nothing of it: one it never tells of does not keep the task from being debugged for good
+ * @param clock the time, in nanoseconds
  */
 class RunSequence<E : Any>(
     private val count: Int,
@@ -32,8 +35,10 @@ class RunSequence<E : Any>(
     private val later: (() -> Unit) -> Unit,
     private val last: (index: Int, how: After, code: Int) -> Unit,
     private val released: () -> Unit,
+    private val patience: Long = java.util.concurrent.TimeUnit.MINUTES.toNanos(10),
+    private val clock: () -> Long = System::nanoTime,
 ) {
-    private class Run<E>(val index: Int, val key: E) {
+    private class Run<E>(val index: Int, val key: E, val handedAt: Long) {
         /** Whether the IDE has said that the run started. */
         @Volatile
         var begun = false
@@ -43,11 +48,12 @@ class RunSequence<E : Any>(
     private val deciding = java.util.concurrent.atomic.AtomicInteger()
 
     /**
-     * Whether a run is being started: one was handed over and the IDE has not said that it started, or
-     * the one after a run that ended is about to be. Another Debug of the task is not started meanwhile.
+     * Whether a run is being started: one was handed over a while ago at most and the IDE has not said
+     * that it started, or the one after a run that ended is about to be. Another Debug of the task is not
+     * started meanwhile.
      */
     val starting: Boolean
-        get() = deciding.get() > 0 || runs.any { !it.begun }
+        get() = deciding.get() > 0 || runs.any { !it.begun && clock() - it.handedAt < patience }
 
     /** The IDE says that a run has started. */
     fun begun(told: E) {
@@ -81,7 +87,7 @@ class RunSequence<E : Any>(
             return
         }
         // (the last one is kept as well: what it reads is there until it is over)
-        runs.add(Run(index, key))
+        runs.add(Run(index, key, clock()))
         if (index + 1 == count) {
             // nothing comes after this one: the sequence is over but for it
             over = true

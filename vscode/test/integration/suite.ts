@@ -1240,8 +1240,8 @@ export async function run(): Promise<void> {
                     const all = path.join(workspace.root, ...recordDirectory(workspace, name).split('/'));
                     try {
                         // what an earlier Debug left is not taken for what this one has, and goes
-                        fs.mkdirSync(path.join(all, 'earlier'), { recursive: true });
-                        fs.writeFileSync(path.join(all, 'earlier', `1.${runs.length + 1}.in`), 'left');
+                        fs.mkdirSync(path.join(all, 'earlier_1'), { recursive: true });
+                        fs.writeFileSync(path.join(all, 'earlier_1', `1.${runs.length + 1}.in`), 'left');
                         await vscode.window.showTextDocument(vscode.Uri.file(where(paths.main)));
                         if (runs.length > 1) {
                             // a first run that is stopped is the last: the second is not debugged

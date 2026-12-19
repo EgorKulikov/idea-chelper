@@ -254,7 +254,21 @@ public final class SolutionRunner {
     /** The checker of the task applied to an output. */
     public Verdict check(String input, String expected, String output) throws Exception {
         this.output = output;
-        return checker.check(input, expected, output);
+        try {
+            return checker.check(input, expected, output);
+        } catch (Exception | LinkageError e) {
+            // a checker that fails is not an interactor that makes nothing of the solution: the tester tells them apart
+            throw new CheckerFailed(e);
+        }
+    }
+
+    /** What {@link #check} throws when the checker of the task failed: the test is a runtime error, of the checker. */
+    public static final class CheckerFailed extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+
+        CheckerFailed(Throwable cause) {
+            super(cause);
+        }
     }
 
     /**

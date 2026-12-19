@@ -147,6 +147,9 @@ class PythonTaskTest : JavaCodeInsightFixtureTestCase() {
                 }
             }
         }
+        // what the runs read is kept in a directory that is called as the task is: a name, and no way elsewhere
+        assertEquals(listOf(true, true, false, false, false, false, false, false),
+            listOf("a_sum", "a.b c", "", ".", "..", "../a_sum", "a\\b", "c:").map { RustDebugRunner.isPlainName(it) })
         // what the run before the sessions left says how the task is debugged
         val left = RustDebugRunner.Companion.Left.values()
         assertEquals(listOf(left[0], left[0], left[1], left[2], left[3], left[3]),

@@ -457,6 +457,10 @@ let recordings = 0;
  * @param kept whether a directory of an earlier Debug, from the root of the project, is still read from
  */
 export function newRecording(workspace: Workspace, task: string, kept: (recording: string) => boolean = () => false): string {
+    if (!isPlainName(task)) {
+        // (the directory is made of the name, and cleared of what earlier Debugs left)
+        throw new Error(`${task} is not the name of a directory: what its runs read is not kept`);
+    }
     const all = path.join(workspace.root, ...recordDirectory(workspace, task).split('/'));
     let earlier: string[] = [];
     try {
@@ -465,6 +469,10 @@ export function newRecording(workspace: Workspace, task: string, kept: (recordin
         // none: there is no such directory, or it cannot be read
     }
     for (const left of earlier) {
+        if (!/^[0-9a-z]+_[0-9]+$/.test(left)) {
+            // not the directory of a Debug: left where it is
+            continue;
+        }
         if (kept(`${recordDirectory(workspace, task)}/${left}`)) {
             continue;
         }
@@ -475,6 +483,12 @@ export function newRecording(workspace: Workspace, task: string, kept: (recordin
         }
     }
     return `${recordDirectory(workspace, task)}/${Date.now().toString(36)}_${++recordings}`;
+}
+
+/** Whether the name is one a task can have where what its runs read is kept: a directory by that name, and nothing that leads elsewhere. */
+export function isPlainName(task: string): boolean {
+    // eslint-disable-next-line no-control-regex
+    return task !== '' && task !== '.' && task !== '..' && !/[/\\:\x00-\x1f]/.test(task);
 }
 
 /** The file of what a run of the solution was sent on a test, runs counted from 1, in the directory of a Debug. */
@@ -551,6 +565,10 @@ export async function debugOneByOne(runs: number, start: (index: number) => Debu
                 return;
             }
             run = start(index);
+            if (!await run.started) {
+                // (the debugger says why, as a rule; that it is this run that is not there is said here)
+                throw new Error(`run ${index + 1} was not started`);
+            }
         }
         if (await run.started) {
             await run.over;

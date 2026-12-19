@@ -328,6 +328,12 @@ public class NewTester {
         } catch (SolutionRunner.RunDidNotEnd e) {
             // the next run was asked for, and the one before it makes nothing of the end of its input
             verdict = new Verdict(Verdict.VerdictType.RTE, e.getMessage());
+        } catch (SolutionRunner.CheckerFailed e) {
+            // the checker of the task, asked by the interactor, failed: as where it is asked by the tester
+            runner.interactorGone();
+            System.out.println(bad("The checker failed:"));
+            e.getCause().printStackTrace(System.out);
+            verdict = new Verdict(Verdict.VerdictType.RTE, "checker: " + e.getCause().getClass().getSimpleName());
         } catch (Throwable e) {
             // Usually the consequence of the solution having crashed, which is then what gets reported:
             // a solution that had failed by now is a runtime error, and one that fails from here on was

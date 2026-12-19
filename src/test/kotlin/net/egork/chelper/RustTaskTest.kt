@@ -818,6 +818,72 @@ class RustTaskTest : JavaCodeInsightFixtureTestCase() {
         override fun isPassParentEnvs(): Boolean = parent
     }
 
+    fun testWhatTheIdeSaysOfTheRunsOfADebugReachesTheirSequence() {
+        val workspace = RustWorkspace.of(project)!!
+        RustTasks.create(workspace, RustTasks.parse(json("B. Second")))
+        val configuration = RustSupport.configuration(project, "b_second", false).configuration as RustTaskConfiguration
+        val runner = net.egork.chelper.rust.RustDebugRunner()
+        // what a run is handed to its debugger as, each time another execution
+        fun environment() = com.intellij.execution.runners.ExecutionEnvironmentBuilder
+            .create(com.intellij.execution.executors.DefaultDebugExecutor.getDebugExecutorInstance(), configuration)
+            .runner(runner).build().also { it.assignNewExecutionId() }
+        val handed = mutableListOf<com.intellij.execution.runners.ExecutionEnvironment>()
+        val forgotten = mutableListOf<Any>()
+        val chain = net.egork.chelper.rust.RustDebugRunner.Chain(project) { forgotten.add(it) }
+        val directory = java.nio.file.Files.createTempDirectory("recording")
+        chain.keep(directory)
+        assertTrue(net.egork.chelper.rust.RustDebugRunner.isRecordingKept(directory))
+        val after = net.egork.chelper.rust.RustDebugRunner.Companion.After.NEXT
+        val sequence = net.egork.chelper.rust.RunSequence<com.intellij.execution.runners.ExecutionEnvironment>(2,
+            net.egork.chelper.rust.RustDebugRunner::sameExecution,
+            { environment().also { handed.add(it) } }, { true }, { _, _ -> after }, { it() }, { _, _, _ -> }, { chain.release() })
+        // the Debug is starting from its first moment to the start of its session
+        assertTrue(chain.starting)
+        assertTrue(chain.follow(sequence))
+        sequence.debug()
+        chain.preparing = false
+        assertTrue(chain.starting)
+        val said = project.messageBus.syncPublisher(com.intellij.execution.ExecutionManager.EXECUTION_TOPIC)
+        val handler = com.intellij.execution.process.NopProcessHandler()
+        // what is said of another execution of the same configuration is not of this Debug
+        val other = environment()
+        said.processStarted("Debug", other, handler)
+        assertTrue(chain.starting)
+        said.processTerminated("Debug", other, handler, 0)
+        assertEquals(1, handed.size)
+        // the run is told of as a copy of what was handed over, which its runner made: the same execution
+        val copy = com.intellij.execution.runners.ExecutionEnvironmentBuilder(handed[0]).executionId(handed[0].executionId).build()
+        assertNotSame(handed[0], copy)
+        assertEquals(handed[0].executionId, copy.executionId)
+        assertTrue(net.egork.chelper.rust.RustDebugRunner.sameExecution(handed[0], copy))
+        assertFalse(net.egork.chelper.rust.RustDebugRunner.sameExecution(handed[0], other))
+        said.processStarted("Debug", copy, handler)
+        assertFalse(chain.starting)
+        // it ended well: the second run is handed over, and is starting
+        said.processTerminated("Debug", copy, handler, 0)
+        assertEquals(2, handed.size)
+        assertTrue(chain.starting)
+        // what the runs read stays while the last one is there, and goes when the IDE says that it is not
+        assertTrue(net.egork.chelper.rust.RustDebugRunner.isRecordingKept(directory))
+        said.processNotStarted("Debug", handed[1])
+        assertFalse(net.egork.chelper.rust.RustDebugRunner.isRecordingKept(directory))
+        assertFalse(chain.starting)
+        assertTrue(chain.over)
+        assertTrue(forgotten.contains(chain))
+        // nothing is heard any more
+        said.processTerminated("Debug", handed[1], handler, 0)
+        assertEquals(2, handed.size)
+        // a Debug that ends before it has a session keeps nothing, and is not starting
+        val early = net.egork.chelper.rust.RustDebugRunner.Chain(project) { }
+        early.keep(directory)
+        early.end()
+        assertFalse(net.egork.chelper.rust.RustDebugRunner.isRecordingKept(directory))
+        assertFalse(early.starting)
+        assertFalse(early.follow(sequence))
+        java.nio.file.Files.delete(directory)
+        RustSupport.removeConfigurations(project, "b_second")
+    }
+
     fun testDebugWithTheRustPluginThere() {
         val workspace = RustWorkspace.of(project)!!
         RustTasks.create(workspace, RustTasks.parse(json("B. Second")))

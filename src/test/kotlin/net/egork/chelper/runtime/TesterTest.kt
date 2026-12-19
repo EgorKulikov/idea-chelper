@@ -740,14 +740,16 @@ class TesterTest : TestCase() {
 
     /** The same with any interactor: the tester is run, and what it printed is given with its verdict. */
     private fun <T> interacted(taskClass: Class<*>, interactor: Class<*>, command: String?, files: Map<String, String>,
-                               vararg tests: Test, check: (ok: Boolean, output: String, directory: File) -> T): T {
+                               vararg tests: Test, checker: String = TokenChecker::class.java.name,
+                               interactorName: String = interactor.name,
+                               check: (ok: Boolean, output: String, directory: File) -> T): T {
         val directory = Files.createTempDirectory("chelper-tester").toFile()
         val file = File(directory, "task.json")
         TaskFiles.save(file, Task(
             taskClass.simpleName, TestType.SINGLE, StreamConfiguration.STANDARD, StreamConfiguration.STANDARD, tests,
-            "src/" + directory.name, "", "Main", taskClass.name, TokenChecker::class.java.name, "", arrayOf<String>(),
+            "src/" + directory.name, "", "Main", taskClass.name, checker, "", arrayOf<String>(),
             null, "", true, Reader::class.java.name, Printer::class.java.name, false, false, null,
-            true, interactor.name
+            true, interactorName
         ).setExternalInteractor(command?.let { local(it) }))
         for ((name, text) in files) {
             File(directory, name).writeText(text)
@@ -1111,6 +1113,21 @@ sys.exit(0 if sys.stdin.readline().strip() == open(sys.argv[1][9:]).read().strip
             assertFalse(output, ok)
             assertTrue(output, output.contains("The interactor could not be created:"))
             assertTrue(output, output.contains("RunTime Error (no interactor)"))
+        }
+        // nor does one whose class is not there, which is said once, where the task is read
+        interacted(LineTask::class.java, NumberInteractor::class.java, null, mapOf(), Test("5\n", null), Test("6\n", null),
+            interactorName = "net.egork.chelper.runtime.NoSuchInteractor") { ok, output, _ ->
+            assertFalse(output, ok)
+            assertEquals(output, 1, output.split("could not be loaded:").size - 1)
+            assertFalse(output, output.contains("The interactor could not be created:"))
+            assertEquals(output, 2, output.split("Verdict: RunTime Error (no interactor)").size - 1)
+        }
+        // a checker that fails where the interactor asks it is a failure of the checker, and no answer of the solution
+        interacted(TwiceTask::class.java, RunTwiceInteractor::class.java, null, mapOf(), Test("5\n", "10\n"),
+            checker = NumberInteractor::class.java.name) { ok, output, _ ->
+            assertFalse(output, ok)
+            assertTrue(output, output.contains("The checker failed:"))
+            assertTrue(output, output.contains("RunTime Error (checker: NoSuchMethodException)"))
         }
     }
 

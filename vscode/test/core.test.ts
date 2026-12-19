@@ -10,7 +10,7 @@ import { Properties } from '../src/properties';
 import { LANGUAGES, Settings, Workspace, isMemoryLimit, language, replaceFile } from '../src/workspace';
 import * as starter from '../src/starter';
 import * as tasks from '../src/tasks';
-import { Debugged, debugConfiguration, debugOneByOne, leavesRuns, newRecording, recordDirectory, recordedRun, recordedRuns, defaultPython, kill, pythonCommand, runCommand, splitArguments, submissionCommand,
+import { Debugged, debugConfiguration, debugOneByOne, isPlainName, leavesRuns, newRecording, recordDirectory, recordedRun, recordedRuns, defaultPython, kill, pythonCommand, runCommand, splitArguments, submissionCommand,
     submissionCopy, submissionPlace, writtenSince,
     JUDGES, SUBMITTER_SITES, judgeOf, judgesFor, loginCommand, submitterCommand, submitterRefusal, testerEnvironment, testsCommand, testsLeft } from '../src/commands';
 import { Printed, lineReader, parseMessage, plain, storedTest } from '../src/teamcity';
@@ -584,6 +584,21 @@ test('the runs of a run twice task are debugged one after the other', async () =
         () => false, last, error => told.push(error)), /no debugger/);
     await settled();
     assert.deepEqual(told, []);
+    // a later run that is not started is told
+    const refused = sessions([{ code: 0 }, { starts: false }]);
+    const why: unknown[] = [];
+    await debugOneByOne(2, refused.start, () => false, last, error => why.push(error));
+    await settled();
+    assert.deepEqual([refused.asked, why.map(String)], [[0, 1], ['Error: run 2 was not started']]);
+    // what the runs read is kept in a directory called as the task is: a name, and no way elsewhere; only what
+    // Debugs left there is removed
+    assert.deepEqual(['a_sum', 'a.b c', '', '.', '..', '../a_sum', 'a\\b', 'c:'].map(isPlainName), [true, true, false, false, false, false, false, false]);
+    const careful = project('cpp');
+    assert.throws(() => newRecording(careful, '..'), /not the name of a directory/);
+    fs.mkdirSync(path.join(careful.root, 'build', 'chelper_debug', 'a', 'yours'), { recursive: true });
+    fs.mkdirSync(path.join(careful.root, 'build', 'chelper_debug', 'a', 'earlier_1'));
+    newRecording(careful, 'a');
+    assert.deepEqual(fs.readdirSync(path.join(careful.root, 'build', 'chelper_debug', 'a')), ['yours']);
     // a directory of what the runs read that cannot be read has nothing earlier in it
     const blocked = project('cpp');
     fs.mkdirSync(path.join(blocked.root, 'build', 'chelper_debug'), { recursive: true });

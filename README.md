@@ -524,9 +524,11 @@ then is what its debug session reads. What the second run reads is
 what the first one printed in the run that came before the debugger, in the debug build as well: not what it
 printed in its debug session, so a value that was changed in the debugger, or a solution that does not print
 the same every time, is not seen there. A run that fails or is stopped is the last, and a notification says
-that the second was not debugged (a Debug of a task that is asked for while an earlier one of it is still starting, running the test or
-waiting for a session, is not started: a notification says so, and offers to debug anyway, for the case that
-nothing comes of the earlier one); so is the first run of a Debug that another Debug of the same task has
+that the second was not debugged (a Debug of a run twice task that is asked for while an earlier one of it is still starting, running the
+test or waiting for a session, is not started: a notification says so, and offers to debug anyway, for the
+case that nothing comes of the earlier one; its sessions are then called "… run 1, anew 1". A session the
+IDE says nothing of for ten minutes is not waited for any longer). That a run was stopped is known by the
+code its program ended with, which is not 0 in RustRover and CLion, and in PyCharm by the tool, see below; so is the first run of a Debug that another Debug of the same task has
 taken the place of. If the first run fails without the debugger too, there is nothing for a second one to
 read, and only the first is debugged: a notification says so, with what the run printed. If that run leaves nothing at all (the task does not build, say), a
 notification shows what it printed and the solution is debugged reading the test as it is. The tester of a

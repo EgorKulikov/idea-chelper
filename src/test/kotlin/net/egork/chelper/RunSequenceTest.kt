@@ -162,6 +162,25 @@ class RunSequenceTest : TestCase() {
         assertFalse(ended.sequence.starting)
     }
 
+    fun testARunTheIdeNeverTellsOfIsNotStartingForGood() {
+        var now = 0L
+        val handed = mutableListOf<String>()
+        var released = 0
+        val sequence = RunSequence<String>(2, { a, b -> a == b }, { index -> "run ${index + 1}".also { handed.add(it) } }, { true },
+            { _, _ -> After.NEXT }, { it() }, { _, _, _ -> }, { released++ }, 100, { now })
+        sequence.debug()
+        now = 99
+        assertTrue(sequence.starting)
+        // nothing was said of it in the time it is given: the task can be debugged anew
+        now = 100
+        assertFalse(sequence.starting)
+        // what it reads is kept all the same: a debugger that takes long is still to read it
+        sequence.end()
+        assertEquals(0, released)
+        sequence.finished("run 1", 0, true)
+        assertEquals(1, released)
+    }
+
     fun testATaskThatLeftOneRunIsDebuggedOnThatRun() {
         val debug = Debug(1)
         debug.sequence.debug()

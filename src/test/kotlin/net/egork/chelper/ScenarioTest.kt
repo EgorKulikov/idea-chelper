@@ -453,16 +453,20 @@ class ScenarioTest : JavaCodeInsightFixtureTestCase() {
                 val all = workspace.root.resolve(net.egork.chelper.rust.RustDebugRunner.recordDirectory(workspace, task!!))
                 assertFalse("$what: nothing is left by a run that was not asked", Files.exists(all))
                 // what an earlier Debug left is not taken for what this one has, and goes
-                val earlier = all.resolve("earlier")
+                // (and what is not the directory of a Debug stays: only what Debugs left is removed)
+                Files.createDirectories(all.resolve("kept by you"))
+                val earlier = all.resolve("earlier_1")
                 Files.createDirectories(earlier)
                 Files.writeString(earlier.resolve("1.1.in"), "left")
                 Files.writeString(earlier.resolve("1.3.in"), "left")
                 val recorded = net.egork.chelper.rust.RustDebugRunner.recordRuns(configuration, workspace, "1", null, tools)
                 assertEquals("$what: what the runs were sent\n${recorded.text}", strings(runs.asJsonArray), recorded.inputs.map { text(it.toFile()) })
                 val kept = Files.list(all).use { it.toList() }
-                assertEquals("$what: one directory, of this Debug", listOf(recorded.inputs[0].parent), kept)
+                assertEquals("$what: one directory, of this Debug, and what is no such directory",
+                    setOf(recorded.inputs[0].parent, all.resolve("kept by you")), kept.toSet())
+                Files.delete(all.resolve("kept by you"))
                 assertEquals(what, (1..recorded.inputs.size).map { "1.$it.in" },
-                    Files.list(kept[0]).use { files -> files.map { it.fileName.toString() }.sorted().toList() })
+                    Files.list(recorded.inputs[0].parent).use { files -> files.map { it.fileName.toString() }.sorted().toList() })
                 // the console of a run starts with what it reads; the answer of the test is said to the run that prints it
                 recorded.inputs.forEachIndexed { index, input ->
                     val checked = net.egork.chelper.rust.RustDebugRunner.isChecked(index, recorded.inputs.size)

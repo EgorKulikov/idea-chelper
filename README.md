@@ -530,7 +530,8 @@ taken the place of. If the first run fails without the debugger too, there is no
 read, and only the first is debugged: a notification says so, with what the run printed. If that run leaves nothing at all (the task does not build, say), a
 notification shows what it printed and the solution is debugged reading the test as it is. The tester of a
 project that was set up by an older plugin does not leave these files: the solution is then debugged reading
-the test as it is, and a notification says so, until *Update Project Files* has brought the tester up to date.
+the test as it is, and a notification says so, once in a project while the IDE is open, until *Update
+Project Files* has brought the tester up to date.
 
 Only run twice tasks are debugged so. A task with an interactor of its own, or with an external one, is
 debugged reading the test as it is, as before, though the tester leaves what its runs were sent as well
@@ -587,7 +588,7 @@ is offered in a notification, once for a version of the plugin's files (*Not now
     is the plugin that starts it); what an interactor (the part
     `run_twice` among them) sends every run of the solution on a test is left there, as
     `<test>.<run>.in` (not in a stress run; a run that is told this is stopped as one nobody watches
-    is). It is for the tests that are files: the tests a program makes are all called `extra` there, each
+    is; a run that was to be started has a file, also one that could not be). It is for the tests that are files: the tests a program makes are all called `extra` there, each
     over the one before, and nothing is left of a testing tool, which runs the solution itself. Debug of a run twice task sets it, on a run of one test that comes before the
     debugger, and gives every run that file to read.
   - `CHELPER_STRESS`: generate tests from the stress part until one fails, and keep that one as

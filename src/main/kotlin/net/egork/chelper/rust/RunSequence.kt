@@ -10,7 +10,7 @@ import java.util.concurrent.CopyOnWriteArrayList
  * place), and what it holds is released once it is over and none of its runs is there.
  *
  * Nothing of the IDE is in it: a run is known by what it was handed over as, [E], and what the IDE says of
- * its runs comes in through [finished] and [expired].
+ * its runs comes in through [finished].
  *
  * @param count how many runs there are
  * @param same whether what the IDE tells of is the run that was handed over as that: not the same object,
@@ -103,13 +103,6 @@ class RunSequence<E : Any>(
                 end()
                 last(run.index, how, code)
             }
-        }
-    }
-
-    /** A run that was handed over has not started in the time it was given: it is not waited for any more. */
-    fun expired(key: E) {
-        if (runs.removeIf { it.key === key }) {
-            end()
         }
     }
 

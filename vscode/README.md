@@ -90,7 +90,8 @@ with a message and leaves it as it is.
   what every run of the solution is sent (`target/chelper_debug/<task>/` or `build/chelper_debug/<task>/`),
   the first run reads "first" and the test, and once the debugger says it has ended with 0 the second one
   reads what the first printed in that run of the tester (not in its debug session). A run that fails or is
-  stopped is the last, and so is one of a Debug that another one of the task replaced. The run of the tester is stopped at twice the time
+  stopped is the last (a message says that the second was not debugged, also where the debugger did not
+  say how the first ended), and so is one of a Debug that another one of the task replaced. The run of the tester is stopped at twice the time
   limit, or two seconds over it, so a solution that never ends is debugged too; if it leaves what only the
   first run read (a first run that failed), a warning says so and that run is debugged. If it leaves
   nothing (the task does not build, say), a warning says so, what the run printed is in the output of

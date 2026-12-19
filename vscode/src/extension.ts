@@ -1049,8 +1049,10 @@ function debugged(root: vscode.WorkspaceFolder | undefined, configuration: vscod
                         told?.();
                     }
                 },
-                onWillReceiveMessage: (message: { type?: string; command?: string }) => {
-                    if (message.type === 'request' && (message.command === 'terminate' || message.command === 'disconnect') && !ending) {
+                onWillReceiveMessage: (message: { type?: string; command?: string; arguments?: { restart?: boolean } }) => {
+                    // (one that is started anew is not stopped for that)
+                    if (message.type === 'request' && (message.command === 'terminate' || message.command === 'disconnect') && !ending &&
+                        message.arguments?.restart !== true) {
                         stopped = true;
                     }
                 },
@@ -1077,7 +1079,7 @@ function debugged(root: vscode.WorkspaceFolder | undefined, configuration: vscod
             resolve({ code: stopped ? undefined : code });
         };
         const ended = vscode.debug.onDidTerminateDebugSession(session => {
-            if (session.id !== own && session.configuration[LAUNCH] !== launch) {
+            if (session.parentSession !== undefined || (session.id !== own && session.configuration[LAUNCH] !== launch)) {
                 return;
             }
             if (code !== undefined || silent || stopped) {

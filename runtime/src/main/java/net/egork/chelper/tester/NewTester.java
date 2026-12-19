@@ -254,6 +254,7 @@ public class NewTester {
         System.out.println(label("Expected output:"));
         print(test.output, truncate);
         System.out.println(label("Interaction:"));
+        final SolutionRunner[] holder = new SolutionRunner[1];
         SolutionRunner.Solution solution = new SolutionRunner.Solution() {
             @Override
             public void run(InputStream input, OutputStream output) throws Throwable {
@@ -268,12 +269,25 @@ public class NewTester {
                 }
                 Object in = readerClass.getConstructor(InputStream.class).newInstance(input);
                 Object out = writerClass.getConstructor(OutputStream.class).newInstance(output);
+                Throwable failed = null;
                 try {
                     NewTester.run(in, out, taskClass, readerClass, writerClass, task.testType);
                 } catch (InvocationTargetException e) {
-                    throw e.getCause();
-                } finally {
+                    failed = e.getCause() == null ? e : e.getCause();
+                } catch (Throwable e) {
+                    failed = e;
+                }
+                if (failed != null) {
+                    // said before what the solution had still to print is handed on: an interactor that
+                    // fails on that has failed after the solution
+                    holder[0].solutionFailed(failed);
+                }
+                try {
                     flush(out);
+                } finally {
+                    if (failed != null) {
+                        throw failed;
+                    }
                 }
             }
         };
@@ -286,13 +300,15 @@ public class NewTester {
         File directory = taskFile.getAbsoluteFile().getParentFile();
         SolutionRunner runner = new SolutionRunner(solution, checker, directory, System.out,
                 truncate ? 2000 : Integer.MAX_VALUE);
+        holder[0] = runner;
         runner.setExternalCommand(task.externalInteractor);
         long time = System.currentTimeMillis();
         Verdict verdict;
         Interactor interactor = null;
         try {
             // tasks from before interactors became an interface name the old default class
-            interactor = interactorClass == null || interactorClass == Interactor.class
+            // (one that could not be loaded was said when the task was)
+            interactor = interactorClass == NoInteractor.class ? null : interactorClass == null || interactorClass == Interactor.class
                     ? new StdinInteractor() : (Interactor) interactorClass.getConstructor().newInstance();
         } catch (Throwable e) {
             // Nothing the solution did: there is no interactor to say what it did. (Whatever it is that

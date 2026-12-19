@@ -1460,7 +1460,8 @@ class Dialogue:
                 self.recording.close()
                 self.recording = None
             if self.record:
-                # A run that is sent nothing has a file too. It is open for as long as the run is sent
+                # A run that is sent nothing has a file too, and so has one that could not be started: the
+                # run was there to be started. It is open for as long as the run is sent
                 # anything, and what is written to it is there at once: nothing is kept back for later.
                 try:
                     self.recording = open("%s%d.in" % (self.record, number), "wb", buffering=0)
@@ -1475,14 +1476,6 @@ class Dialogue:
             except OSError as error:
                 if capture:
                     capture.close()
-                if self.recording:
-                    # a run that there was none of has no file
-                    self.recording.close()
-                    self.recording = None
-                    try:
-                        os.remove("%s%d.in" % (self.record, number))
-                    except OSError:
-                        pass
                 message = "it could not be started: %s (%s)" % (command[0], error.strerror or error)
                 self.fail(Verdict.RUNTIME_ERROR,
                           "run %d: %s" % (number, message) if self.named or number > 1 else message)
@@ -1632,7 +1625,10 @@ class Dialogue:
             echo.add(data)
             if self.recording:
                 try:
-                    self.recording.write(data)
+                    # (all of it: a file that is written to as it is may take less at a time)
+                    left = memoryview(data)
+                    while len(left) > 0:
+                        left = left[self.recording.write(left) or 0:]
                 except OSError as error:
                     # one that could not be written is not left half written: no run after it is kept either
                     kept = "%s%d.in" % (self.record, self.runs[-1].number)

@@ -79,13 +79,6 @@ class RunSequenceTest : TestCase() {
         debug.sequence.finished("run 1", 0, false)
         debug.later()
         assertEquals(listOf(listOf("run 1"), emptyList<String>(), 1), listOf(debug.handed, debug.said, debug.released))
-        // or it says nothing in the time it is given
-        debug = Debug(2)
-        debug.sequence.debug()
-        debug.sequence.expired(debug.handed[0])
-        debug.sequence.finished("run 1", 0, true)
-        debug.later()
-        assertEquals(listOf(listOf("run 1"), emptyList<String>(), 1), listOf(debug.handed, debug.said, debug.released))
         // or it could not be started, or not even handed over
         debug = Debug(2, cannotStart = setOf(0))
         debug.sequence.debug()

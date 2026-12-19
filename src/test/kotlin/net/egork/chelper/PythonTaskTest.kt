@@ -147,6 +147,11 @@ class PythonTaskTest : JavaCodeInsightFixtureTestCase() {
                 }
             }
         }
+        // what the run before the sessions left says how the task is debugged
+        val left = RustDebugRunner.Companion.Left.values()
+        assertEquals(listOf(left[0], left[0], left[1], left[2], left[3], left[3]),
+            listOf(true to 0, true to 2, false to 0, false to 1, false to 2, false to 3).map { RustDebugRunner.left(it.first, it.second) })
+        assertEquals(listOf("OLDER", "NOTHING", "ONE_RUN", "RUNS"), left.map { it.name })
         // the answer of the test is said to the second of two runs: not to a first that was the only one
         assertEquals(listOf(false, true, false), listOf(0 to 2, 1 to 2, 0 to 1).map { RustDebugRunner.isChecked(it.first, it.second) })
         assertEquals("b\nc", RustDebugRunner.tail("a\r\n".repeat(20) + "\u001B[31mb\u001B[0m\r\nc\r\n\r\n").lines().takeLast(2).joinToString("\n"))

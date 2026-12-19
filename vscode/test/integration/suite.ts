@@ -1188,6 +1188,8 @@ export async function run(): Promise<void> {
                     let failing = false;
                     // what the programs printed, as far as their debuggers pass it on, by session
                     const printed: Record<string, string> = {};
+                    // how the programs ended, by session: the sessions of two Debugs are called the same
+                    const codesOf: Record<string, number> = {};
                     // what a session is called here is what its configuration is: the editor numbers the sessions
                     // of configurations that are called the same
                     const called = (session: vscode.DebugSession): string => String(session.configuration.name ?? session.name);
@@ -1208,6 +1210,7 @@ export async function run(): Promise<void> {
                                 onDidSendMessage: (message: { type?: string; event?: string; body?: Record<string, unknown> }) => {
                                     if (message.type === 'event' && message.event === 'exited') {
                                         codes[called(session)] = Number(message.body?.exitCode);
+                                        codesOf[session.id] = Number(message.body?.exitCode);
                                     } else if (message.type === 'event' && message.event === 'output') {
                                         heard.push(String(message.body?.output ?? ''));
                                         if (message.body?.category === 'stdout') {
@@ -1287,6 +1290,8 @@ export async function run(): Promise<void> {
                                 `${what}: every Debug has what its runs read in a directory of its own: ${directory(earlier)}, ${directory(later)}`);
                             assert.equal(directory(second), directory(later), `${what}: the second run is of the Debug that took the place`);
                             assert.equal(codes[names[1]], 0, `${what}: that run ends well${said()}`);
+                            assert.deepEqual([codesOf[earlier.id], codesOf[later.id]], [0, 0],
+                                `${what}: the run that was held ended well, as the first run of the Debug that took the place did${said()}`);
                             started = [];
                             ended = [];
                             order = [];

@@ -124,6 +124,8 @@ public final class SolutionRunner {
     private volatile boolean interactorDone;
     /** Held where a failure of the solution is taken down, and where the interactor is said to be gone. */
     private final Object failing = new Object();
+    /** In a thread that runs the solution: the number of its run. */
+    private final ThreadLocal<Integer> running = new ThreadLocal<Integer>();
     private volatile boolean settled;
     private volatile String output;
     private volatile String externalCommand;
@@ -181,6 +183,7 @@ public final class SolutionRunner {
         thread = new Thread(new Runnable() {
             @Override
             public void run() {
+                running.set(number);
                 try {
                     solution.run(to.input, from.output);
                 } catch (Throwable e) {
@@ -536,6 +539,25 @@ public final class SolutionRunner {
     void settle() {
         interactorDone = true;
         settled = true;
+    }
+
+    /**
+     * The solution says that it has failed, before it hands on what it had still to print: an interactor
+     * that makes nothing of that, and fails for it, comes after the failure of the solution then, which is
+     * what the test is told. Said by the thread the solution runs in.
+     */
+    public void solutionFailed(Throwable e) {
+        Integer number = running.get();
+        if (number == null) {
+            return;
+        }
+        synchronized (failing) {
+            if (!interactorDone && failure == null && number != abandoned) {
+                failedRun = number;
+                failedAt = System.nanoTime();
+                failure = e;
+            }
+        }
     }
 
     /**

@@ -77,7 +77,8 @@ the plugin leave none out); `jvm` marks a case that the tester of Java and Kotli
 
 The keys of a case are the ones named here: `name`, `create`, `interaction`, `command`, `timeLimit`, `parts`,
 `is`, `input`, `answer`, `part`, `partEdits`, `files`, `stale`, `outDirectory`, `typed`, `passes`, `has`,
-`hasOn`, `jvmHas`, `lacks`, `out`, `gone`, `seconds`, `needs`, `slow`, `jvm`, `kept`, `memoryLimit`, `stress`. A walk fails on a case with any
+`hasOn`, `jvmHas`, `lacks`, `out`, `gone`, `seconds`, `needs`, `slow`, `jvm`, `kept`, `memoryLimit`, `stress`, `runs` (what Debug has every run of the solution
+read, in the order of the runs). A walk fails on a case with any
 other key: a key it does not know is a step it would not take or a text it would not look for.
 
 A case that `needs` a program that is not there (`<program> --version` does not run) is passed over, and

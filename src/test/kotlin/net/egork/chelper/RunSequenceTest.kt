@@ -174,6 +174,8 @@ class RunSequenceTest : TestCase() {
         // nothing was said of it in the time it is given: the task can be debugged anew
         now = 100
         assertFalse(sequence.starting)
+        // (the IDE may still be starting it, all the same: a Debug that comes now is called otherwise)
+        assertTrue(sequence.launching)
         // what it reads is kept all the same: a debugger that takes long is still to read it
         sequence.end()
         assertEquals(0, released)

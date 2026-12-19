@@ -72,7 +72,8 @@ What the IDE asks for comes through the environment:
                         of the solution on a test is left there, as <test>.<run>.in. A debugger, which starts the solution by itself,
                         gives it that: Debug of a run twice task runs the test this way first, and then
                         debugs one run after the other. Such a run is stopped as one nobody watches is,
-                        and nothing is left of a stress run
+                        and what the solution printed is left there too, as <test>.out, and not by
+                        the test; nothing is left of a stress run
     CHELPER_STRESS      generate tests until one fails, and keep that one as a test
     CHELPER_STRESS_WORKERS  how many generated tests are run at a time, 1 to 32; without it 10, or as
                             many as the machine has processors where those are fewer
@@ -420,6 +421,15 @@ class Task:
         return self.tests / (test + self.settings.answer_extension)
 
     def output_file(self, test):
+        # A run that is to leave what it was sent, one before a debugger, leaves what the solution printed
+        # there as well, where it can: the file by the test is that of the run of the one who works on the
+        # task, which may be going on.
+        if os.environ.get("CHELPER_RUN_INPUTS") and "CHELPER_STRESS" not in os.environ:
+            try:
+                os.makedirs(os.environ["CHELPER_RUN_INPUTS"], exist_ok=True)
+                return Path(os.environ["CHELPER_RUN_INPUTS"]) / (test + ".out")
+            except OSError:
+                pass
         return self.tests / (test + ".out")
 
     def test_names(self):

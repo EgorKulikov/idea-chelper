@@ -472,7 +472,14 @@ class ScenarioTest : JavaCodeInsightFixtureTestCase() {
                 Files.createDirectories(earlier)
                 Files.writeString(earlier.resolve("1.1.in"), "left")
                 Files.writeString(earlier.resolve("1.3.in"), "left")
+                // (what the solution printed in the run of the one who works on the task stays by the test)
+                val printedBefore = File(tests, "1.out")
+                val wasThere = if (printedBefore.isFile) printedBefore.readText() else null
+                printedBefore.writeText("of the run before")
                 val recorded = net.egork.chelper.rust.RustDebugRunner.recordRuns(configuration, workspace, "1", null, tools)
+                assertEquals("$what: the run before a debugger leaves what the solution printed with what it was sent, and not by the test",
+                    "of the run before", printedBefore.readText())
+                if (wasThere != null) printedBefore.writeText(wasThere) else printedBefore.delete()
                 assertEquals("$what: what the runs were sent\n${recorded.text}", strings(runs.asJsonArray), recorded.inputs.map { text(it.toFile()) })
                 val kept = Files.list(all).use { it.toList() }
                 assertEquals("$what: one directory, of this Debug, and what is no such directory",
@@ -480,7 +487,7 @@ class ScenarioTest : JavaCodeInsightFixtureTestCase() {
                 Files.delete(all.resolve("kept by you"))
                 Files.delete(all.resolve("notes_1"))
                 assertEquals(what, (1..recorded.inputs.size).map { "1.$it.in" },
-                    Files.list(recorded.inputs[0].parent).use { files -> files.map { it.fileName.toString() }.sorted().toList() })
+                    Files.list(recorded.inputs[0].parent).use { files -> files.map { it.fileName.toString() }.filter { it != "1.out" }.sorted().toList() })
                 // the console of a run starts with what it reads; the answer of the test is said to the run that prints it
                 recorded.inputs.forEachIndexed { index, input ->
                     val checked = net.egork.chelper.rust.RustDebugRunner.isChecked(index, recorded.inputs.size)
@@ -558,6 +565,11 @@ class ScenarioTest : JavaCodeInsightFixtureTestCase() {
                     net.egork.chelper.rust.RustDebugRunner.freeRecording(fresh)
                 }
                 com.intellij.openapi.util.io.FileUtil.delete(all.toFile())
+                // (a file that says so of a directory that is not there goes once it is old)
+                Files.createDirectories(all)
+                val orphan = all.resolve("gone_7" + net.egork.chelper.rust.RustDebugRunner.IN_USE_MARK)
+                Files.writeString(orphan, "")
+                Files.setLastModifiedTime(orphan, java.nio.file.attribute.FileTime.from(java.time.Instant.now().minus(java.time.Duration.ofDays(2))))
                 // and so does the run that comes before it, before anything is in the directory
                 var said = false
                 val firstEver = net.egork.chelper.rust.RustDebugRunner.recordRuns(configuration, workspace, "1", null, tools) {
@@ -566,6 +578,7 @@ class ScenarioTest : JavaCodeInsightFixtureTestCase() {
                 }
                 net.egork.chelper.rust.RustDebugRunner.freeRecording(firstEver.inputs[0].parent)
                 assertTrue(what, said)
+                assertFalse("$what: an old file of a directory that is not there", Files.exists(orphan))
                 com.intellij.openapi.util.io.FileUtil.delete(all.toFile())
                 // where nothing can be kept, nothing is, and the run says so: it is a run of the test all the same
                 Files.writeString(all, "in the way")

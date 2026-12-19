@@ -1259,6 +1259,38 @@ export async function run(): Promise<void> {
                             ended = [];
                             order = [];
                             codes = {};
+                            if (one.name === 'run twice') {
+                                // A first run that the one who debugs starts anew is that run still: the second is
+                                // not debugged because the debugger of the first was ended for that, and it is once
+                                // the first has ended well.
+                                held = true;
+                                holding = undefined;
+                                assert.equal(await execute('chelper.debug'), true, `${what}: the debugger starts`);
+                                await until(`${what}: the first run is held where it starts${said()}`, () => holding !== undefined, 10 * MINUTE);
+                                holding = undefined;
+                                await vscode.commands.executeCommand('workbench.action.debug.restart');
+                                // (held once more where its debugger holds one that is started anew; one that lets it run sees it end)
+                                await until(`${what}: the first run, started anew, is held or over${said()}`,
+                                    () => holding !== undefined || order.includes(`start ${names[1]}`), 10 * MINUTE);
+                                held = false;
+                                const again = holding as vscode.DebugSession | undefined;
+                                if (again !== undefined) {
+                                    await new Promise(resolve => setTimeout(resolve, 5000));
+                                    assert.ok(!started.map(called).includes(names[1]), `${what}: no second run while the first, started anew, is held: ${order.join(', ')}${said()}`);
+                                    console.log(`    ${what}: the first run was started anew and held again: ${order.join(', ')}`);
+                                    await again.customRequest('continue', { threadId: holdingThread });
+                                } else {
+                                    console.log(`    ${what}: the first run was started anew and ran to its end: ${order.join(', ')}`);
+                                }
+                                await until(`${what}: the second run follows the first that was started anew${said()}`, () => order.includes(`end ${names[1]}`), 10 * MINUTE);
+                                assert.equal(started.map(called).filter(session => session === names[1]).length, 1, `${what}: one second run: ${order.join(', ')}${said()}`);
+                                assert.equal(codes[names[1]], 0, `${what}: that run ends well${said()}`);
+                                started = [];
+                                ended = [];
+                                order = [];
+                                codes = {};
+                                holding = undefined;
+                            }
                             // A Debug that another Debug of the task takes the place of starts no session any more: its
                             // first run is held, the Debug after it goes through both of its runs meanwhile, and
                             // when the held one is over nothing comes of it. The sessions are alike by their names.
@@ -1335,8 +1367,9 @@ export async function run(): Promise<void> {
                         assert.equal(kept.length, 1, `${what}: what earlier Debugs left is gone: ${kept}`);
                         const recording = `${recordDirectory(workspace, name)}/${kept[0]}`;
                         // (beside them, where it is the tool of a Python project that is debugged, what says that a run came to its end)
+                        // and what the solution printed in the run that came before the debugger, which is not left by the test
                         assert.deepEqual(fs.readdirSync(path.join(all, kept[0])).filter(file => !file.endsWith('.in.ended')).sort(),
-                            runs.map((_, index) => `1.${index + 1}.in`), `${what}: the files`);
+                            [...runs.map((_, index) => `1.${index + 1}.in`), ...(runs.length > 1 ? ['1.out'] : [])], `${what}: the files`);
                         assert.deepEqual(recordedRuns(workspace, recording, '1').map(read), runs, `${what}: what the runs read`);
                         runs.forEach((_, index) => {
                             // every session was given the file of its own run for its input, and ended well

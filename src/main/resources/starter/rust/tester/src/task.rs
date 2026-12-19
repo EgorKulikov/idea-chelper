@@ -255,6 +255,17 @@ impl Task {
     }
 
     pub fn output_file(&self, test: &str) -> PathBuf {
+        // A run that is to leave what it was sent, one before a debugger, leaves what the solution
+        // printed there as well, where it can: the file by the test is that of the run of the one
+        // who works on the task, which may be going on.
+        if let Some(directory) = std::env::var_os("CHELPER_RUN_INPUTS")
+            .filter(|directory| !directory.is_empty() && std::env::var_os("CHELPER_STRESS").is_none())
+        {
+            let directory = PathBuf::from(directory);
+            if std::fs::create_dir_all(&directory).is_ok() {
+                return directory.join(format!("{test}.out"));
+            }
+        }
         self.tests.join(format!("{test}.out"))
     }
 

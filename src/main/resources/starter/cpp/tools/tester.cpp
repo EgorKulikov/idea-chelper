@@ -58,7 +58,8 @@
 //                         every run of the solution on a test is left there, as <test>.<run>.in. A debugger, which starts the solution
 //                         by itself, gives it that: Debug of a run twice task runs the test this
 //                         way first, and then debugs one run after the other. Such a run is stopped
-//                         as one nobody watches is, and nothing is left of a stress run
+//                         as one nobody watches is, and what the solution printed is left there too,
+//                         as <test>.out, and not by the test; nothing is left of a stress run
 //     CHELPER_STRESS      generate tests until one fails, and keep that one as a test. Several are
 //                         run at the same time, ten (fewer on a machine with fewer cores)
 //                         unless CHELPER_STRESS_WORKERS says how many
@@ -1955,7 +1956,20 @@ struct Task {
 
     fs::path input_file(const std::string& test) const { return tests / (test + layout.input); }
     fs::path answer_file(const std::string& test) const { return tests / (test + layout.answer); }
-    fs::path output_file(const std::string& test) const { return tests / (test + ".out"); }
+    fs::path output_file(const std::string& test) const {
+        // A run that is to leave what it was sent, one before a debugger, leaves what the solution
+        // printed there as well, where it can: the file by the test is that of the run of the one who
+        // works on the task, which may be going on.
+        if (const char* directory = std::getenv("CHELPER_RUN_INPUTS");
+                directory != nullptr && *directory != 0 && std::getenv("CHELPER_STRESS") == nullptr) {
+            std::error_code failed;
+            fs::create_directories(fs::path(directory), failed);
+            if (!failed) {
+                return fs::path(directory) / (test + ".out");
+            }
+        }
+        return tests / (test + ".out");
+    }
 
     std::vector<std::string> test_names() const {
         std::vector<std::string> names;

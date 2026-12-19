@@ -998,7 +998,8 @@ async function debug(task?: string, test?: string | null, anyway = false): Promi
                 return session;
             }, replaced, (index, code) => {
                 vscode.window.showInformationMessage(`Run ${index + 1} of ${named} ` +
-                    (code === undefined ? 'was stopped, or its debugger did not say how it ended' : `ended with ${code}`) +
+                    (lost ? 'could not be followed (its session was not found)'
+                        : code === undefined ? 'was stopped, or its debugger did not say how it ended' : `ended with ${code}`) +
                     `: run ${index + 2} is not debugged.`);
             }, error => report(error, `Could not debug the next run of ${named}`), () => {
                 // No session of this Debug is there any more: what its runs read may go. (Not where a session was
@@ -1126,6 +1127,10 @@ function debugged(root: vscode.WorkspaceFolder | undefined, configuration: vscod
     let stopped = false;
     // Whether the session is being started anew, by the one who debugs: what ends then is not the run.
     let anew = false;
+    // Which of the debuggers of the session is the one that is heard: one that is started anew has another,
+    // and what the one before it still says, or what was waited for on its account, is of no run any more.
+    let generation = 0;
+    let waitedAnew: ReturnType<typeof setTimeout> | undefined;
     let learnt: () => void = () => undefined;
     const known = new Promise<void>(resolve => learnt = resolve);
     const tracker = vscode.debug.registerDebugAdapterTrackerFactory(configuration.type, {
@@ -1138,8 +1143,14 @@ function debugged(root: vscode.WorkspaceFolder | undefined, configuration: vscod
             // (what the debugger of a session that was started anew says is not what the one before it said)
             code = undefined;
             ending = stopped = silent = anew = false;
+            const mine = ++generation;
+            clearTimeout(waitedAnew);
+            waitedAnew = undefined;
             return {
                 onDidSendMessage: (message: { type?: string; event?: string; body?: { exitCode?: number } }) => {
+                    if (mine !== generation) {
+                        return;
+                    }
                     if (message.type === 'event' && (message.event === 'exited' || message.event === 'terminated')) {
                         ending = true;
                     }
@@ -1149,6 +1160,14 @@ function debugged(root: vscode.WorkspaceFolder | undefined, configuration: vscod
                     }
                 },
                 onWillReceiveMessage: (message: { type?: string; command?: string; arguments?: { restart?: boolean } }) => {
+                    if (mine !== generation) {
+                        return;
+                    }
+                    if (message.type === 'request' && message.command === 'restart') {
+                        // (the program is started anew by its debugger: how the one before it ended says nothing)
+                        code = undefined;
+                        ending = false;
+                    }
                     // (one that is started anew is not stopped for that, nor is it over: how the program
                     // that is ended for it ended says nothing)
                     if (message.type === 'request' && (message.command === 'terminate' || message.command === 'disconnect')) {
@@ -1162,11 +1181,15 @@ function debugged(root: vscode.WorkspaceFolder | undefined, configuration: vscod
                 },
                 // a debugger that is gone tells nothing any more
                 onExit: () => {
+                    if (mine !== generation) {
+                        return;
+                    }
                     if (anew) {
                         // (the debugger that comes in its place tells the rest; should none come, the session is over)
                         code = undefined;
-                        setTimeout(() => {
-                            if (anew) {
+                        clearTimeout(waitedAnew);
+                        waitedAnew = setTimeout(() => {
+                            if (anew && mine === generation) {
                                 anew = false;
                                 silent = true;
                                 over_();
@@ -1192,6 +1215,7 @@ function debugged(root: vscode.WorkspaceFolder | undefined, configuration: vscod
     const over = new Promise<{ code: number | undefined }>(resolve => {
         const done = () => {
             learnt();
+            clearTimeout(waitedAnew);
             ended.dispose();
             beginning.dispose();
             tracker.dispose();
@@ -1202,7 +1226,17 @@ function debugged(root: vscode.WorkspaceFolder | undefined, configuration: vscod
                 return;
             }
             if (anew) {
-                // it is started anew: the session that comes of that is this run still
+                // it is started anew: the session that comes of that is this run still (should none come, it is over)
+                if (waitedAnew === undefined) {
+                    const mine = generation;
+                    waitedAnew = setTimeout(() => {
+                        if (anew && mine === generation) {
+                            anew = false;
+                            silent = true;
+                            done();
+                        }
+                    }, RESTART);
+                }
                 return;
             }
             if (code !== undefined || silent || stopped) {

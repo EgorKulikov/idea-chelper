@@ -58,15 +58,9 @@ class RustDebugRunner : ProgramRunner<RunnerSettings> {
         val workspace = configuration?.let { RustWorkspace.of(it.project) }
         val test = if (configuration != null && workspace != null && workspace.hasTask(configuration.taskName) &&
             runsApart(configuration, workspace)) debuggedTest(configuration, workspace) else null
-        if (configuration == null || workspace == null || test == null) {
-            // (a Debug of the task that debugs its runs one by one is over with this one)
-            configuration?.let { chains(it.project).remove(it.taskName)?.end() }
-            ProgramRunnerUtil.executeConfiguration(handOver(environment), false, true)
-            return
-        }
-        val project = configuration.project
-        val task = configuration.taskName
-        if (!anyway && preparing(project)[task]?.starting == true) {
+        if (configuration != null && !anyway && preparing(configuration.project)[configuration.taskName]?.starting == true) {
+            val project = configuration.project
+            val task = configuration.taskName
             // One Debug of a task is started at a time: the IDE starts a configuration once while it is
             // being started, and a session that starts is of the Debug that is waiting for it. The one who
             // knows that nothing will come of the earlier one says so.
@@ -78,6 +72,14 @@ class RustDebugRunner : ProgramRunner<RunnerSettings> {
             refused.notify(project)
             return
         }
+        if (configuration == null || workspace == null || test == null) {
+            // (a Debug of the task that debugs its runs one by one is over with this one)
+            configuration?.let { chains(it.project).remove(it.taskName)?.end() }
+            ProgramRunnerUtil.executeConfiguration(handOver(environment), false, true)
+            return
+        }
+        val project = configuration.project
+        val task = configuration.taskName
         // the runs are recorded of what is in the editors, as they are debugged
         com.intellij.openapi.fileEditor.FileDocumentManager.getInstance().saveAllDocuments()
         // One Debug of a task at a time, whatever the configuration of it: what the runs were sent is kept
@@ -190,7 +192,7 @@ class RustDebugRunner : ProgramRunner<RunnerSettings> {
                     if (project.getUserData(OLDER_SAID) != true) {
                         project.putUserData(OLDER_SAID, true)
                         warn(project, "$named is debugged reading its test as it is, and not what each of its runs is sent: " +
-                            "the files of the project are older than this plugin. Tools | CHelper | Update Project Files brings them up to date.")
+                            "the tester of the project is older than this plugin, or was changed. Tools | CHelper | Update Project Files brings one that is older up to date.")
                     }
                     asItIs()
                 } else if (what == Left.NOTHING) {
@@ -274,6 +276,10 @@ class RustDebugRunner : ProgramRunner<RunnerSettings> {
                 val sequence = RunSequence<ExecutionEnvironment>(1, ::sameExecution,
                     {
                         try {
+                            // (the configuration is still of the task that was asked for)
+                            if ((environment.runProfile as? RustTaskConfiguration)?.taskName != task) {
+                                throw ExecutionException("the run configuration was given another task while $task was debugged")
+                            }
                             handOver(environment, null, 0, null, null, again, chain.announced)
                         } catch (e: Exception) {
                             failed(e)
@@ -968,6 +974,16 @@ class RustDebugRunner : ProgramRunner<RunnerSettings> {
                                 com.intellij.openapi.util.io.FileUtil.delete(it.toFile())
                                 java.nio.file.Files.deleteIfExists(marker(it))
                             }
+                    }
+                    // (and the files that say of a directory that is not there that it is read from, once they
+                    // are old: of a Debug whose IDE was gone before anything was in its directory)
+                    java.nio.file.Files.list(all).use { left ->
+                        left.filter { says ->
+                            val name = says.fileName.toString()
+                            name.endsWith(IN_USE_MARK) && RECORDING.matches(name.removeSuffix(IN_USE_MARK)) &&
+                                java.nio.file.Files.isRegularFile(says, java.nio.file.LinkOption.NOFOLLOW_LINKS) &&
+                                says.resolveSibling(name.removeSuffix(IN_USE_MARK)).let { !java.nio.file.Files.exists(it) && it !in IN_USE && !isMarked(it) }
+                        }.forEach { java.nio.file.Files.deleteIfExists(it) }
                     }
                 } catch (e: java.io.IOException) {
                     // what cannot be listed stays

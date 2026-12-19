@@ -359,6 +359,26 @@ class CatchingInteractor : Interactor {
     }
 }
 
+/** One that has the failure of the checker of its task in a failure of its own: the first of two, the second being caught. */
+class WrappingInteractor : Interactor {
+    override fun interact(input: String, expected: String?, runner: SolutionRunner): Verdict {
+        val solution = runner.run()
+        solution.toSolution.write(input.toByteArray())
+        solution.toSolution.close()
+        val line = BufferedReader(InputStreamReader(solution.fromSolution)).readLine()
+        try {
+            return runner.check(input, expected ?: "", line)
+        } catch (first: AssertionError) {
+            try {
+                runner.check(input, expected ?: "", line)
+            } catch (second: AssertionError) {
+                // (caught, and nothing made of it)
+            }
+            throw IllegalStateException("the checker made nothing of it", first)
+        }
+    }
+}
+
 /** One that the tester cannot create: it takes what the tester does not give. */
 class NeedyInteractor(private val verdict: Verdict) : Interactor {
     override fun interact(input: String, expected: String?, runner: SolutionRunner): Verdict = verdict
@@ -1171,6 +1191,12 @@ sys.exit(0 if sys.stdin.readline().strip() == open(sys.argv[1][9:]).read().strip
             assertFalse(output, ok)
             assertFalse(output, output.contains("The checker failed:"))
             assertTrue(output, output.contains("Wrong Answer (caught)"))
+        }
+        // (and one that hands it on in a failure of its own has not failed by itself, whichever time the checker failed)
+        interacted(LineTask::class.java, WrappingInteractor::class.java, null, mapOf(), Test("5\n", "10\n"),
+            checker = AssertingChecker::class.java.name) { ok, output, _ ->
+            assertFalse(output, ok)
+            assertTrue(output, output.contains("RunTime Error (checker: AssertionError)"))
         }
         // an interactor on which the machine gave out says nothing of the solution: not a wrong answer
         interacted(LineTask::class.java, DeepInteractor::class.java, null, mapOf(), Test("5\n", null)) { ok, output, _ ->

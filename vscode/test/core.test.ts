@@ -656,6 +656,14 @@ test('the runs of a run twice task are debugged one after the other', async () =
     const later = newRecording(cpp, 'a');
     assert.ok(later !== earlier && later !== meanwhile);
     assert.deepEqual(fs.readdirSync(path.join(cpp.root, 'build', 'chelper_debug', 'a')), []);
+    // a file that says of a directory that is not there that it is read from goes once it is old, and not before
+    const orphan = path.join(cpp.root, 'build', 'chelper_debug', 'a', 'gone_7.in_use');
+    fs.writeFileSync(orphan, '');
+    newRecording(cpp, 'a');
+    assert.ok(fs.existsSync(orphan));
+    fs.utimesSync(orphan, old, old);
+    newRecording(cpp, 'a');
+    assert.ok(!fs.existsSync(orphan));
     // a Debug that has no directory frees none: what is beside the project is not its file
     const beside = cpp.root + '.in_use';
     fs.writeFileSync(beside, 'of somebody');
@@ -949,9 +957,13 @@ test('how a task is interacted with: the choice, and what the tool makes of it',
         workspace.settings.inputExtension = '.in.txt';
         workspace.settings.save(root);
         const recording = newRecording(workspace, 'a_sum');
+        fs.writeFileSync(path.join(tests, '1.out'), 'of the run before');
         const again = cp.spawnSync(command[0], command.slice(1),
             { cwd: root, env: { ...process.env, CHELPER_TESTS: '1', CHELPER_RUN_INPUTS: recording }, encoding: 'utf8' });
         assert.equal(again.status, 0, again.stdout + again.stderr);
+        // (what the solution printed is left there as well, and not by the test: that file is of the run of the one who works on the task)
+        assert.equal(fs.readFileSync(path.join(tests, '1.out'), 'utf8'), 'of the run before');
+        assert.equal(fs.readFileSync(path.join(root, ...recording.split('/'), '1.out'), 'utf8').replace(/\r/g, ''), '11\n');
         assert.deepEqual(recordedRuns(workspace, recording, '1').map(file => fs.readFileSync(file, 'utf8').replace(/\r/g, '')),
             ['first\n5\n', 'second\n10\n'], again.stdout + again.stderr);
         fs.renameSync(path.join(tests, '1.in.txt'), path.join(tests, '1.in'));

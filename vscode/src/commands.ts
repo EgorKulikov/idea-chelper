@@ -470,6 +470,15 @@ export function newRecording(workspace: Workspace, task: string): string {
     for (const left of earlier) {
         // the directories of Debugs, and nothing else that is there; not what is read from, here or elsewhere
         const recording = `${recordDirectory(workspace, task)}/${left.name}`;
+        if (left.isFile() && left.name.endsWith(IN_USE_MARK) && /^[0-9a-z]+_[0-9]+$/.test(left.name.slice(0, -IN_USE_MARK.length))) {
+            // (a file that says of a directory that is not there that it is read from, and is old: of a Debug
+            // whose editor was gone before anything was in its directory)
+            const of = recording.slice(0, -IN_USE_MARK.length);
+            if (!fs.existsSync(path.join(all, left.name.slice(0, -IN_USE_MARK.length))) && !isRecordingKept(workspace, of)) {
+                fs.rmSync(path.join(all, left.name), { force: true });
+            }
+            continue;
+        }
         if (!left.isDirectory() || !/^[0-9a-z]+_[0-9]+$/.test(left.name) || isRecordingKept(workspace, recording)) {
             continue;
         }

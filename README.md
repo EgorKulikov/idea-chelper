@@ -597,7 +597,8 @@ is offered in a notification, once for a version of the plugin's files (*Not now
   - `CHELPER_RUN_INPUTS` (a tester that is a program only): a directory, from where the tester is started (the root of the project, when it
     is the plugin that starts it); what an interactor (the part
     `run_twice` among them) sends every run of the solution on a test is left there, as
-    `<test>.<run>.in` (not in a stress run; a run that is told this is stopped as one nobody watches
+    `<test>.<run>.in`, and what the solution printed as `<test>.out`, which the file by the test is not
+    changed for (not in a stress run; a run that is told this is stopped as one nobody watches
     is; a run that was to be started has a file, also one that could not be). It is for the tests that are files: the tests a program makes are all called `extra` there, each
     over the one before, and nothing is left of a testing tool, which runs the solution itself. Debug of a run twice task sets it, on a run of one test that comes before the
     debugger, and gives every run that file to read.
@@ -677,7 +678,8 @@ is offered in a notification, once for a version of the plugin's files (*Not now
   `actual`. When the run ends it re-reads the directory of the task, so whatever the tester wrote there,
   such as the output of a test as `tests/<name>.out`, shows up; Edit Tests removes `<name>.out` together
   with a test it removes. Debugging runs the solution itself with the first of its tests on the standard
-  input; with a tester that is a library, the same program as a run with the same variables except
+  input (a run twice task: run by run, each reading what it is sent, see Debug above; the run that comes
+  before the debugger leaves what the solution printed with what the runs were sent, and not in `tests`); with a tester that is a library, the same program as a run with the same variables except
   `CHELPER_TEAMCITY`.
 - **For "Archive with tests"**: unit tests switched on in the project settings, with their directory
   (`algo_lib/tests`, say). With a tester that is a program the task is kept as an example of the crate the

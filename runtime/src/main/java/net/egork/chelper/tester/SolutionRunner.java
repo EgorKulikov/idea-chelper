@@ -251,8 +251,8 @@ public final class SolutionRunner {
         return failure != null;
     }
 
-    /** What the checker of the task failed with, when the interactor asked it last. */
-    private volatile Throwable checkerFailure;
+    /** What the checker of the task failed with, each time the interactor asked it and it did. */
+    private final java.util.List<Throwable> checkerFailures = new java.util.concurrent.CopyOnWriteArrayList<Throwable>();
 
     /** The checker of the task applied to an output. What the checker throws is thrown as it is. */
     public Verdict check(String input, String expected, String output) throws Exception {
@@ -261,7 +261,7 @@ public final class SolutionRunner {
             return checker.check(input, expected, output);
         } catch (Throwable e) {
             // a checker that fails, with whatever, is not an interactor that makes nothing of the solution: the tester tells them apart
-            checkerFailure = e;
+            checkerFailures.add(e);
             throw e;
         }
     }
@@ -271,11 +271,12 @@ public final class SolutionRunner {
      * null if the interactor failed by itself.
      */
     Throwable checkerFailure(Throwable thrown) {
-        Throwable failed = checkerFailure;
         int depth = 0;
-        for (Throwable cause = thrown; failed != null && cause != null && depth < 100; cause = cause.getCause(), depth++) {
-            if (cause == failed) {
-                return failed;
+        for (Throwable cause = thrown; cause != null && depth < 100; cause = cause.getCause(), depth++) {
+            for (Throwable failed : checkerFailures) {
+                if (cause == failed) {
+                    return failed;
+                }
             }
         }
         return null;

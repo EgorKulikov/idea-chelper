@@ -256,8 +256,8 @@ public final class SolutionRunner {
         this.output = output;
         try {
             return checker.check(input, expected, output);
-        } catch (Exception | LinkageError e) {
-            // a checker that fails is not an interactor that makes nothing of the solution: the tester tells them apart
+        } catch (Throwable e) {
+            // a checker that fails, with whatever, is not an interactor that makes nothing of the solution: the tester tells them apart
             throw new CheckerFailed(e);
         }
     }

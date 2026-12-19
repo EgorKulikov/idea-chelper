@@ -1330,7 +1330,8 @@ export async function run(): Promise<void> {
                         await until(`${what}: a session for every run has ended${said()}`, () => ended.length >= runs.length, 10 * MINUTE);
                         assert.deepEqual(order, names.flatMap(session => [`start ${session}`, `end ${session}`]), `${what}: the sessions, one after the other`);
                         // one directory, of this Debug, with a file for every run and no other
-                        const kept = fs.readdirSync(all);
+                        // (but for the file that says, while its last session is there, that it is read from)
+                        const kept = fs.readdirSync(all).filter(entry => !entry.endsWith('.in_use'));
                         assert.equal(kept.length, 1, `${what}: what earlier Debugs left is gone: ${kept}`);
                         const recording = `${recordDirectory(workspace, name)}/${kept[0]}`;
                         // (beside them, where it is the tool of a Python project that is debugged, what says that a run came to its end)

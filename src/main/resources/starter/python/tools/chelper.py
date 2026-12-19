@@ -4470,7 +4470,12 @@ def action_debug(settings, name, test, given=None):
     ended = None if given is None else os.path.abspath(str(given)) + ENDED
 
     def mark():
-        # (where it cannot be said, the run is taken for one that was stopped: that is all)
+        # The solution has come to its end when what it started has: a thread of it that goes on is the
+        # solution still. (Where it cannot be said, the run is taken for one that was stopped: that is all.)
+        import threading
+        for thread in threading.enumerate():
+            if thread is not threading.current_thread() and not thread.daemon:
+                thread.join()
         try:
             open(ended, "w").close()
         except OSError:
@@ -4488,11 +4493,6 @@ def action_debug(settings, name, test, given=None):
             mark()
         raise
     if ended:
-        # (the solution has come to its end when what it started has: a thread of it that goes on is the solution still)
-        import threading
-        for thread in threading.enumerate():
-            if thread is not threading.current_thread() and not thread.daemon:
-                thread.join()
         mark()
     return True
 

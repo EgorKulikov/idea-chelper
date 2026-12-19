@@ -55,6 +55,13 @@ class RunSequence<E : Any>(
     val starting: Boolean
         get() = deciding.get() > 0 || runs.any { !it.begun && clock() - it.handedAt < patience }
 
+    /**
+     * Whether a run was handed over that the IDE has said nothing of yet, however long ago: it may still
+     * be starting it, and starts nothing else that is called the same meanwhile.
+     */
+    val launching: Boolean
+        get() = runs.any { !it.begun }
+
     /** The IDE says that a run has started. */
     fun begun(told: E) {
         (runs.firstOrNull { it.key === told } ?: runs.firstOrNull { same(it.key, told) })?.begun = true

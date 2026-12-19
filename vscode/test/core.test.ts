@@ -10,7 +10,7 @@ import { Properties } from '../src/properties';
 import { LANGUAGES, Settings, Workspace, isMemoryLimit, language, replaceFile } from '../src/workspace';
 import * as starter from '../src/starter';
 import * as tasks from '../src/tasks';
-import { Debugged, debugConfiguration, debugOneByOne, isPlainName, leavesRuns, newRecording, recordDirectory, recordedRun, recordedRuns, defaultPython, kill, pythonCommand, runCommand, splitArguments, submissionCommand,
+import { Debugged, debugConfiguration, debugOneByOne, freeRecording, isPlainName, isRecordingKept, keepRecording, leavesRuns, newRecording, recordDirectory, recordedRun, recordedRuns, defaultPython, kill, pythonCommand, runCommand, splitArguments, submissionCommand,
     submissionCopy, submissionPlace, writtenSince,
     JUDGES, SUBMITTER_SITES, judgeOf, judgesFor, loginCommand, submitterCommand, submitterRefusal, testerEnvironment, testsCommand, testsLeft } from '../src/commands';
 import { Printed, lineReader, parseMessage, plain, storedTest } from '../src/teamcity';
@@ -597,8 +597,9 @@ test('the runs of a run twice task are debugged one after the other', async () =
     assert.throws(() => newRecording(careful, '..'), /not the name of a directory/);
     fs.mkdirSync(path.join(careful.root, 'build', 'chelper_debug', 'a', 'yours'), { recursive: true });
     fs.mkdirSync(path.join(careful.root, 'build', 'chelper_debug', 'a', 'earlier_1'));
+    fs.writeFileSync(path.join(careful.root, 'build', 'chelper_debug', 'a', 'notes_1'), 'a file, called as the directory of a Debug is');
     newRecording(careful, 'a');
-    assert.deepEqual(fs.readdirSync(path.join(careful.root, 'build', 'chelper_debug', 'a')), ['yours']);
+    assert.deepEqual(fs.readdirSync(path.join(careful.root, 'build', 'chelper_debug', 'a')).sort(), ['notes_1', 'yours']);
     // a directory of what the runs read that cannot be read has nothing earlier in it
     const blocked = project('cpp');
     fs.mkdirSync(path.join(blocked.root, 'build', 'chelper_debug'), { recursive: true });
@@ -637,9 +638,21 @@ test('the runs of a run twice task are debugged one after the other', async () =
     // (the runs are those that are there one after the other)
     assert.deepEqual(recordedRuns(cpp, earlier, '1'), [recordedRun(cpp, earlier, '1', 1), recordedRun(cpp, earlier, '1', 2)]);
     assert.deepEqual(recordedRuns(cpp, earlier, '2'), []);
-    // (one that a Debug still reads from stays)
-    const meanwhile = newRecording(cpp, 'a', recording => recording === earlier);
-    assert.deepEqual(fs.readdirSync(path.join(cpp.root, 'build', 'chelper_debug', 'a')), [earlier.split('/').pop()]);
+    // (one that a Debug still reads from stays, with a file beside it that says so to whoever else has the project open)
+    keepRecording(cpp, earlier);
+    const meanwhile = newRecording(cpp, 'a');
+    assert.deepEqual(fs.readdirSync(path.join(cpp.root, 'build', 'chelper_debug', 'a')).sort(), [earlier.split('/').pop(), earlier.split('/').pop() + '.in_use']);
+    freeRecording(cpp, earlier);
+    assert.equal(isRecordingKept(cpp, earlier), false);
+    // and so does one that such a file of another editor says is read from, until that file is old
+    const said = path.join(cpp.root, ...earlier.split('/')) + '.in_use';
+    fs.writeFileSync(said, '');
+    assert.equal(isRecordingKept(cpp, earlier), true);
+    newRecording(cpp, 'a');
+    assert.ok(fs.existsSync(path.join(cpp.root, ...earlier.split('/'))));
+    const old = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000);
+    fs.utimesSync(said, old, old);
+    assert.equal(isRecordingKept(cpp, earlier), false);
     const later = newRecording(cpp, 'a');
     assert.ok(later !== earlier && later !== meanwhile);
     assert.deepEqual(fs.readdirSync(path.join(cpp.root, 'build', 'chelper_debug', 'a')), []);

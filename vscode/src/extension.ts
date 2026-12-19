@@ -6,7 +6,7 @@ import { LANGUAGES, Language, PROPERTIES_ENCODING, SETTINGS_FILE, Settings, Work
 import { Properties } from './properties';
 import * as tasks from './tasks';
 import * as starter from './starter';
-import { JUDGES, Judge, SESSIONS, SUBMITTER_SITES, debugBuildCommand, Debugged, debugConfiguration, debugOneByOne, leavesRuns, newRecording, recordedRuns, fromRoot, kill, runCommand, submissionCommand, submissionCopy,
+import { JUDGES, Judge, SESSIONS, SUBMITTER_SITES, debugBuildCommand, Debugged, debugConfiguration, debugOneByOne, freeRecording, keepRecording, leavesRuns, newRecording, recordedRuns, fromRoot, kill, runCommand, submissionCommand, submissionCopy,
     submissionPlace, judgesFor, loginCommand, sessionsAreTracked, submitterCommand, submitterRefusal, testerEnvironment, testsCommand, writtenSince } from './commands';
 import { Listener } from './listener';
 import { DRAIN, Failure, Testing } from './testing';
@@ -850,7 +850,9 @@ async function debug(task?: string, test?: string | null, anyway = false): Promi
     // One Debug of a task at a time: this one takes the place of the one before from here on, which starts no
     // session any more, and whose build and run of the test, if they are still going, are over before
     // anything is built here.
-    const chain: Chain = { prepared: Promise.resolve() };
+    // (what is prepared for it is over when it says so: a Debug that comes later waits for that from now on)
+    let settled: () => void = () => undefined;
+    const chain: Chain = { prepared: new Promise<void>(resolve => settled = resolve) };
     const before = chains.get(key);
     chains.set(key, chain);
     const replaced = () => chains.get(key) !== chain;
@@ -859,7 +861,13 @@ async function debug(task?: string, test?: string | null, anyway = false): Promi
             chains.delete(key);
         }
     };
-    await whileStarting(key, vscode.workspace.saveAll(false));
+    try {
+        await whileStarting(key, vscode.workspace.saveAll(false));
+    } catch (error) {
+        settled();
+        over();
+        throw error;
+    }
     if (test === undefined || test === null) {
         const skipped = tasks.disabledTests(workspace, task);
         test = tasks.testNames(workspace, task).find(name => !skipped.includes(name)) ?? null;
@@ -869,6 +877,7 @@ async function debug(task?: string, test?: string | null, anyway = false): Promi
         : workspace.language.id === 'rust' ? ['vadimcn.vscode-lldb'] : ['vadimcn.vscode-lldb', 'ms-vscode.cpptools'];
     if (!needed.some(id => vscode.extensions.getExtension(id) !== undefined)) {
         vscode.window.showWarningMessage(`Debugging a ${workspace.language.title} task needs a debugger extension: ${needed.join(' or ')}`);
+        settled();
         over();
         return false;
     }
@@ -915,11 +924,11 @@ async function debug(task?: string, test?: string | null, anyway = false): Promi
         // the test first, leaving what every run was sent, and the runs are debugged one after the other.
         const recorded = await recordRuns(workspace, named, on!, chain);
         if (recorded !== null && (replaced() || recorded.inputs.length === 0)) {
-            used.delete(recorded.recording);
+            freeRecording(workspace, recorded.recording);
         }
         return recorded === null || replaced() ? null : { recorded };
     })();
-    chain.prepared = preparing.then(() => undefined, () => undefined);
+    preparing.then(settled, settled);
     whileStarting(key, preparing);
     let prepared: { recorded?: Recorded } | null;
     try {
@@ -931,7 +940,7 @@ async function debug(task?: string, test?: string | null, anyway = false): Promi
     if (prepared !== null && replaced()) {
         // another Debug of the task has come meanwhile: this one starts no session
         if (prepared.recorded !== undefined) {
-            used.delete(prepared.recorded.recording);
+            freeRecording(workspace, prepared.recorded.recording);
         }
         prepared = null;
     }
@@ -952,6 +961,7 @@ async function debug(task?: string, test?: string | null, anyway = false): Promi
                 vscode.window.showWarningMessage(`The run of ${named} on test ${on} left what only its first run read${ended}: ` +
                     'that run is debugged, and no second one.' + printed());
             }
+            let lost = false;
             const configurations = recorded.inputs.map((input, index) =>
                 debugConfiguration(workspace, named, on, lldb, process.platform, input, index + 1) as unknown as vscode.DebugConfiguration);
             return await debugOneByOne(configurations.length, index => {
@@ -959,7 +969,7 @@ async function debug(task?: string, test?: string | null, anyway = false): Promi
                     // nothing comes after this one: the Debug is over but for its last session
                     over();
                 }
-                const session = debugged(root, configurations[index]);
+                const session = debugged(root, configurations[index], () => lost = true);
                 whileStarting(key, session.started);
                 return session;
             }, replaced, (index, code) => {
@@ -967,9 +977,12 @@ async function debug(task?: string, test?: string | null, anyway = false): Promi
                     (code === undefined ? 'was stopped, or its debugger did not say how it ended' : `ended with ${code}`) +
                     `: run ${index + 2} is not debugged.`);
             }, error => report(error, `Could not debug the next run of ${named}`), () => {
-                // no session of this Debug is there any more: what its runs read may go
+                // No session of this Debug is there any more: what its runs read may go. (Not where a session was
+                // started and never known: it may still be there, reading.)
                 over();
-                used.delete(recorded.recording);
+                if (!lost) {
+                    freeRecording(workspace, recorded.recording);
+                }
             });
         }
         vscode.window.showWarningMessage(`The run of ${named} on test ${on} left nothing of what its runs read${ended}` +
@@ -1006,7 +1019,7 @@ interface Chain extends Running {
     prepared: Promise<void>;
 }
 
-/** What the run that comes before the sessions of a Debug left: the files in the order of the runs, in their directory, and how it ended. */
+/** What the run that comes before the sessions of a Debug left: the files in the order of the runs, in their directory (from the root of the project), and how it ended. */
 interface Recorded {
     inputs: string[];
     recording: string;
@@ -1017,8 +1030,6 @@ interface Recorded {
 /** The projects it was said of that their files are older than what Debug of a run twice task asks for. */
 const olderSaid = new Set<string>();
 
-/** The directories of what the runs of the Debugs that go on read, each with its project before it: they are not removed. */
-const used = new Set<string>();
 
 /** The Debugs of run twice tasks that go on, by project and task: what is there for a task is the latest. */
 const chains = new Map<string, Chain>();
@@ -1026,28 +1037,35 @@ const chains = new Map<string, Chain>();
 /**
  * Runs the task on the test, with the tester, in the build that is debugged, to have what every run of the
  * solution is sent: the files, in the order of the runs, in a directory of this Debug, which is kept until
- * it is taken out of [used]. No files if the task could not be run, fewer than there are runs if a run
+ * it is freed. No files if the task could not be run, fewer than there are runs if a run
  * failed; null if the run was cancelled.
  */
 async function recordRuns(workspace: Workspace, task: string, test: string, running: Running): Promise<Recorded | null> {
-    const kept = (recording: string) => workspace.root + '\n' + recording;
     const command = runCommand(workspace, task, tasks.load(workspace, task), false);
-    const recording = newRecording(workspace, task, left => used.has(kept(left)));
-    used.add(kept(recording));
+    let recording: string;
+    try {
+        recording = newRecording(workspace, task);
+    } catch (error) {
+        // nowhere to keep what the runs read: the solution is debugged reading the test, and why is said
+        return { inputs: [], recording: '', code: null, text: error instanceof Error ? error.message : String(error) };
+    }
+    keepRecording(workspace, recording);
     let cancelled = false;
     let ran: { code: number | null; text: string };
     try {
+        // (told what a run of the task is told, but for the tests: what the programs print is not kept back)
         ran = await execute(workspace, `Running ${task} on test ${test} for what its runs read`, command,
-            { CHELPER_TESTS: test, CHELPER_RUN_INPUTS: recording }, () => cancelled = true, running);
+            { ...testerEnvironment(workspace, task, { report: false, tests: [test] }), CHELPER_RUN_INPUTS: recording },
+            () => cancelled = true, running);
     } catch (error) {
-        used.delete(kept(recording));
+        freeRecording(workspace, recording);
         throw error;
     }
     if (cancelled) {
-        used.delete(kept(recording));
+        freeRecording(workspace, recording);
         return null;
     }
-    return { inputs: recordedRuns(workspace, recording, test), recording: kept(recording), code: ran.code, text: ran.text };
+    return { inputs: recordedRuns(workspace, recording, test), recording, code: ran.code, text: ran.text };
 }
 
 /** How many debug sessions were started by [debugged]: what tells the session of one from that of another. */
@@ -1067,7 +1085,7 @@ const EXIT_CODE = 2000;
  * exit code of the program that was debugged, if the debugger told it. The session is the one that has the
  * number of this launch in its configuration.
  */
-function debugged(root: vscode.WorkspaceFolder | undefined, configuration: vscode.DebugConfiguration): Debugged {
+function debugged(root: vscode.WorkspaceFolder | undefined, configuration: vscode.DebugConfiguration, lost: () => void = () => undefined): Debugged {
     const launch = ++launches;
     let code: number | undefined;
     let own: string | undefined;
@@ -1147,6 +1165,7 @@ function debugged(root: vscode.WorkspaceFolder | undefined, configuration: vscod
             } else if (own === undefined) {
                 setTimeout(() => {
                     if (own === undefined) {
+                        lost();
                         done();
                     }
                 }, UNKNOWN);

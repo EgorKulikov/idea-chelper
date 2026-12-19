@@ -455,6 +455,8 @@ class ScenarioTest : JavaCodeInsightFixtureTestCase() {
                 // what an earlier Debug left is not taken for what this one has, and goes
                 // (and what is not the directory of a Debug stays: only what Debugs left is removed)
                 Files.createDirectories(all.resolve("kept by you"))
+                Files.createDirectories(all)
+                Files.writeString(all.resolve("notes_1"), "a file, called as the directory of a Debug is")
                 val earlier = all.resolve("earlier_1")
                 Files.createDirectories(earlier)
                 Files.writeString(earlier.resolve("1.1.in"), "left")
@@ -463,8 +465,9 @@ class ScenarioTest : JavaCodeInsightFixtureTestCase() {
                 assertEquals("$what: what the runs were sent\n${recorded.text}", strings(runs.asJsonArray), recorded.inputs.map { text(it.toFile()) })
                 val kept = Files.list(all).use { it.toList() }
                 assertEquals("$what: one directory, of this Debug, and what is no such directory",
-                    setOf(recorded.inputs[0].parent, all.resolve("kept by you")), kept.toSet())
+                    setOf(recorded.inputs[0].parent, all.resolve("kept by you"), all.resolve("notes_1")), kept.toSet())
                 Files.delete(all.resolve("kept by you"))
+                Files.delete(all.resolve("notes_1"))
                 assertEquals(what, (1..recorded.inputs.size).map { "1.$it.in" },
                     Files.list(recorded.inputs[0].parent).use { files -> files.map { it.fileName.toString() }.sorted().toList() })
                 // the console of a run starts with what it reads; the answer of the test is said to the run that prints it
@@ -516,13 +519,21 @@ class ScenarioTest : JavaCodeInsightFixtureTestCase() {
                 net.egork.chelper.rust.RustDebugRunner.keepRecording(read)
                 try {
                     val second = net.egork.chelper.rust.RustDebugRunner.recordRuns(configuration, workspace, "1", null, tools)
-                    assertEquals(what, setOf(read, second.inputs[0].parent), Files.list(all).use { it.toList() }.toSet())
+                    // (with the file beside it that says so to whoever else has the project open)
+                    val says = read.resolveSibling(read.fileName.toString() + net.egork.chelper.rust.RustDebugRunner.IN_USE_MARK)
+                    assertEquals(what, setOf(read, says, second.inputs[0].parent), Files.list(all).use { it.toList() }.toSet())
+                    // and so does one that another IDE says it reads from, with such a file, for as long as that is not old
+                    net.egork.chelper.rust.RustDebugRunner.freeRecording(read)
+                    Files.writeString(says, "")
+                    net.egork.chelper.rust.RustDebugRunner.recordRuns(configuration, workspace, "1", null, tools)
+                    assertTrue("$what: what another IDE reads from stays", Files.isDirectory(read))
+                    Files.setLastModifiedTime(says, java.nio.file.attribute.FileTime.from(java.time.Instant.now().minus(java.time.Duration.ofDays(2))))
                     assertEquals(what, strings(runs.asJsonArray), first.inputs.map { text(it.toFile()) })
                 } finally {
                     net.egork.chelper.rust.RustDebugRunner.freeRecording(read)
                 }
                 val third = net.egork.chelper.rust.RustDebugRunner.recordRuns(configuration, workspace, "1", null, tools)
-                assertEquals(what, listOf(third.inputs[0].parent), Files.list(all).use { it.toList() })
+                assertEquals("$what: what is read from no more is gone, with the file that said it was", listOf(third.inputs[0].parent), Files.list(all).use { it.toList() })
                 com.intellij.openapi.util.io.FileUtil.delete(all.toFile())
                 // where nothing can be kept, nothing is, and the run says so: it is a run of the test all the same
                 Files.writeString(all, "in the way")

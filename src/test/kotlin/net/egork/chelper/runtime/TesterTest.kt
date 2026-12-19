@@ -352,6 +352,11 @@ class BrokenInteractor : Interactor {
     }
 }
 
+/** A checker that fails with an error, and no exception. */
+class AssertingChecker(@Suppress("UNUSED_PARAMETER") parameters: String) : net.egork.chelper.checkers.Checker {
+    override fun check(input: String?, expectedOutput: String?, actualOutput: String?): Verdict = throw AssertionError("nothing to check with")
+}
+
 class FirstOnlyInteractor : Interactor {
     override fun interact(input: String, expected: String?, runner: SolutionRunner): Verdict =
         runner.runTwice(input, expected, false)
@@ -1128,6 +1133,11 @@ sys.exit(0 if sys.stdin.readline().strip() == open(sys.argv[1][9:]).read().strip
             assertFalse(output, ok)
             assertTrue(output, output.contains("The checker failed:"))
             assertTrue(output, output.contains("RunTime Error (checker: NoSuchMethodException)"))
+        }
+        interacted(TwiceTask::class.java, RunTwiceInteractor::class.java, null, mapOf(), Test("5\n", "10\n"),
+            checker = AssertingChecker::class.java.name) { ok, output, _ ->
+            assertFalse(output, ok)
+            assertTrue(output, output.contains("RunTime Error (checker: AssertionError)"))
         }
     }
 

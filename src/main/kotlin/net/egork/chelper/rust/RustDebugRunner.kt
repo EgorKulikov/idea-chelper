@@ -82,16 +82,23 @@ class RustDebugRunner : ProgramRunner<RunnerSettings> {
         com.intellij.openapi.fileEditor.FileDocumentManager.getInstance().saveAllDocuments()
         // One Debug of a task at a time, whatever the configuration of it: what the runs were sent is kept
         // by task. The one before starts no session any more.
+        val others = live(project).computeIfAbsent(task) { java.util.concurrent.ConcurrentHashMap.newKeySet() }
+        // A Debug that is started though another is starting is called otherwise, and so is one that comes
+        // while a session an earlier one asked for has not been heard of, however long ago: the IDE starts
+        // what is called the same once at a time, and says nothing of what it does not start.
+        val again = if (anyway || others.any { it.launching }) ANYWAY.incrementAndGet() else 0
         val chain = Chain(project) {
             chains(project).remove(task, it)
             if (it.settled) {
                 // (nothing of it is waited for by a Debug that comes later)
                 preparing(project).remove(task, it)
             }
+            if (it.gone) {
+                others.remove(it)
+            }
         }
+        others.add(chain)
         chains(project).put(task, chain)?.end()
-        // a Debug that is started though another is starting is called otherwise: the IDE starts what is called the same once
-        val again = if (anyway) ANYWAY.incrementAndGet() else 0
         // (the Debug before this one that may still be running the test: also one that is not the Debug of
         // the task any more, having been cancelled while it waited for the one before it)
         chain.previous = preparing(project).put(task, chain)
@@ -163,6 +170,9 @@ class RustDebugRunner : ProgramRunner<RunnerSettings> {
                 }
                 try {
                     debugged()
+                } catch (e: Throwable) {
+                    chain.end()
+                    failed(e)
                 } finally {
                     chain.preparing = false
                 }
@@ -174,7 +184,6 @@ class RustDebugRunner : ProgramRunner<RunnerSettings> {
                     "<br><br>" + com.intellij.openapi.util.text.StringUtil.escapeXmlEntities(tail(recorded.text)).replace("\n", "<br>")
                 val what = left(older, recorded.inputs.size)
                 if (what == Left.OLDER) {
-                    chain.end()
                     // (said once in a project: it is so for every task of it)
                     if (project.getUserData(OLDER_SAID) != true) {
                         project.putUserData(OLDER_SAID, true)
@@ -183,10 +192,9 @@ class RustDebugRunner : ProgramRunner<RunnerSettings> {
                     }
                     asItIs()
                 } else if (what == Left.NOTHING) {
-                    chain.end()
                     warn(project, (if (recorded.exitCode == NOT_RUN) "$named could not be run before it is debugged"
-                        else if (recorded.exitCode != 0) "The run of $shown that comes before the debugger ended with ${recorded.exitCode}, " +
-                            "the task not built as a rule, and left nothing of what its runs read"
+                        else if (recorded.exitCode != 0) "The run of $shown that comes before the debugger ended with ${recorded.exitCode} " +
+                            "and left nothing of what its runs read (a task that does not build, as a rule: see what it printed, below)"
                         else "The run of $shown left nothing of what its runs read") +
                         ": the solution is debugged reading the test as it is." + printed)
                     asItIs()
@@ -232,7 +240,8 @@ class RustDebugRunner : ProgramRunner<RunnerSettings> {
                         { index, how, code ->
                             com.intellij.notification.Notification("chelper", "CHelper",
                                 "Run ${index + 1} of $named " +
-                                    (if (how == After.STOPPED) "was stopped, or did not say that it came to its end" else "ended with $code") +
+                                    (if (how == After.STOPPED) "was stopped, or did not say that it came to its end (a solution that ends with os._exit does not)"
+                                    else "ended with $code") +
                                     ": run ${index + 2} is not debugged.",
                                 com.intellij.notification.NotificationType.INFORMATION).notify(project)
                         },
@@ -255,12 +264,32 @@ class RustDebugRunner : ProgramRunner<RunnerSettings> {
                     com.intellij.notification.NotificationType.ERROR).notify(project)
             }
 
-            /** The solution is debugged reading the test, as that of a task that is not run twice is. */
+            /**
+             * The solution is debugged reading the test, as that of a task that is not run twice is: the one
+             * run of a Debug that is starting until its session is there, as any is.
+             */
             private fun asItIs() {
-                try {
-                    ProgramRunnerUtil.executeConfiguration(handOver(environment), false, true)
-                } catch (e: Exception) {
-                    failed(e)
+                val sequence = RunSequence<ExecutionEnvironment>(1, ::sameExecution,
+                    {
+                        try {
+                            handOver(environment, null, 0, null, null, again, chain.announced)
+                        } catch (e: Exception) {
+                            failed(e)
+                            null
+                        }
+                    },
+                    { handed ->
+                        try {
+                            ProgramRunnerUtil.executeConfiguration(handed, false, true)
+                            true
+                        } catch (e: Exception) {
+                            failed(e)
+                            false
+                        }
+                    },
+                    { _, _ -> After.FAILED }, { it() }, { _, _, _ -> }, { chain.release() })
+                if (chain.follow(sequence)) {
+                    sequence.debug()
                 }
             }
         }.queue()
@@ -288,6 +317,14 @@ class RustDebugRunner : ProgramRunner<RunnerSettings> {
         /** Whether the Debug is still starting: its test is being run, or a session of it is to start. */
         val starting: Boolean
             get() = preparing || synchronized(lock) { sequence }?.starting == true
+
+        /** Whether a session this Debug asked for has not been heard of: the IDE may still be starting it. */
+        val launching: Boolean
+            get() = synchronized(lock) { sequence }?.launching == true
+
+        /** Whether the Debug is over, with its sessions: nothing of it is there any more. */
+        val gone: Boolean
+            get() = synchronized(lock) { released }
 
         /** Whether no Debug that comes later has anything of this one to wait for: its run of the test is over, as are those before it. */
         val settled: Boolean
@@ -392,7 +429,7 @@ class RustDebugRunner : ProgramRunner<RunnerSettings> {
      * @param announced is given what waits for the session to print the header, to end the wait where the session never comes
      */
     @Throws(ExecutionException::class)
-    private fun handOver(environment: ExecutionEnvironment, given: java.nio.file.Path?, run: Int, header: String?,
+    internal fun handOver(environment: ExecutionEnvironment, given: java.nio.file.Path?, run: Int, header: String?,
                          chosen: String?, again: Int = 0,
                          announced: MutableList<com.intellij.util.messages.MessageBusConnection>? = null): ExecutionEnvironment {
         val configuration = environment.runProfile as? RustTaskConfiguration
@@ -551,6 +588,12 @@ class RustDebugRunner : ProgramRunner<RunnerSettings> {
     companion object {
         private val CHAINS = com.intellij.openapi.util.Key.create<java.util.concurrent.ConcurrentHashMap<String, Chain>>("chelper.debug.chains")
 
+        private val LIVE = com.intellij.openapi.util.Key.create<java.util.concurrent.ConcurrentHashMap<String, MutableSet<Chain>>>("chelper.debug.live")
+
+        /** The Debugs of the tasks of the project that are not over, with their sessions, by task. */
+        private fun live(project: com.intellij.openapi.project.Project): java.util.concurrent.ConcurrentHashMap<String, MutableSet<Chain>> =
+            (project as com.intellij.openapi.util.UserDataHolderEx).putUserDataIfAbsent(LIVE, java.util.concurrent.ConcurrentHashMap())
+
         private val PREPARING = com.intellij.openapi.util.Key.create<java.util.concurrent.ConcurrentHashMap<String, Chain>>("chelper.debug.preparing")
 
         /**
@@ -691,9 +734,33 @@ class RustDebugRunner : ProgramRunner<RunnerSettings> {
         /** The directories of what the runs of the Debugs that go on read: they are not removed. */
         private val IN_USE: MutableSet<java.nio.file.Path> = java.util.concurrent.ConcurrentHashMap.newKeySet()
 
-        /** The directory is read from by a Debug that goes on: [recordRuns] leaves it where it is. */
+        /**
+         * The directory is read from by a Debug that goes on: [recordRuns] leaves it where it is. Here, and
+         * in another IDE or editor that has the project open, which is told by a file beside the directory.
+         */
         fun keepRecording(directory: java.nio.file.Path) {
             IN_USE.add(directory)
+            try {
+                java.nio.file.Files.writeString(marker(directory), "")
+            } catch (e: java.io.IOException) {
+                // (kept here all the same)
+            }
+        }
+
+        /** The file that says, to whoever has the project open, that the directory of a Debug is read from. */
+        private fun marker(directory: java.nio.file.Path): java.nio.file.Path = directory.resolveSibling(directory.fileName.toString() + IN_USE_MARK)
+
+        /** What the name of that file has after the name of the directory. */
+        const val IN_USE_MARK = ".in_use"
+
+        /** For how long such a file is believed: one that is left by an IDE that is gone does not keep its directory for good. */
+        private val MARK_BELIEVED = java.time.Duration.ofHours(24)
+
+        /** Whether another IDE or editor says that the directory is read from: its file is there, and not old. */
+        private fun isMarked(directory: java.nio.file.Path): Boolean = try {
+            java.nio.file.Files.getLastModifiedTime(marker(directory)).toInstant().isAfter(java.time.Instant.now().minus(MARK_BELIEVED))
+        } catch (e: java.io.IOException) {
+            false
         }
 
         /** Whether the directory is one a Debug that goes on reads from. */
@@ -702,6 +769,11 @@ class RustDebugRunner : ProgramRunner<RunnerSettings> {
         /** No Debug reads from the directory any more: the next [recordRuns] of its task removes it. */
         fun freeRecording(directory: java.nio.file.Path) {
             IN_USE.remove(directory)
+            try {
+                java.nio.file.Files.deleteIfExists(marker(directory))
+            } catch (e: java.io.IOException) {
+                // (it grows old)
+            }
         }
 
         /** Set in a project once it was said that its files are older than what Debug of a run twice task asks for. */
@@ -882,8 +954,13 @@ class RustDebugRunner : ProgramRunner<RunnerSettings> {
                 // (a file that a debugged program still reads stays where the system does not let it go)
                 try {
                     java.nio.file.Files.list(all).use { left ->
-                        left.filter { it !in IN_USE && RECORDING.matches(it.fileName.toString()) }
-                            .forEach { com.intellij.openapi.util.io.FileUtil.delete(it.toFile()) }
+                        // (the directories of Debugs, and nothing else that is there; not what is read from)
+                        left.filter { java.nio.file.Files.isDirectory(it, java.nio.file.LinkOption.NOFOLLOW_LINKS) &&
+                            RECORDING.matches(it.fileName.toString()) && it !in IN_USE && !isMarked(it) }
+                            .forEach {
+                                com.intellij.openapi.util.io.FileUtil.delete(it.toFile())
+                                java.nio.file.Files.deleteIfExists(marker(it))
+                            }
                     }
                 } catch (e: java.io.IOException) {
                     // what cannot be listed stays

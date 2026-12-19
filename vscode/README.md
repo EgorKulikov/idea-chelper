@@ -98,8 +98,10 @@ with a message and leaves it as it is.
   first run read (a first run that failed), a warning says so and that run is debugged. If it leaves
   nothing (the task does not build, say), a warning says so, what the run printed is in the output of
   CHelper, and the solution is debugged reading the test as it is. A project whose
-  tester is older needs **Update Project Files** for that; a task with an interactor of another kind is
-  debugged reading the test as it is.
+  tester is older needs **Update Project Files** for that. A task whose name is not a plain directory
+  name, with a `:` in it say, is debugged reading the test as it is, and so is a task with an interactor of
+  another kind. On Windows the debugger of a Python task is started on the tool of the project,
+  `tools/chelper.py debug`, which gives the solution its input; elsewhere on the solution itself.
 - **Switch Between Debug and Release Build** is kept per task, in its `task.json` (Rust and C++). A
   `task.json` that cannot be read is not written over: the error says so.
 

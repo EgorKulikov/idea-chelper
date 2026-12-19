@@ -515,7 +515,9 @@ A **run twice** task whose solution is debugged by itself (Rust with a tester th
 Python) is debugged run by run. Debug first runs the test with the tester, without a debugger, to have what
 every run of the solution is sent (the tester leaves it in `target/chelper_debug/<task>/`, or
 `build/chelper_debug/<task>/`, in a directory of that Debug, which is there until the Debug after its
-last session removes it, as `<test>.<run>.in`); then the first run is
+last session removes it, as `<test>.<run>.in`; a file `<directory>.in_use` beside it says, to another IDE or
+editor that has the project open, that it is read from. A task whose name is not a plain directory name, with
+a `:` in it say, has no such directory: it is debugged reading the test as it is); then the first run is
 debugged, reading "first" and the test as the part `run_twice` sends it, and once that session has ended
 with 0 the second run is, in a session of its own ("`<configuration>` (debug, run 2)"). The run before
 the debugger is not let run for as long as it likes, as a run of yours is: a solution that never ends is
@@ -526,8 +528,9 @@ printed in its debug session, so a value that was changed in the debugger, or a 
 the same every time, is not seen there. A run that fails or is stopped is the last, and a notification says
 that the second was not debugged (a Debug of a run twice task that is asked for while an earlier one of it is still starting, running the
 test or waiting for a session, is not started: a notification says so, and offers to debug anyway, for the
-case that nothing comes of the earlier one; its sessions are then called "… run 1, anew 1". A session the
-IDE says nothing of for ten minutes is not waited for any longer). That a run was stopped is known by the
+case that nothing comes of the earlier one. A session the IDE says nothing of for ten minutes is not waited
+for any longer; a Debug that is started while such a session may still come, or anyway, has sessions that
+are called otherwise, "… run 1, anew 1", as the IDE starts what is called the same once at a time). That a run was stopped is known by the
 code its program ended with, which is not 0 in RustRover and CLion, and in PyCharm by the tool, see below; so is the first run of a Debug that another Debug of the same task has
 taken the place of. If the first run fails without the debugger too, there is nothing for a second one to
 read, and only the first is debugged: a notification says so, with what the run printed. If that run leaves nothing at all (the task does not build, say), a

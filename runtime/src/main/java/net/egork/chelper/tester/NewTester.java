@@ -344,9 +344,12 @@ public class NewTester {
                 System.out.println(bad("The interactor failed:"));
                 e.printStackTrace(System.out);
             }
-            // an interactor that could not make sense of what the solution printed, as a rule: it is the
-            // solution that is wrong, as with an interactor that is a program and ends with an error
-            verdict = new Verdict(Verdict.VerdictType.WA, "interactor: " + e.getClass().getSimpleName());
+            // An interactor that could not make sense of what the solution printed, as a rule: it is the
+            // solution that is wrong, as with an interactor that is a program and ends with an error. Not
+            // where it is the machine that gave out, or the test that was interrupted: that says nothing
+            // of the solution.
+            boolean itself = !(e instanceof VirtualMachineError) && !(e instanceof InterruptedException);
+            verdict = new Verdict(itself ? Verdict.VerdictType.WA : Verdict.VerdictType.RTE, "interactor: " + e.getClass().getSimpleName());
         }
         runner.shutdown();
         time = System.currentTimeMillis() - time;

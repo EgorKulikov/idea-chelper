@@ -454,35 +454,83 @@ let recordings = 0;
  * sent left in: a new one, so that a Debug that still goes on keeps what it reads. What Debugs before it
  * left is removed, as far as it lets itself: a file a debugged program still reads may stay.
  *
- * @param kept whether a directory of an earlier Debug, from the root of the project, is still read from
  */
-export function newRecording(workspace: Workspace, task: string, kept: (recording: string) => boolean = () => false): string {
+export function newRecording(workspace: Workspace, task: string): string {
     if (!isPlainName(task)) {
         // (the directory is made of the name, and cleared of what earlier Debugs left)
         throw new Error(`${task} is not the name of a directory: what its runs read is not kept`);
     }
     const all = path.join(workspace.root, ...recordDirectory(workspace, task).split('/'));
-    let earlier: string[] = [];
+    let earlier: fs.Dirent[] = [];
     try {
-        earlier = fs.readdirSync(all);
+        earlier = fs.readdirSync(all, { withFileTypes: true });
     } catch {
         // none: there is no such directory, or it cannot be read
     }
     for (const left of earlier) {
-        if (!/^[0-9a-z]+_[0-9]+$/.test(left)) {
-            // not the directory of a Debug: left where it is
-            continue;
-        }
-        if (kept(`${recordDirectory(workspace, task)}/${left}`)) {
+        // the directories of Debugs, and nothing else that is there; not what is read from, here or elsewhere
+        const recording = `${recordDirectory(workspace, task)}/${left.name}`;
+        if (!left.isDirectory() || !/^[0-9a-z]+_[0-9]+$/.test(left.name) || isRecordingKept(workspace, recording)) {
             continue;
         }
         try {
-            fs.rmSync(path.join(all, left), { recursive: true, force: true });
+            fs.rmSync(path.join(all, left.name), { recursive: true, force: true });
+            fs.rmSync(marker(workspace, recording), { force: true });
         } catch {
             // still read
         }
     }
     return `${recordDirectory(workspace, task)}/${Date.now().toString(36)}_${++recordings}`;
+}
+
+/** The directories of what the runs of the Debugs that go on here read, each with its project before it: they are not removed. */
+const used = new Set<string>();
+
+/** What the name of the file that says that a directory of a Debug is read from has after the name of the directory. */
+const IN_USE_MARK = '.in_use';
+
+/** For how long such a file is believed, in milliseconds: one left by an editor that is gone does not keep its directory for good. */
+const MARK_BELIEVED = 24 * 60 * 60 * 1000;
+
+function marker(workspace: Workspace, recording: string): string {
+    return path.join(workspace.root, ...recording.split('/')) + IN_USE_MARK;
+}
+
+/**
+ * The directory of a Debug, from the root of the project, is read from by a Debug that goes on: [newRecording]
+ * leaves it where it is. Here, and in an IDE or another editor that has the project open, which is told by
+ * a file beside the directory.
+ */
+export function keepRecording(workspace: Workspace, recording: string): void {
+    used.add(workspace.root + '\n' + recording);
+    try {
+        fs.mkdirSync(path.dirname(marker(workspace, recording)), { recursive: true });
+        fs.writeFileSync(marker(workspace, recording), '');
+    } catch {
+        // kept here all the same
+    }
+}
+
+/** No Debug reads from the directory any more: the next [newRecording] of its task removes it. */
+export function freeRecording(workspace: Workspace, recording: string): void {
+    used.delete(workspace.root + '\n' + recording);
+    try {
+        fs.rmSync(marker(workspace, recording), { force: true });
+    } catch {
+        // it grows old
+    }
+}
+
+/** Whether the directory of a Debug is read from: by a Debug here, or by one elsewhere whose file is there and not old. */
+export function isRecordingKept(workspace: Workspace, recording: string): boolean {
+    if (used.has(workspace.root + '\n' + recording)) {
+        return true;
+    }
+    try {
+        return Date.now() - fs.statSync(marker(workspace, recording)).mtimeMs < MARK_BELIEVED;
+    } catch {
+        return false;
+    }
 }
 
 /** Whether the name is one a task can have where what its runs read is kept: a directory by that name, and nothing that leads elsewhere. */

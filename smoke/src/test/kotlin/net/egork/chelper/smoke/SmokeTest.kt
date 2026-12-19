@@ -494,7 +494,8 @@ class SmokeTest {
                     val runs = driver.service<RunContentManagerRef>(project).getAllDescriptors().joinToString {
                         "${it.getDisplayName()}: " + (it.getProcessHandler()?.let { p -> if (p.isProcessTerminated()) "exit ${p.getExitCode()}" else "running" } ?: "no process")
                     }
-                    throw AssertionError("${e.message}\ndebug sessions: [$sessions]\nruns: [$runs]", e)
+                    val told = driver.getNotifications(project).joinToString(" | ") { "${it.getTitle()}: ${it.getContent()}" }
+                    throw AssertionError("${e.message}\ndebug sessions: [$sessions]\nruns: [$runs]\nnotifications: [$told]", e)
                 }
                 assertEquals(line, session(run)!!.getCurrentPosition()!!.getLine(), "the line run $run stopped at (from 0)")
             }

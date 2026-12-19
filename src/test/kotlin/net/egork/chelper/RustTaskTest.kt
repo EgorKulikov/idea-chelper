@@ -925,6 +925,14 @@ class RustTaskTest : JavaCodeInsightFixtureTestCase() {
         assertEquals(mapOf("RUST_BACKTRACE" to "1", "CHELPER_TESTS" to "2"), cargo.envs)
         assertSame(debugger, handed.runner)
         assertTrue(handed.runnerAndConfigurationSettings!!.isTemporary)
+        assertEquals("b_second (debug)", handed.runnerAndConfigurationSettings!!.name)
+        // a run of a run twice task is called by its number, and a Debug that is started though another is starting, or
+        // while a session of an earlier one has not been heard of, otherwise than that one: the IDE starts a name once
+        val file = java.nio.file.Files.createTempFile("run", ".in")
+        assertEquals("b_second (debug, run 2)", runner.handOver(environment, file, 2, "header", "2").runnerAndConfigurationSettings!!.name)
+        assertEquals("b_second (debug, run 1, anew 3)", runner.handOver(environment, file, 1, "header", "2", 3).runnerAndConfigurationSettings!!.name)
+        assertEquals("b_second (debug, anew 4)", runner.handOver(environment, null, 0, null, null, 4).runnerAndConfigurationSettings!!.name)
+        java.nio.file.Files.delete(file)
         RustSupport.removeConfigurations(project, "b_second")
     }
 

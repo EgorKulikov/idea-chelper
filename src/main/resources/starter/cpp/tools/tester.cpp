@@ -4004,10 +4004,31 @@ static bool run_extra(const Task& task) {
         }
     };
     // a test that cannot be made is a failed test, so that it is seen
+    // (The tests that were asked for by their numbers are the ones that failed then, each where a test of its
+    // number would be: they are run again as the ones that failed.)
+    std::vector<std::string> asked;
+    for (const std::string& entry : names_from("CHELPER_EXTRA_TESTS")) {
+        if (!entry.empty() && std::all_of(entry.begin(), entry.end(), [](unsigned char digit) { return digit >= '0' && digit <= '9'; })) {
+            std::string plain = entry.substr(std::min(entry.find_first_not_of('0'), entry.size()));
+            if (plain.empty()) {
+                plain = "0";
+            }
+            if (std::find(asked.begin(), asked.end(), plain) == asked.end()) {
+                asked.push_back(plain);
+            }
+        }
+    }
     auto broken = [&](const std::string& name, const std::string& problem) {
-        ide_message("testStarted", {{"name", name}});
-        ide_message("testFailed", {{"name", name}, {"message", problem}});
-        ide_message("testFinished", {{"name", name}});
+        if (asked.empty()) {
+            ide_message("testStarted", {{"name", name}});
+            ide_message("testFailed", {{"name", name}, {"message", problem}});
+            ide_message("testFinished", {{"name", name}});
+        }
+        for (const std::string& number : asked) {
+            ide_message("testStarted", {{"name", "Extra test " + number}, {"locationHint", "chelper-extra://" + task.name + "/" + number}});
+            ide_message("testFailed", {{"name", "Extra test " + number}, {"message", problem}});
+            ide_message("testFinished", {{"name", "Extra test " + number}});
+        }
         finish(problem);
         ide_message("testSuiteFinished", {{"name", set}});
         return false;
@@ -4050,7 +4071,7 @@ static bool run_extra(const Task& task) {
             if (number >= 1 && number <= count) {
                 numbers.push_back(number);
             } else {
-                const std::string absent = digits && !plain.empty() ? plain : entry;
+                const std::string absent = !digits ? entry : plain.empty() ? std::string("0") : plain;
                 if (std::find(missing.begin(), missing.end(), absent) == missing.end()) {
                     missing.push_back(absent);
                 }
@@ -4234,7 +4255,15 @@ static int run(int argc, char** argv) {
     // are chosen, by their numbers, and then the stored ones are only those that are named.
     // (none of them where none is chosen; ones that are chosen of a task that has none are tests that failed)
     const bool extra = has_environment("CHELPER_EXTRA_TESTS");
-    bool passed = (extra && !has_environment("CHELPER_TESTS")) || run_stored(task);
+    // (An empty list of names with them is no stored test, and not all of them.)
+    bool passed = (extra && names_from("CHELPER_TESTS").empty()) || run_stored(task);
+    if (const char* directory = std::getenv("CHELPER_RUN_INPUTS");
+            extra && directory != nullptr && *directory != 0 && !has_environment("CHELPER_STRESS")) {
+        // (what a run before this one left there of a generated test is not this run's, whatever comes of it)
+        std::error_code gone;
+        fs::remove(fs::path(directory) / "extra.in", gone);
+        fs::remove(fs::path(directory) / "extra.ans", gone);
+    }
     if (extra ? !names_from("CHELPER_EXTRA_TESTS").empty() : !has_environment("CHELPER_TESTS") && !task.extra_tests.empty()) {
         passed = run_extra(task) && passed;
     }

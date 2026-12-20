@@ -156,11 +156,10 @@ export function testerEnvironment(workspace: Workspace, task: string, options: R
     }
     if (options.stress) {
         variables.CHELPER_STRESS = '1';
-    } else if (options.extra !== undefined && options.extra.length > 0) {
+    } else if (options.extra !== undefined) {
         variables.CHELPER_EXTRA_TESTS = options.extra.join(',');
-        if (options.tests !== undefined && options.tests.length > 0) {
-            variables.CHELPER_TESTS = options.tests.join(',');
-        }
+        // (said also where there is none: the stored tests are those and no others, whatever the editor itself was started with)
+        variables.CHELPER_TESTS = (options.tests ?? []).join(',');
     } else if (options.tests !== undefined) {
         variables.CHELPER_TESTS = options.tests.join(',');
     } else {
@@ -632,7 +631,8 @@ export function generatedItem(name: string): number | null | undefined {
     if (!name.startsWith('Extra test ')) {
         return undefined;
     }
-    const number = /^Extra test ([1-9][0-9]{0,17})$/.exec(name);
+    // (a number that is one here as it is in the tester: of fifteen digits at most)
+    const number = /^Extra test ([1-9][0-9]{0,14})$/.exec(name);
     return number ? Number(number[1]) : null;
 }
 

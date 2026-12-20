@@ -290,11 +290,8 @@ class RustTaskConfiguration(project: Project, factory: ConfigurationFactory, nam
         if (built != null && built.task != taskName) {
             throw ExecutionException("The run configuration was given another task while ${built.task} was being built")
         }
-        if (!stress && tests?.split(',')?.any { extraEntry(it.trim())?.isEmpty() == true } == true) {
-            // (a tester would be told of no generated test, and run none of any kind)
-            throw ExecutionException("extra/ among the tests names no generated test: it is extra/ and the number of the test")
-        }
-        if (!stress && hasExtra(tests) && !RustDebugRunner.leavesExtra(workspace)) {
+        if (!stress && hasExtra(tests) && (!RustDebugRunner.leavesExtra(workspace) ||
+                workspace.language == Language.RUST && !workspace.processTester)) {
             // (a tester that does not know of it would run every test of the task, and say nothing)
             throw ExecutionException("A generated test is run by itself by a tester that is a program and knows CHELPER_EXTRA_TESTS: " +
                 "the tester of this project is a library, is older than this plugin, or was changed. " +
@@ -348,8 +345,10 @@ class RustTaskConfiguration(project: Project, factory: ConfigurationFactory, nam
             if (extra.isEmpty()) {
                 variables["CHELPER_TESTS"] = tests
             } else {
-                variables["CHELPER_EXTRA_TESTS"] = extra.joinToString(",")
-                names.filter { extraEntry(it) == null }.takeIf { it.isNotEmpty() }?.let { variables["CHELPER_TESTS"] = it.joinToString(",") }
+                // (an entry that has nothing for a number is told as one that is none: the tester passes what is empty over)
+                variables["CHELPER_EXTRA_TESTS"] = extra.joinToString(",") { it.ifEmpty { "?" } }
+                // (said also where there is none: the stored tests are those and no others, whatever the IDE itself was started with)
+                variables["CHELPER_TESTS"] = names.filter { extraEntry(it) == null }.joinToString(",")
             }
         } else {
             val skipped = RustTaskSettings.disabledTests(workspace, taskName)
@@ -574,7 +573,8 @@ class RustTaskConfiguration(project: Project, factory: ConfigurationFactory, nam
             if (task.isEmpty() || test.isEmpty()) {
                 return null
             }
-            return task to (if (extra) extraTest(test.toIntOrNull()?.takeIf { it > 0 } ?: return null) else test)
+            // (a number as the tester said it, also one there is no test of: it is asked for again as it was)
+            return task to (if (extra) "extra/" + (test.takeIf { number -> number.all { it in '0'..'9' } } ?: return null) else test)
         }
 
         /** The script of a C++ project that builds a task and runs it, or writes its submission. */
@@ -629,9 +629,25 @@ class RustSingleTestProducer : LazyRunConfigurationProducer<RustTaskConfiguratio
             null
         }
         val generated = RustTaskConfiguration.testAt(reported)
-            ?.takeIf { RustTaskConfiguration.extraNumber(it.second) != null }
+            ?.takeIf { RustTaskConfiguration.extraEntry(it.second) != null }
         if (generated != null) {
             return generated.takeIf { RustWorkspace.of(context.project)?.isKnownTask(it.first) == true }
+        }
+        // (a tester that is older says no more of a generated test than what it is called, among the tests
+        // that are made: it is of the task whose run this is, and running it says what the tester lacks)
+        val named = try {
+            AbstractTestProxy.DATA_KEY.getData(context.dataContext)?.takeIf { it.locationUrl == null && it.parent?.name == "Extra tests" }
+                ?.name?.let { Regex("Extra test ([1-9][0-9]{0,8})").matchEntire(it) }?.groupValues?.get(1)
+        } catch (e: com.intellij.openapi.progress.ProcessCanceledException) {
+            throw e
+        } catch (e: Exception) {
+            null
+        }
+        if (named != null) {
+            val of = (context.getOriginalConfiguration(RustTaskConfigurationType.instance()) as? RustTaskConfiguration)?.taskName
+            if (of != null && RustWorkspace.of(context.project)?.isKnownTask(of) == true) {
+                return of to "extra/$named"
+            }
         }
         val file = context.location?.virtualFile ?: return null
         return RustWorkspace.of(context.project)?.testOf(file)
@@ -642,7 +658,7 @@ class RustSingleTestProducer : LazyRunConfigurationProducer<RustTaskConfiguratio
         val (task, test) = testOf(context) ?: return false
         configuration.taskName = task
         configuration.tests = test
-        configuration.name = "$task #${test.replace('/', ' ')}"
+        configuration.name = "$task #$test"
         return true
     }
 

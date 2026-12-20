@@ -49,7 +49,19 @@ pub fn run_tests(task: &mut Task, request: &Request) -> bool {
     }
     // The generated tests are run with all the stored ones, and not with chosen ones; or it is they
     // that are chosen, by their numbers, and then the stored ones are only those that are named.
-    let mut passed = request.extra.is_some() && request.tests.is_none() || run_stored(task, request);
+    // (An empty list of names with them is no stored test, and not all of them.)
+    let mut passed = request.extra.is_some() && request.tests.as_ref().is_none_or(|names| names.is_empty()) || run_stored(task, request);
+    if request.extra.is_some() {
+        if let Some(directory) = crate::task::record_directory() {
+            // (what a run before this one left there of a generated test is not this run's, whatever comes of it)
+            let _ = std::fs::remove_file(directory.join("extra.in"));
+            let _ = std::fs::remove_file(directory.join("extra.ans"));
+        } else if let Some(directory) = std::env::var_os("CHELPER_RUN_INPUTS").filter(|directory| !directory.is_empty()) {
+            if std::env::var_os("CHELPER_STRESS").is_none() {
+                eprintln!("The generated test could not be kept in {}: the directory could not be made", directory.to_string_lossy());
+            }
+        }
+    }
     // (none of them where none is chosen; ones that are chosen of a task that has none are tests that failed)
     let chosen = request.extra.as_deref();
     if chosen.is_some_and(|chosen| !chosen.is_empty()) || chosen.is_none() && request.tests.is_none() && task.extra_tests.is_some() {
@@ -491,10 +503,32 @@ fn run_extra(task: &mut Task, chosen: Option<&[String]>) -> bool {
     say(format!("{LINE}\n{BLUE}Test set: {set}{DEF}"));
     ide_message("testSuiteStarted", &[("name", set)]);
     // a test that cannot be made is a failed test, so that it is seen
+    // (The tests that were asked for by their numbers are the ones that failed then, each where a test of
+    // its number would be: they are run again as the ones that failed.)
+    let mut asked: Vec<String> = Vec::new();
+    for entry in chosen.unwrap_or_default() {
+        if !entry.is_empty() && entry.bytes().all(|digit| digit.is_ascii_digit()) {
+            let plain = entry.trim_start_matches('0');
+            let plain = if plain.is_empty() { "0".to_string() } else { plain.to_string() };
+            if !asked.contains(&plain) {
+                asked.push(plain);
+            }
+        }
+    }
+    let of = task.name.clone();
     let broken = |problem: String| {
-        ide_message("testStarted", &[("name", set)]);
-        ide_message("testFailed", &[("name", set), ("message", &problem)]);
-        ide_message("testFinished", &[("name", set)]);
+        if asked.is_empty() {
+            ide_message("testStarted", &[("name", set)]);
+            ide_message("testFailed", &[("name", set), ("message", &problem)]);
+            ide_message("testFinished", &[("name", set)]);
+        }
+        for number in &asked {
+            let ide_name = format!("Extra test {number}");
+            let location = format!("chelper-extra://{of}/{number}");
+            ide_message("testStarted", &[("name", &ide_name), ("locationHint", &location)]);
+            ide_message("testFailed", &[("name", &ide_name), ("message", &problem)]);
+            ide_message("testFinished", &[("name", &ide_name)]);
+        }
         say(format!("{RED}{problem}{DEF}"));
         ide_message("testSuiteFinished", &[("name", set)]);
         false
@@ -532,10 +566,11 @@ fn run_extra(task: &mut Task, chosen: Option<&[String]>) -> bool {
             for entry in chosen {
                 let digits = entry.bytes().all(|digit| digit.is_ascii_digit());
                 let plain = if digits { entry.trim_start_matches('0') } else { entry.as_str() };
-                match plain.parse::<u64>().ok().filter(|&number| digits && number >= 1 && number <= count) {
+                // (a number of eighteen digits at most, in every tester: what is longer is no test)
+                match plain.parse::<u64>().ok().filter(|&number| digits && plain.len() <= 18 && number >= 1 && number <= count) {
                     Some(number) => numbers.push(number),
                     None => {
-                        let absent = if digits && !plain.is_empty() { plain.to_string() } else { entry.clone() };
+                        let absent = if !digits { entry.clone() } else if plain.is_empty() { "0".to_string() } else { plain.to_string() };
                         if !missing.contains(&absent) {
                             missing.push(absent);
                         }

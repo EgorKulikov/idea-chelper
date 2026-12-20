@@ -845,7 +845,7 @@ class RustTaskTest : JavaCodeInsightFixtureTestCase() {
         val made = producer.createConfigurationFromContext(context("chelper-extra://b_second/3"))
         assertNotNull(made)
         val configuration = made!!.configuration as RustTaskConfiguration
-        assertEquals(listOf("b_second", "extra/3", "b_second #extra 3"), listOf(configuration.taskName, configuration.tests, configuration.name))
+        assertEquals(listOf("b_second", "extra/3", "b_second #extra/3"), listOf(configuration.taskName, configuration.tests, configuration.name))
         assertTrue(producer.isConfigurationFromContext(configuration, context("chelper-extra://b_second/3")))
         // (it is the test that is meant, and not what else the file of the program that makes it may be run as)
         assertTrue(producer.isPreferredConfiguration(made, made))
@@ -853,11 +853,24 @@ class RustTaskTest : JavaCodeInsightFixtureTestCase() {
         assertFalse(producer.isConfigurationFromContext(configuration, context("chelper-extra://b_second/4")))
         // the tester is told the number, and no stored test
         val told = configuration.testerEnvironment(workspace, configuration.tests, false)
-        assertEquals("3", told["CHELPER_EXTRA_TESTS"])
-        assertFalse(told.containsKey("CHELPER_TESTS"))
+        assertEquals(listOf("3", ""), listOf(told["CHELPER_EXTRA_TESTS"], told["CHELPER_TESTS"]))
         // the program that makes the tests is not a test by itself, nor is a generated test of a task that is not there
         assertNull(producer.createConfigurationFromContext(context(null)))
         assertNull(producer.createConfigurationFromContext(context("chelper-extra://no_such_task/3")))
+        // A tester that is older says no more of a generated test than what it is called, among the tests that
+        // are made: it is of the task whose run it is in, and is asked for by its number all the same.
+        val suite = com.intellij.execution.testframework.sm.runner.SMTestProxy("Extra tests", true, null)
+        val unlocated = com.intellij.execution.testframework.sm.runner.SMTestProxy("Extra test 5", false, null)
+        suite.addChild(unlocated)
+        fun older(test: com.intellij.execution.testframework.AbstractTestProxy) = com.intellij.execution.actions.ConfigurationContext.getFromContext(
+            com.intellij.openapi.actionSystem.impl.SimpleDataContext.builder()
+                .add(com.intellij.openapi.actionSystem.CommonDataKeys.PROJECT, project)
+                .add(com.intellij.execution.Location.DATA_KEY, com.intellij.execution.PsiLocation(project, psi))
+                .add(com.intellij.execution.testframework.AbstractTestProxy.DATA_KEY, test)
+                .add(com.intellij.execution.configurations.RunConfiguration.DATA_KEY, configuration)
+                .build(), com.intellij.openapi.actionSystem.ActionPlaces.UNKNOWN)
+        assertEquals("extra/5", (producer.createConfigurationFromContext(older(unlocated))?.configuration as? RustTaskConfiguration)?.tests)
+        assertNull(producer.createConfigurationFromContext(older(suite)))
         RustSupport.removeConfigurations(project, "b_second")
     }
 
@@ -1414,7 +1427,10 @@ class RustTaskTest : JavaCodeInsightFixtureTestCase() {
         assertEquals("2,extra/3", RustTaskConfiguration.failedTests(listOf("chelper-rust://b_second/2", "chelper-extra://b_second/3", "chelper-extra://b_second/x")))
         assertEquals("b_second" to "extra/3", RustTaskConfiguration.testAt("chelper-extra://./b_second/3"))
         assertEquals("b_second" to "_1", RustTaskConfiguration.testAt("chelper-rust://b_second/_1"))
-        assertNull(RustTaskConfiguration.testAt("chelper-extra://b_second/0"))
+        // (a number the tester said there is no test of is asked for again as it was said)
+        assertEquals("b_second" to "extra/0", RustTaskConfiguration.testAt("chelper-extra://b_second/0"))
+        assertEquals("b_second" to "extra/99999999999", RustTaskConfiguration.testAt("chelper-extra://b_second/99999999999"))
+        assertNull(RustTaskConfiguration.testAt("chelper-extra://b_second/x"))
         // what is written for a number and is none is a generated test all the same, which the tester says there is none of
         assertEquals(listOf("3", "0", "x", "", null, null), listOf("extra/3", "extra/0", "extra/x", "extra/", "extra", "3").map { RustTaskConfiguration.extraEntry(it) })
         assertEquals(listOf(3, null, null, null, null), listOf("extra/3", "extra/0", "extra/+3", "extra/99999999999", "extra/x").map { RustTaskConfiguration.extraNumber(it) })
@@ -1434,11 +1450,11 @@ class RustTaskTest : JavaCodeInsightFixtureTestCase() {
             .map { RustTaskConfiguration.firstExtraEntry(it) })
         assertEquals(3, RustTaskConfiguration.extraNumber("extra/ 3"))
         val generated = RustSupport.configuration(project, "b_second", false).configuration as RustTaskConfiguration
-        val told = generated.testerEnvironment(RustWorkspace.of(project)!!, "extra/3,2,extra/1,extra/x", false)
-        assertEquals(listOf("3,1,x", "2"), listOf(told["CHELPER_EXTRA_TESTS"], told["CHELPER_TESTS"]))
+        val told = generated.testerEnvironment(RustWorkspace.of(project)!!, "extra/3,2,extra/1,extra/x,extra/", false)
+        assertEquals(listOf("3,1,x,?", "2"), listOf(told["CHELPER_EXTRA_TESTS"], told["CHELPER_TESTS"]))
         val alone = generated.testerEnvironment(RustWorkspace.of(project)!!, "extra/3", false)
-        assertEquals("3", alone["CHELPER_EXTRA_TESTS"])
-        assertFalse(alone.containsKey("CHELPER_TESTS"))
+        // (and no stored test, said so: whatever the IDE itself was started with)
+        assertEquals(listOf("3", ""), listOf(alone["CHELPER_EXTRA_TESTS"], alone["CHELPER_TESTS"]))
         assertNull(generated.testerEnvironment(RustWorkspace.of(project)!!, "2", false)["CHELPER_EXTRA_TESTS"])
         RustSupport.removeConfigurations(project, "b_second")
     }

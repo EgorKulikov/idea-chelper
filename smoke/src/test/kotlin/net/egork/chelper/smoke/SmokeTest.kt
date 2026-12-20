@@ -43,6 +43,8 @@ import java.net.http.HttpResponse
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.CopyOnWriteArrayList
+import kotlin.io.path.createDirectories
+import kotlin.io.path.deleteIfExists
 import kotlin.io.path.exists
 import kotlin.io.path.readText
 import kotlin.io.path.writeText
@@ -198,6 +200,12 @@ class SmokeTest {
                 debug()
             } catch (e: AssertionError) {
                 finding("Debug: ${e.message}")
+                closeDialogs()
+            }
+            try {
+                debugGenerated()
+            } catch (e: AssertionError) {
+                finding("Debug of a generated test: ${e.message}")
                 closeDialogs()
             }
             try {
@@ -437,6 +445,94 @@ class SmokeTest {
                 throw e
             }
             ok("Debug stopped at ${language.main}:${line + 1}")
+        }
+
+        /**
+         * Debug of a test that a program of the task makes, the second of three, chosen as the field "Only
+         * tests" of the configuration chooses it: the tester leaves the test, and the solution reads it under
+         * the debugger. The first and the third test have no case, and the second has one; the test in the
+         * file has two. So the breakpoint, which is come to once for every case, is come to once, and then the
+         * program ends: a debugger that read another test, or none, is seen.
+         */
+        fun debugGenerated() {
+            val extension = language.main.substringAfterLast('.')
+            val file = root.resolve(if (language.id == "rust") "tasks/$task/src/bin/${task}_extra_tests.rs" else "tasks/$task/extra_tests.$extension")
+            assertTrue(!file.exists(), "the task has no program that makes tests yet")
+            file.parent.createDirectories()
+            file.writeText(when (language.id) {
+                "rust" -> "fn main() {\n    match std::env::args().nth(1).as_deref() {\n        None => println!(\"3\"),\n" +
+                    "        Some(\"2\") => println!(\"1\\n2 100\"),\n        _ => println!(\"0\"),\n    }\n}\n"
+                "cpp" -> "#include <cstring>\n#include <iostream>\nint main(int argc, char** argv) {\n" +
+                    "    if (argc < 2) { std::cout << 3 << std::endl; return 0; }\n" +
+                    "    if (std::strcmp(argv[1], \"2\") == 0) { std::cout << \"1\\n2 100\\n\"; } else { std::cout << \"0\\n\"; }\n}\n"
+                else -> "import sys\nif len(sys.argv) < 2:\n    print(3)\nelif sys.argv[1] == '2':\n    print(1)\n    print(2, 100)\nelse:\n    print(0)\n"
+            })
+            val main = root.resolve(language.main)
+            val line = main.readText().lines().indexOf(language.breakpointText)
+            assertTrue(line >= 0, "the line the breakpoint is on is in ${language.main}")
+            val debugger = driver.service<DebuggerManagerRef>(project)
+            val configuration = driver.cast(selectedConfiguration()!!.getConfiguration(), TaskConfigurationRef::class)
+            val before = configuration.getTests()
+            fun session() = debugger.getDebugSessions().firstOrNull { it.getSessionName() == "$task (debug)" }
+            fun state(): String {
+                val sessions = debugger.getDebugSessions().joinToString { it.getSessionName() + (if (it.isStopped()) " (stopped)" else "") }
+                val runs = driver.service<RunContentManagerRef>(project).getAllDescriptors().joinToString {
+                    "${it.getDisplayName()}: " + (it.getProcessHandler()?.let { p -> if (p.isProcessTerminated()) "exit ${p.getExitCode()}" else "running" } ?: "no process")
+                }
+                val told = driver.getNotifications(project).joinToString(" | ") { "${it.getTitle()}: ${it.getContent()}" }
+                return "debug sessions: [$sessions]\nruns: [$runs]\nnotifications: [$told]"
+            }
+            try {
+                driver.withContext(OnDispatcher.EDT) { configuration.setTests("extra/2") }
+                act("Debug")
+                try {
+                    // (before the session the test is run by the tester, which builds the task and the program that makes the tests)
+                    await("the debugger to stop at ${language.main}:${line + 1} on the generated test", 10.minutes) {
+                        val asked = dialogs()
+                        if (asked.isNotEmpty()) {
+                            throw AssertionError("Debug opened a dialog instead of starting:\n" + asked.joinToString("\n"))
+                        }
+                        val refused = driver.getNotifications(project).filter {
+                            it.getGroupId() == "Execution" || "generated test" in it.getContent() || "left no test" in it.getContent() ||
+                                "Could not debug" in it.getContent()
+                        }
+                        if (refused.isNotEmpty()) {
+                            throw AssertionError("Debug said: " + refused.joinToString { "${it.getTitle()} ${it.getContent()}" })
+                        }
+                        session()?.getCurrentPosition() != null
+                    }
+                } catch (e: AssertionError) {
+                    throw AssertionError("${e.message}\n${state()}", e)
+                }
+                val stopped = session()!!
+                assertEquals(line, stopped.getCurrentPosition()!!.getLine(), "the line the debugger stopped at (from 0)")
+                // it is let go on, and ends: a test of two cases, the one in the file, would stop it once more
+                driver.withContext(OnDispatcher.EDT) { stopped.resume() }
+                try {
+                    await("the program to end after the one case of the generated test", 2.minutes) { session() == null }
+                } catch (e: AssertionError) {
+                    val again = session()?.getCurrentPosition()?.getLine()
+                    throw AssertionError("${e.message}" + (if (again != null) ": it stopped once more, at line $again (from 0), as on a test of more cases" else "") +
+                        "\n${state()}", e)
+                }
+                val run = driver.service<RunContentManagerRef>(project).getAllDescriptors().firstOrNull { it.getDisplayName() == "$task (debug)" }
+                assertEquals(0, run?.getProcessHandler()?.getExitCode(), "how the program ended\n${state()}")
+                ok("Debug of a generated test debugged the solution on that test")
+            } finally {
+                try {
+                    driver.withContext(OnDispatcher.EDT) { configuration.setTests(before) }
+                } catch (e: Throwable) {
+                    println("[smoke] the tests of the configuration were not set back: ${e.message}")
+                }
+                debugger.getDebugSessions().forEach { left ->
+                    try {
+                        driver.withContext(OnDispatcher.EDT) { left.stop() }
+                    } catch (e: Throwable) {
+                        // it is over already
+                    }
+                }
+                file.deleteIfExists()
+            }
         }
 
         /**

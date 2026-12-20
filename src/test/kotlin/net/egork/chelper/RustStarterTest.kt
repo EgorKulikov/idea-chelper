@@ -211,7 +211,13 @@ class RustStarterTest : JavaCodeInsightFixtureTestCase() {
                 all.contains("name='Extra test 1'") && all.contains("name='Test 1'"))
             // one of them is run by its number, with no stored test, or with the stored tests that are named
             val one = run("CHELPER_TEAMCITY" to "1", "CHELPER_EXTRA_TESTS" to "2")
-            assertTrue(one, one.contains("name='Extra test 2'") && !one.contains("name='Extra test 1'") && !one.contains("name='Test 1'"))
+            assertTrue(one, one.contains("name='Extra test 2'") && !one.contains("name='Extra test 1'") && !one.contains("name='Extra test 3'") &&
+                !one.contains("name='Test 1'"))
+            // (a number is one however many noughts are before it; none of them chosen, and no stored test named, nothing is run)
+            val padded = run("CHELPER_TEAMCITY" to "1", "CHELPER_EXTRA_TESTS" to "003")
+            assertTrue(padded, padded.contains("testStarted name='Extra test 3' locationHint='chelper-extra://a_sum/3']") && !padded.contains("name='Extra test 1'"))
+            val nothing = run("CHELPER_TEAMCITY" to "1", "CHELPER_EXTRA_TESTS" to "")
+            assertTrue(nothing, !nothing.contains("testStarted"))
             val named = run("CHELPER_TEAMCITY" to "1", "CHELPER_EXTRA_TESTS" to "1", "CHELPER_TESTS" to "1")
             assertTrue(named, named.contains("name='Extra test 1'") && !named.contains("name='Extra test 2'") && named.contains("name='Test 1'"))
             assertTrue(named, named.indexOf("name='Test 1'") < named.indexOf("name='Extra test 1'"))

@@ -5,7 +5,7 @@ import com.intellij.driver.sdk.Project
 import com.intellij.driver.sdk.VirtualFile
 
 // What the walk needs of the IDE and the SDK of the driver does not have: the driver calls these by name,
-// by reflection, in the IDE. All of it is the platform's; nothing here is a class of CHelper.
+// by reflection, in the IDE. All of it is the platform's but for TaskConfigurationRef.
 
 @Remote("com.intellij.execution.RunManager")
 interface RunManagerRef {
@@ -17,6 +17,23 @@ interface RunManagerRef {
 interface RunSettingsRef {
     fun getName(): String
     fun getType(): ConfigurationTypeRef
+    fun getConfiguration(): RunConfigurationRef
+}
+
+@Remote("com.intellij.execution.configurations.RunConfiguration")
+interface RunConfigurationRef {
+    fun getName(): String
+}
+
+/**
+ * The one class of CHelper the walk calls: the run configuration of a task, to say which of its tests it
+ * runs, as its field "Only tests" does. (A test that a program of the task makes is chosen so, or from the
+ * test tree, which the driver cannot click.)
+ */
+@Remote("net.egork.chelper.rust.RustTaskConfiguration", plugin = "CHelper")
+interface TaskConfigurationRef {
+    fun getTests(): String?
+    fun setTests(tests: String?)
 }
 
 @Remote("com.intellij.execution.configurations.ConfigurationType")

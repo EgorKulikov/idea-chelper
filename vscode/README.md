@@ -111,7 +111,8 @@ with a message and leaves it as it is.
   `tools/chelper.py debug`, which gives the solution its input; elsewhere on the solution itself.
   A generated test, one the part `extra_tests` makes, is debugged from the Testing view: Debug on "Extra
   test N", which is there once a run has reported it. The tester runs that test first and leaves it
-  (`extra.in` in the directory of that Debug), and the solution reads it under the debugger; it needs a
+  (`extra.in` in the directory of that Debug), and the solution reads it under the debugger (a run twice task
+  is debugged run by run on it, each run reading what it was sent, as on a stored test); it needs a
   tester that knows `CHELPER_EXTRA_TESTS` (**Update Project Files** in a project that was set up before), and
   a solution that is debugged by itself: not a Rust task whose tester is a library, where a message says so.
   The test is made anew by its number, so the program that makes the tests is to print the same test for the

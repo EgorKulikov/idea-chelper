@@ -109,7 +109,9 @@ export class Testing implements vscode.Disposable {
         this.profiles = {
             run: this.controller.createRunProfile('Run', vscode.TestRunProfileKind.Run, (request, token) => this.run(request, token), true),
             debug: this.controller.createRunProfile('Debug', vscode.TestRunProfileKind.Debug, async request => {
-                const [task, test] = (request.include?.[0]?.id ?? '').split('/');
+                // (the task, and all that comes after it: what a run reported a test as may have a `/` in it)
+                const id = request.include?.[0]?.id ?? '';
+                const [task, test] = id.includes('/') ? [id.slice(0, id.indexOf('/')), id.slice(id.indexOf('/') + 1)] : [id, undefined];
                 if (task) {
                     // (a generated test, which a run has reported, is debugged by its number: there is no file
                     // of it; and no stored test is called so: an item of one has its file)

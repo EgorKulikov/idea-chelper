@@ -3716,11 +3716,23 @@ def run_extra(task):
             except OSError:
                 pass
 
+    # (The tests that were asked for by their numbers are the ones that failed then, each where a test of its
+    # number would be: they are run again as the ones that failed.)
+    asked = []
+    for entry in names_from("CHELPER_EXTRA_TESTS"):
+        if entry.isascii() and entry.isdigit() and (entry.lstrip("0") or "0") not in asked:
+            asked.append(entry.lstrip("0") or "0")
+
     def broken(problem):
         # a test that cannot be made is a failed test, so that it is seen
-        ide_message("testStarted", name=test_set)
-        ide_message("testFailed", name=test_set, message=problem)
-        ide_message("testFinished", name=test_set)
+        if not asked:
+            ide_message("testStarted", name=test_set)
+            ide_message("testFailed", name=test_set, message=problem)
+            ide_message("testFinished", name=test_set)
+        for number in asked:
+            ide_message("testStarted", name="Extra test " + number, locationHint="chelper-extra://%s/%s" % (task.name, number))
+            ide_message("testFailed", name="Extra test " + number, message=problem)
+            ide_message("testFinished", name="Extra test " + number)
         say(RED, problem, DEF)
         ide_message("testSuiteFinished", name=test_set)
         return False
@@ -3752,8 +3764,8 @@ def run_extra(task):
             plain = entry.lstrip("0") if digits else entry
             if digits and plain and len(plain) <= 18 and 1 <= int(plain) <= count:
                 numbers.append(int(plain))
-            elif (plain if digits and plain else entry) not in missing:
-                missing.append(plain if digits and plain else entry)
+            elif ((plain or "0") if digits else entry) not in missing:
+                missing.append((plain or "0") if digits else entry)
         numbers = sorted(set(numbers))
         for entry in missing:
             absent = "there is no generated test %s: extra_tests.py has %d" % (entry, count)
@@ -3839,7 +3851,15 @@ def run_tests(task):
     # are chosen, by their numbers, and then the stored ones are only those that are named.
     # (none of them where none is chosen; ones that are chosen of a task that has none are tests that failed)
     extra = names_from("CHELPER_EXTRA_TESTS") if "CHELPER_EXTRA_TESTS" in os.environ else None
-    passed = (extra is not None and "CHELPER_TESTS" not in os.environ) or run_stored(task)
+    # (An empty list of names with them is no stored test, and not all of them.)
+    passed = (extra is not None and not names_from("CHELPER_TESTS")) or run_stored(task)
+    if extra is not None and os.environ.get("CHELPER_RUN_INPUTS") and "CHELPER_STRESS" not in os.environ:
+        # (what a run before this one left there of a generated test is not this run's, whatever comes of it)
+        for name in ("extra.in", "extra.ans"):
+            try:
+                (Path(os.environ["CHELPER_RUN_INPUTS"]) / name).unlink()
+            except OSError:
+                pass
     if extra if extra is not None else ("CHELPER_TESTS" not in os.environ and task.extra_tests):
         passed = run_extra(task) and passed
     return passed

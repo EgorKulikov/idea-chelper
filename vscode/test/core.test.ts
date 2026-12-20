@@ -496,7 +496,9 @@ test('C++: a task, its names, its commands, archive and restore', () => {
     assert.deepEqual(testerEnvironment(workspace, 'a_sum', {}), { CHELPER_TEAMCITY: '1', CHELPER_SKIP_TESTS: '2' });
     assert.deepEqual(testerEnvironment(workspace, 'a_sum', { tests: ['1', '_2'] }), { CHELPER_TEAMCITY: '1', CHELPER_TESTS: '1,_2' });
     // (generated tests are told by their numbers, and with them only the stored ones that are named)
-    assert.deepEqual(testerEnvironment(workspace, 'a_sum', { extra: [3] }), { CHELPER_TEAMCITY: '1', CHELPER_EXTRA_TESTS: '3' });
+    assert.deepEqual(testerEnvironment(workspace, 'a_sum', { extra: [3] }), { CHELPER_TEAMCITY: '1', CHELPER_EXTRA_TESTS: '3', CHELPER_TESTS: '' });
+    // (none of them is none of them, and no stored test with that: not everything)
+    assert.deepEqual(testerEnvironment(workspace, 'a_sum', { extra: [] }), { CHELPER_TEAMCITY: '1', CHELPER_EXTRA_TESTS: '', CHELPER_TESTS: '' });
     assert.deepEqual(testerEnvironment(workspace, 'a_sum', { extra: [3, 1], tests: ['2'] }), { CHELPER_TEAMCITY: '1', CHELPER_EXTRA_TESTS: '3,1', CHELPER_TESTS: '2' });
     assert.deepEqual(testerEnvironment(workspace, 'a_sum', { stress: true, report: false }), { CHELPER_STRESS: '1' });
     // a task that is run whole is run as it is; with a test left out, what is left is named, less what is switched off
@@ -709,7 +711,7 @@ test('the runs of a run twice task are debugged one after the other', async () =
     // an item that a run reported is a generated test by what it is called, with the number it has there
     assert.deepEqual(['Extra test 3', 'Extra test 12', 'Extra test 0', 'Extra test x', 'Extra test 03', 'Extra tests', 'Test 3', 'Extra test'].map(generatedItem),
         [3, 12, null, null, null, undefined, undefined, undefined]);
-    assert.deepEqual(testerEnvironment(cpp, 'a', { extra: [] }), testerEnvironment(cpp, 'a', {}));
+    assert.deepEqual(['Extra test 123456789012345', 'Extra test 1234567890123456'].map(generatedItem), [123456789012345, null]);
 });
 
 test('how a task is debugged', () => {

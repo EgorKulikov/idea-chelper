@@ -268,7 +268,13 @@ class CppTaskTest : JavaCodeInsightFixtureTestCase() {
         assertFalse(run(mapOf("CHELPER_TEAMCITY" to "1", "CHELPER_TESTS" to "1")).contains("Extra test"))
         // one of them is run by its number, with no stored test, or with the stored tests that are named
         val one = run(mapOf("CHELPER_TEAMCITY" to "1", "CHELPER_EXTRA_TESTS" to "2"))
-        assertTrue(one, one.contains("name='Extra test 2'") && !one.contains("name='Extra test 1'") && !one.contains("name='Test 1'"))
+        assertTrue(one, one.contains("name='Extra test 2'") && !one.contains("name='Extra test 1'") && !one.contains("name='Extra test 3'") &&
+            !one.contains("name='Test 1'"))
+        // (a number is one however many noughts are before it; none of them chosen, and no stored test named, nothing is run)
+        val padded = run(mapOf("CHELPER_TEAMCITY" to "1", "CHELPER_EXTRA_TESTS" to "003"))
+        assertTrue(padded, padded.contains("testStarted name='Extra test 3' locationHint='chelper-extra://a_sum/3']") && !padded.contains("name='Extra test 1'"))
+        val nothing = run(mapOf("CHELPER_TEAMCITY" to "1", "CHELPER_EXTRA_TESTS" to ""))
+        assertTrue(nothing, !nothing.contains("testStarted"))
         File(root, "tasks/a_sum/tests/2.in").writeText("1\n7 8\n")
         File(root, "tasks/a_sum/tests/2.ans").writeText("15\n")
         try {
@@ -295,6 +301,8 @@ class CppTaskTest : JavaCodeInsightFixtureTestCase() {
             missing.contains("testFinished name='Extra test 2'") && !missing.contains("name='Extra test 1'"))
         assertEquals(missing, listOf(1, 1, 1), listOf("testFailed name='Extra test 7'", "testFailed name='Extra test x'", "testFailed name='Extra test 0'")
             .map { missing.split(it).size - 1 })
+        assertTrue(missing, missing.contains("testStarted name='Extra test 0' locationHint='chelper-extra://a_sum/0']") &&
+            missing.contains("testStarted name='Extra test x']"))
         assertEquals("extra/7", net.egork.chelper.rust.RustTaskConfiguration.failedTests(listOf("chelper-extra://a_sum/7")))
         // and is left for a debugger where it is told: a generated test is no file otherwise
         assertFalse(File(root, "kept_extra").exists())

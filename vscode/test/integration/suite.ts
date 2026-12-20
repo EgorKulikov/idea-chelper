@@ -410,10 +410,12 @@ export async function run(): Promise<void> {
         // the refused posts would be there too
         const after = 'after_the_refused';
         assert.equal(await post(port, 'json\n' + JSON.stringify({ ...scenario.task, name: 'After the refused', url: '' })), 200);
-        // (what is there instead is said: it has failed once on macOS, with nothing to tell why)
+        // (it is looked for among the editors that are shown, not as the one with the focus: on macOS the
+        // output of the debugger's extension has had the focus at this moment, and the step failed with the
+        // task made)
         await until('the solution of the task that was posted after the refused ones is open',
-            () => vscode.window.activeTextEditor?.document.uri.fsPath === mainOf(after)).catch(error => {
-            throw new Error(`${error.message}: the editor has ${vscode.window.activeTextEditor?.document.uri.fsPath}, ` +
+            () => vscode.window.visibleTextEditors.some(editor => editor.document.uri.fsPath === mainOf(after))).catch(error => {
+            throw new Error(`${error.message}: the editors have ${vscode.window.visibleTextEditors.map(editor => editor.document.uri.fsPath)}, ` +
                 `the tasks are ${fs.readdirSync(tasksDirectory)}`);
         });
         assert.deepEqual(fs.readdirSync(tasksDirectory).sort(), [task, after].sort(), 'the tasks of the project: no task came of a refused post');

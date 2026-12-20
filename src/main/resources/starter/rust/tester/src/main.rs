@@ -77,10 +77,12 @@
 //
 // What the IDE asks for comes through the environment:
 //     CHELPER_TEAMCITY    tests are also reported as TeamCity service messages (a test tree)
-//     CHELPER_TESTS       the names of the tests to run, comma separated; all without it
+//     CHELPER_TESTS       the names of the tests to run, comma separated; all without it (and
+//                         without CHELPER_EXTRA_TESTS)
 //     CHELPER_SKIP_TESTS  the names of the tests that are switched off
 //     CHELPER_EXTRA_TESTS the numbers of the generated tests to run, comma separated, and no others:
-//                         the stored tests are then only those CHELPER_TESTS names. A debugger is
+//                         the stored tests are then only those CHELPER_TESTS names, and a number
+//                         there is no test of is a test that failed. A debugger is
 //                         given a generated test so: with CHELPER_RUN_INPUTS the test is left in
 //                         that directory as extra.in, with its answer, if it has one, as extra.ans
 //     CHELPER_STRESS      generate tests until one fails, and keep that one as a test

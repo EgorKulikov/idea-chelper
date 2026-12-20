@@ -293,9 +293,10 @@ class RustTaskConfiguration(project: Project, factory: ConfigurationFactory, nam
         if (!stress && hasExtra(tests) && (!RustDebugRunner.leavesExtra(workspace) ||
                 workspace.language == Language.RUST && !workspace.processTester)) {
             // (a tester that does not know of it would run every test of the task, and say nothing)
-            throw ExecutionException("A generated test is run by itself by a tester that is a program and knows CHELPER_EXTRA_TESTS: " +
-                "the tester of this project is a library, is older than this plugin, or was changed. " +
-                "Tools | CHelper | Update Project Files brings one that is older up to date.")
+            throw ExecutionException(if (workspace.language == Language.RUST && !workspace.processTester)
+                "A generated test is run by itself by a tester that is a program: the tester of this project is a library, which runs them with the task."
+            else "A generated test is run by itself by a tester that knows CHELPER_EXTRA_TESTS: the tester of this project is older " +
+                "than this plugin, or was changed. Tools | CHelper | Update Project Files brings one that is older up to date.")
         }
         val variables = LinkedHashMap(testerEnvironment(workspace, tests, stress, built?.programs))
         if (workspace.language == Language.RUST && built == null) {
@@ -436,7 +437,8 @@ class RustTaskConfiguration(project: Project, factory: ConfigurationFactory, nam
             return action
         }
 
-        private fun names(tests: List<AbstractTestProxy>): String = failedTests(tests.filter { it.isLeaf }.map { it.locationUrl })
+        private fun names(tests: List<AbstractTestProxy>): String =
+            tests.filter { it.isLeaf }.mapNotNull { failedTest(it.locationUrl, it.name, it.parent?.name) }.distinct().joinToString(",")
     }
 
     /**
@@ -609,6 +611,16 @@ class RustTaskConfiguration(project: Project, factory: ConfigurationFactory, nam
         fun failedTests(locations: List<String?>): String =
             locations.mapNotNull { testAt(it)?.second }.distinct().joinToString(",")
 
+        /**
+         * A failed test of the tree as a configuration names it: by where it is said to be, or, where that is
+         * not said, a generated one by what it is called among the tests that are made, "Extra test <entry>".
+         * That is how a tester that is older reports all of them, and any tester one whose number is none: it
+         * is asked for again as it was, and the run says what is wrong with it.
+         */
+        fun failedTest(location: String?, name: String?, suite: String?): String? =
+            testAt(location)?.second ?: name?.takeIf { location == null && suite == "Extra tests" }
+                ?.let { Regex("Extra test ([^,]+)").matchEntire(it) }?.groupValues?.get(1)?.trim()?.takeIf { it.isNotEmpty() }?.let { "extra/$it" }
+
         /** Set on the execution environment of a run started by Stress Test. */
         val STRESS: com.intellij.openapi.util.Key<Boolean> = com.intellij.openapi.util.Key.create("chelper.rust.stress")
     }
@@ -621,32 +633,26 @@ class RustSingleTestProducer : LazyRunConfigurationProducer<RustTaskConfiguratio
     private fun testOf(context: ConfigurationContext): Pair<String, String>? {
         // A generated test is no file: it is known by what the test tree has of it. (A stored one is known
         // by its file, as it is where it is not the tree that it is run from.)
-        val reported = try {
-            AbstractTestProxy.DATA_KEY.getData(context.dataContext)?.locationUrl
+        val proxy = try {
+            AbstractTestProxy.DATA_KEY.getData(context.dataContext)
         } catch (e: com.intellij.openapi.progress.ProcessCanceledException) {
             throw e
         } catch (e: Exception) {
             null
         }
-        val generated = RustTaskConfiguration.testAt(reported)
+        val generated = RustTaskConfiguration.testAt(proxy?.locationUrl)
             ?.takeIf { RustTaskConfiguration.extraEntry(it.second) != null }
         if (generated != null) {
             return generated.takeIf { RustWorkspace.of(context.project)?.isKnownTask(it.first) == true }
         }
         // (a tester that is older says no more of a generated test than what it is called, among the tests
         // that are made: it is of the task whose run this is, and running it says what the tester lacks)
-        val named = try {
-            AbstractTestProxy.DATA_KEY.getData(context.dataContext)?.takeIf { it.locationUrl == null && it.parent?.name == "Extra tests" }
-                ?.name?.let { Regex("Extra test ([1-9][0-9]{0,8})").matchEntire(it) }?.groupValues?.get(1)
-        } catch (e: com.intellij.openapi.progress.ProcessCanceledException) {
-            throw e
-        } catch (e: Exception) {
-            null
-        }
+        val named = proxy?.takeIf { it.locationUrl == null }?.let { RustTaskConfiguration.failedTest(null, it.name, it.parent?.name) }
+            ?.takeIf { RustTaskConfiguration.extraNumber(it) != null }
         if (named != null) {
             val of = (context.getOriginalConfiguration(RustTaskConfigurationType.instance()) as? RustTaskConfiguration)?.taskName
             if (of != null && RustWorkspace.of(context.project)?.isKnownTask(of) == true) {
-                return of to "extra/$named"
+                return of to named
             }
         }
         val file = context.location?.virtualFile ?: return null

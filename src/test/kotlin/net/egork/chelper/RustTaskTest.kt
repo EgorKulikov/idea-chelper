@@ -1431,6 +1431,23 @@ class RustTaskTest : JavaCodeInsightFixtureTestCase() {
         assertEquals("b_second" to "extra/0", RustTaskConfiguration.testAt("chelper-extra://b_second/0"))
         assertEquals("b_second" to "extra/99999999999", RustTaskConfiguration.testAt("chelper-extra://b_second/99999999999"))
         assertNull(RustTaskConfiguration.testAt("chelper-extra://b_second/x"))
+        // A failed test that is not said to be anywhere is a generated one by what it is called among the
+        // tests that are made: so a tester that is older reports them all, and any tester what is no number.
+        assertEquals(listOf("extra/3", "extra/x", "extra/3", "2", null, null, null),
+            listOf(Triple(null, "Extra test 3", "Extra tests"), Triple(null, "Extra test x", "Extra tests"),
+                Triple("chelper-extra://b_second/3", "anything", null), Triple("chelper-rust://b_second/2", "Extra test 9", "Extra tests"),
+                Triple(null, "Extra test 3", "Sample tests"), Triple(null, "Extra tests", "Extra tests"), Triple(null, "Test 3", "Extra tests"))
+                .map { RustTaskConfiguration.failedTest(it.first, it.second, it.third) })
+        // (a generated test is run by itself by a tester that is a program: the one of this project is a library)
+        val whole = RustSupport.configuration(project, "b_second", false).configuration as RustTaskConfiguration
+        assertFalse(RustWorkspace.of(project)!!.processTester)
+        try {
+            whole.runCommand(RustWorkspace.of(project)!!, "extra/3", false, null)
+            fail("a tester that is a library was asked for a generated test by itself")
+        } catch (e: com.intellij.execution.ExecutionException) {
+            assertTrue(e.message, e.message!!.contains("is a library"))
+        }
+        whole.runCommand(RustWorkspace.of(project)!!, "2", false, null)
         // what is written for a number and is none is a generated test all the same, which the tester says there is none of
         assertEquals(listOf("3", "0", "x", "", null, null), listOf("extra/3", "extra/0", "extra/x", "extra/", "extra", "3").map { RustTaskConfiguration.extraEntry(it) })
         assertEquals(listOf(3, null, null, null, null), listOf("extra/3", "extra/0", "extra/+3", "extra/99999999999", "extra/x").map { RustTaskConfiguration.extraNumber(it) })

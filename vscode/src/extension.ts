@@ -916,6 +916,13 @@ async function debug(task?: string, test?: string | null, anyway = false, extra?
             test = tasks.testNames(workspace, task).find(name => !skipped.includes(name)) ?? null;
         }
         twice = test !== null && alone && tasks.interaction(workspace, named).interaction === 'RUN_TWICE';
+        // (said before anything is built for it)
+        if (extra !== undefined && (!leavesExtra(workspace) || (twice && !leavesRuns(workspace)))) {
+            notDebugged(`${named} is not debugged on a generated test: the tester of the project is older than this extension, ` +
+                'or was changed, and does not leave such a test for a debugger. CHelper: Update Project Files (Tester, Templates) brings one that is older up to date.');
+            backOut();
+            return false;
+        }
     } catch (error) {
         backOut();
         throw error;
@@ -954,11 +961,6 @@ async function debug(task?: string, test?: string | null, anyway = false, extra?
                 vscode.window.showErrorMessage(`${named} could not be built`);
                 return null;
             }
-        }
-        if (extra !== undefined && (!leavesExtra(workspace) || (twice && !leavesRuns(workspace)))) {
-            notDebugged(`${named} is not debugged on a generated test: the tester of the project is older than this extension, ` +
-                'or was changed, and does not leave such a test for a debugger. CHelper: Update Project Files (Tester, Templates) brings one that is older up to date.');
-            return null;
         }
         if (!twice && extra === undefined) {
             return {};
@@ -1028,6 +1030,11 @@ async function debug(task?: string, test?: string | null, anyway = false, extra?
             // A generated test of a task that is not run twice is read as it is, in the one session, whatever
             // its interactor was sent: as a stored one is.
             const numbered = made === null || made === 'runs';
+            if (made === 'test' && !fs.existsSync(recorded.whole!.replace(/\.in$/, '.ans')) && /brute\S* failed/.test(plain(recorded.text))) {
+                // (the test is there, and its answer is not: why is in what the run printed)
+                vscode.window.showWarningMessage(`The slow solution of ${named} failed on extra test ${extra}, which has no answer for it: ` +
+                    'the solution is debugged on it all the same.' + printed());
+            }
             if (extra !== undefined && recorded.whole !== undefined) {
                 // (a generated test is no file of the task: where it is, with its answer if it has one, is told)
                 output.appendLine(`Extra test ${extra} of ${named} is debugged: the test is ${recorded.whole}` +
@@ -1094,7 +1101,9 @@ async function debug(task?: string, test?: string | null, anyway = false, extra?
 const notDebuggedSaid: string[] = [];
 
 function notDebugged(message: string): void {
+    // (the last of them: nobody reads a long history)
     notDebuggedSaid.push(message);
+    notDebuggedSaid.splice(0, Math.max(0, notDebuggedSaid.length - 20));
     vscode.window.showWarningMessage(message);
 }
 

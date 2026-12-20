@@ -110,7 +110,7 @@ with a message and leaves it as it is.
   another kind. On Windows the debugger of a Python task is started on the tool of the project,
   `tools/chelper.py debug`, which gives the solution its input; elsewhere on the solution itself.
   A generated test, one the part `extra_tests` makes, is debugged from the Testing view: Debug on "Extra
-  test N", which is there once a run has reported it. The tester runs that test first and leaves it
+  test N", which is there once a run has reported it, until the next run of the task that does not run them. The tester runs that test first and leaves it
   (`extra.in` in the directory of that Debug), and the solution reads it under the debugger (a run twice task
   is debugged run by run on it, each run reading what it was sent, as on a stored test); it needs a
   tester that knows `CHELPER_EXTRA_TESTS` (**Update Project Files** in a project that was set up before), and

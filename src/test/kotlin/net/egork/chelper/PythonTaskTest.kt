@@ -543,6 +543,14 @@ class PythonTaskTest : JavaCodeInsightFixtureTestCase() {
             generator.writeText(makes)
             File(root, "kept_extra").deleteRecursively()
         }
+        // (one that does not say how many tests it has makes none: the ones that were asked for failed, each where it would be)
+        generator.writeText("print('2oops')\n")
+        val uncounted = run(mapOf("CHELPER_TEAMCITY" to "1", "CHELPER_EXTRA_TESTS" to "2,x,1"), false)
+        generator.writeText(makes)
+        assertTrue(uncounted, uncounted.contains("it did not print a number") &&
+            uncounted.contains("testStarted name='Extra test 2' locationHint='chelper-extra://a_sum/2']") &&
+            uncounted.contains("testStarted name='Extra test 1' locationHint='chelper-extra://a_sum/1']") &&
+            uncounted.contains("testStarted name='Extra test x']") && !uncounted.contains("testStarted name='Extra tests']"))
         File(root, "tasks/a_sum/extra_tests.py").delete()
         // asked for a generated test, a task that has no program that makes them has a test that failed
         val partless = run(mapOf("CHELPER_TEAMCITY" to "1", "CHELPER_EXTRA_TESTS" to "1"), false)

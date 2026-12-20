@@ -52,10 +52,12 @@
 //
 // What the IDE asks for comes through the environment:
 //     CHELPER_TEAMCITY    tests are also reported as TeamCity service messages (a test tree)
-//     CHELPER_TESTS       the names of the tests to run, comma separated; all without it
+//     CHELPER_TESTS       the names of the tests to run, comma separated; all without it (and
+//                         without CHELPER_EXTRA_TESTS)
 //     CHELPER_SKIP_TESTS  the names of the tests that are switched off
 //     CHELPER_EXTRA_TESTS the numbers of the generated tests to run, comma separated, and no others:
-//                         the stored tests are then only those CHELPER_TESTS names. A debugger is
+//                         the stored tests are then only those CHELPER_TESTS names, and a number
+//                         there is no test of is a test that failed. A debugger is
 //                         given a generated test so: with CHELPER_RUN_INPUTS the test is left in
 //                         that directory as extra.in, with its answer, if it has one, as extra.ans
 //     CHELPER_RUN_INPUTS  a directory, from where the tester is started: what an interactor sent
@@ -3983,13 +3985,6 @@ static bool run_extra(const Task& task) {
         std::cout << LINE << "\n" << BLUE << "Test set: " << set << DEF << std::endl;
     }
     ide_message("testSuiteStarted", {{"name", set}});
-    if (const char* directory = std::getenv("CHELPER_RUN_INPUTS");
-            directory != nullptr && *directory != 0 && !has_environment("CHELPER_STRESS")) {
-        // (what a run before this one left there of a generated test is not this run's, whatever comes of it)
-        std::error_code gone;
-        fs::remove(fs::path(directory) / "extra.in", gone);
-        fs::remove(fs::path(directory) / "extra.ans", gone);
-    }
     int total = 0, failed = 0;
     long long max_time = 0;
     auto finish = [&](const std::string& problem) {
@@ -4007,15 +4002,20 @@ static bool run_extra(const Task& task) {
     // (The tests that were asked for by their numbers are the ones that failed then, each where a test of its
     // number would be: they are run again as the ones that failed.)
     std::vector<std::string> asked;
+    const auto all_digits = [](const std::string& text) {
+        return !text.empty() && std::all_of(text.begin(), text.end(), [](unsigned char digit) { return digit >= '0' && digit <= '9'; });
+    };
     for (const std::string& entry : names_from("CHELPER_EXTRA_TESTS")) {
-        if (!entry.empty() && std::all_of(entry.begin(), entry.end(), [](unsigned char digit) { return digit >= '0' && digit <= '9'; })) {
-            std::string plain = entry.substr(std::min(entry.find_first_not_of('0'), entry.size()));
+        // (also what was written for a number and is none: it is no test, said without a place)
+        std::string plain = entry;
+        if (all_digits(entry)) {
+            plain = entry.substr(std::min(entry.find_first_not_of('0'), entry.size()));
             if (plain.empty()) {
                 plain = "0";
             }
-            if (std::find(asked.begin(), asked.end(), plain) == asked.end()) {
-                asked.push_back(plain);
-            }
+        }
+        if (std::find(asked.begin(), asked.end(), plain) == asked.end()) {
+            asked.push_back(plain);
         }
     }
     auto broken = [&](const std::string& name, const std::string& problem) {
@@ -4025,7 +4025,11 @@ static bool run_extra(const Task& task) {
             ide_message("testFinished", {{"name", name}});
         }
         for (const std::string& number : asked) {
-            ide_message("testStarted", {{"name", "Extra test " + number}, {"locationHint", "chelper-extra://" + task.name + "/" + number}});
+            if (all_digits(number)) {
+                ide_message("testStarted", {{"name", "Extra test " + number}, {"locationHint", "chelper-extra://" + task.name + "/" + number}});
+            } else {
+                ide_message("testStarted", {{"name", "Extra test " + number}});
+            }
             ide_message("testFailed", {{"name", "Extra test " + number}, {"message", problem}});
             ide_message("testFinished", {{"name", "Extra test " + number}});
         }
@@ -4045,7 +4049,14 @@ static bool run_extra(const Task& task) {
     long long count = 0;
     if (problem.empty()) {
         try {
-            count = std::stoll(read_file(count_file).value_or(""));
+            // (a number and nothing else, as the other testers take it)
+            std::string said = read_file(count_file).value_or("");
+            said.erase(0, said.find_first_not_of(" \t\r\n"));
+            said.erase(said.find_last_not_of(" \t\r\n") + 1);
+            if (!all_digits(said) || said.size() > 18) {
+                throw std::invalid_argument(said);
+            }
+            count = std::stoll(said);
         } catch (...) {
             problem = "it did not print a number";
         }
@@ -4266,6 +4277,9 @@ static int run(int argc, char** argv) {
     }
     if (extra ? !names_from("CHELPER_EXTRA_TESTS").empty() : !has_environment("CHELPER_TESTS") && !task.extra_tests.empty()) {
         passed = run_extra(task) && passed;
+    } else if (extra && names_from("CHELPER_TESTS").empty()) {
+        std::lock_guard<std::mutex> lock(print_mutex);
+        std::cout << BLUE << "No test is chosen: none is run" << DEF << std::endl;
     }
     return passed ? 0 : 1;
 }

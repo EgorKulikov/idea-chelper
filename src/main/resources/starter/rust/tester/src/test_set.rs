@@ -66,6 +66,8 @@ pub fn run_tests(task: &mut Task, request: &Request) -> bool {
     let chosen = request.extra.as_deref();
     if chosen.is_some_and(|chosen| !chosen.is_empty()) || chosen.is_none() && request.tests.is_none() && task.extra_tests.is_some() {
         passed = run_extra(task, chosen) && passed;
+    } else if chosen.is_some() && request.tests.as_ref().is_none_or(|names| names.is_empty()) {
+        say(format!("{BLUE}No test is chosen: none is run{DEF}"));
     }
     passed
 }
@@ -495,11 +497,6 @@ fn stress_test(worker: &mut Task, number: u64) -> Option<Failed> {
 /// @param chosen the numbers of the ones to run, all without it
 fn run_extra(task: &mut Task, chosen: Option<&[String]>) -> bool {
     let set = "Extra tests";
-    if let Some(directory) = crate::task::record_directory() {
-        // (what a run before this one left there of a generated test is not this run's, whatever comes of it)
-        let _ = std::fs::remove_file(directory.join("extra.in"));
-        let _ = std::fs::remove_file(directory.join("extra.ans"));
-    }
     say(format!("{LINE}\n{BLUE}Test set: {set}{DEF}"));
     ide_message("testSuiteStarted", &[("name", set)]);
     // a test that cannot be made is a failed test, so that it is seen
@@ -507,12 +504,15 @@ fn run_extra(task: &mut Task, chosen: Option<&[String]>) -> bool {
     // its number would be: they are run again as the ones that failed.)
     let mut asked: Vec<String> = Vec::new();
     for entry in chosen.unwrap_or_default() {
-        if !entry.is_empty() && entry.bytes().all(|digit| digit.is_ascii_digit()) {
+        // (also what was written for a number and is none: it is no test, said without a place)
+        let plain = if !entry.is_empty() && entry.bytes().all(|digit| digit.is_ascii_digit()) {
             let plain = entry.trim_start_matches('0');
-            let plain = if plain.is_empty() { "0".to_string() } else { plain.to_string() };
-            if !asked.contains(&plain) {
-                asked.push(plain);
-            }
+            if plain.is_empty() { "0".to_string() } else { plain.to_string() }
+        } else {
+            entry.clone()
+        };
+        if !asked.contains(&plain) {
+            asked.push(plain);
         }
     }
     let of = task.name.clone();
@@ -525,7 +525,11 @@ fn run_extra(task: &mut Task, chosen: Option<&[String]>) -> bool {
         for number in &asked {
             let ide_name = format!("Extra test {number}");
             let location = format!("chelper-extra://{of}/{number}");
-            ide_message("testStarted", &[("name", &ide_name), ("locationHint", &location)]);
+            if number.bytes().all(|digit| digit.is_ascii_digit()) {
+                ide_message("testStarted", &[("name", &ide_name), ("locationHint", &location)]);
+            } else {
+                ide_message("testStarted", &[("name", &ide_name)]);
+            }
             ide_message("testFailed", &[("name", &ide_name), ("message", &problem)]);
             ide_message("testFinished", &[("name", &ide_name)]);
         }

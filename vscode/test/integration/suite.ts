@@ -1483,6 +1483,43 @@ export async function run(): Promise<void> {
                         if (answered !== undefined && typeof one.out === 'string') {
                             assert.ok(answered.replace(/\r/g, '').includes(one.out.trim()), `${what}: what ${names[runs.length - 1]} printed: ${JSON.stringify(answered)}`);
                         }
+                        if (runs.length > 1 && one.name === 'run twice') {
+                            // A test that a program of the task makes, here the one that is in the file, is
+                            // debugged run by run as a stored one is: a session for every run, each reading
+                            // what the run before the debugger left of what it was sent.
+                            const generator = tasks.createPart(workspace, name, 'extra_tests');
+                            const literal = JSON.stringify(read(path.join(tests, '1' + workspace.settings.inputExtension)));
+                            fs.writeFileSync(generator, id === 'python'
+                                ? `import sys\nif len(sys.argv) < 2:\n    print(1)\nelse:\n    sys.stdout.write(${literal})\n`
+                                : id === 'cpp'
+                                    ? `#include <iostream>\nint main(int argc, char**) {\n    if (argc < 2) {\n        std::cout << 1 << std::endl;\n        return 0;\n    }\n    std::cout << ${literal};\n}\n`
+                                    : `fn main() {\n    match std::env::args().nth(1) {\n        None => println!("1"),\n        Some(_) => print!("{}", ${literal}),\n    }\n}\n`);
+                            try {
+                                await api.runProfile('run', [name], []);
+                                assert.ok(api.tests().includes(`${name}/:Extra test 1`), `${what}: the generated test is in the view: ${api.tests().join(', ')}`);
+                                started = [];
+                                ended = [];
+                                order = [];
+                                codes = {};
+                                await api.runProfile('debug', [`${name}/:Extra test 1`], []);
+                                await until(`${what}: a session for every run of the generated test has ended${said()}`, () => ended.length >= runs.length, 10 * MINUTE);
+                                assert.deepEqual(order, names.flatMap(session => [`start ${session}`, `end ${session}`]), `${what}: the sessions of the generated test, one after the other`);
+                                runs.forEach((sent, index) => {
+                                    const session = started.find(candidate => called(candidate) === names[index]);
+                                    const file = /"((?:[^"\\]|\\.)*extra\.[0-9]+\.in)"/.exec(JSON.stringify(session?.configuration));
+                                    assert.ok(file && JSON.parse(`"${file[1]}"`).endsWith(`extra.${index + 1}.in`),
+                                        `${what}: ${names[index]} reads what run ${index + 1} of the generated test was sent: ${JSON.stringify(session?.configuration)}`);
+                                    assert.equal(read(JSON.parse(`"${file[1]}"`)), sent, `${what}: what run ${index + 1} of the generated test was sent`);
+                                    assert.equal(codes[names[index]], 0, `${what}: ${names[index]} ends well on the generated test${said()}`);
+                                });
+                            } finally {
+                                fs.rmSync(generator, { force: true });
+                            }
+                            started = [];
+                            ended = [];
+                            order = [];
+                            codes = {};
+                        }
                         if (runs.length > 1) {
                             // A project whose tester is older than this leaves nothing of the runs, and is not
                             // asked to: the solution is debugged as it was, in one session, reading the test.

@@ -69,7 +69,9 @@ class RustDebugRunner : ProgramRunner<RunnerSettings> {
             warn(configuration.project, com.intellij.openapi.util.text.StringUtil.escapeXmlEntities(configuration.taskName) +
                 " is not debugged on a generated test: " + (if (library) "the tester of this project is a library, with which a task is debugged whole."
                 else com.intellij.openapi.util.text.StringUtil.escapeXmlEntities(
-                    if (entry.isEmpty()) "extra/ names none, it is extra/ and the number of the test." else "$entry is not the number of one.")))
+                    if (entry.isEmpty()) "extra/ names none, it is extra/ and the number of the test."
+                    else if (entry.all { it in '0'..'9' } && entry.trimStart('0').isNotEmpty()) "$entry is too large a number for a debugger here (the largest is ${Int.MAX_VALUE})."
+                    else "$entry is not the number of one.")))
             return
         }
         val test = if (generated != null) GENERATED
@@ -235,6 +237,10 @@ class RustDebugRunner : ProgramRunner<RunnerSettings> {
                             warn(project, "The run of $shown that comes before the debugger left nothing of what its runs read" +
                                 (if (recorded.exitCode != 0) " (it ended with ${recorded.exitCode})" else "") +
                                 ": the solution is debugged reading the test as it is." + printed)
+                        }
+                        if (made == OfGenerated.TEST && recorded.answer == null && Regex("brute\\S* failed").containsMatchIn(recorded.text)) {
+                            // (the test is there, and its answer is not: why is in what the run printed)
+                            warn(project, "The slow solution of $named failed on that test, which has no answer for it: the solution is debugged on it all the same." + printed)
                         }
                         asItIs(left, whole)
                     }

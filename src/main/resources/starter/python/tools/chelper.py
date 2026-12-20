@@ -66,9 +66,11 @@ tells who that is.
 
 What the IDE asks for comes through the environment:
     CHELPER_TEAMCITY    tests are also reported as TeamCity service messages (a test tree)
-    CHELPER_TESTS       the names of the tests to run, comma separated; all without it
+    CHELPER_TESTS       the names of the tests to run, comma separated; all without it (and without
+                        CHELPER_EXTRA_TESTS)
     CHELPER_EXTRA_TESTS the numbers of the generated tests to run, comma separated, and no others: the
-                        stored tests are then only those CHELPER_TESTS names. A debugger is given a
+                        stored tests are then only those CHELPER_TESTS names, and a number there is no
+                        test of is a test that failed. A debugger is given a
                         generated test so: with CHELPER_RUN_INPUTS the test is left in that directory
                         as extra.in, with its answer, if it has one, as extra.ans
     CHELPER_SKIP_TESTS  the names of the tests that are switched off
@@ -3708,20 +3710,15 @@ def run_extra(task):
     ide_message("testSuiteStarted", name=test_set)
     recording = Path(os.environ["CHELPER_RUN_INPUTS"]) if os.environ.get("CHELPER_RUN_INPUTS") and "CHELPER_STRESS" not in os.environ \
         else None
-    if recording:
-        # (what a run before this one left there of a generated test is not this run's, whatever comes of it)
-        for name in ("extra.in", "extra.ans"):
-            try:
-                (recording / name).unlink()
-            except OSError:
-                pass
 
     # (The tests that were asked for by their numbers are the ones that failed then, each where a test of its
     # number would be: they are run again as the ones that failed.)
     asked = []
     for entry in names_from("CHELPER_EXTRA_TESTS"):
-        if entry.isascii() and entry.isdigit() and (entry.lstrip("0") or "0") not in asked:
-            asked.append(entry.lstrip("0") or "0")
+        # (also what was written for a number and is none: it is no test, said without a place)
+        plain = (entry.lstrip("0") or "0") if entry.isascii() and entry.isdigit() else entry
+        if plain not in asked:
+            asked.append(plain)
 
     def broken(problem):
         # a test that cannot be made is a failed test, so that it is seen
@@ -3730,7 +3727,10 @@ def run_extra(task):
             ide_message("testFailed", name=test_set, message=problem)
             ide_message("testFinished", name=test_set)
         for number in asked:
-            ide_message("testStarted", name="Extra test " + number, locationHint="chelper-extra://%s/%s" % (task.name, number))
+            if number.isascii() and number.isdigit():
+                ide_message("testStarted", name="Extra test " + number, locationHint="chelper-extra://%s/%s" % (task.name, number))
+            else:
+                ide_message("testStarted", name="Extra test " + number)
             ide_message("testFailed", name="Extra test " + number, message=problem)
             ide_message("testFinished", name="Extra test " + number)
         say(RED, problem, DEF)
@@ -3862,6 +3862,8 @@ def run_tests(task):
                 pass
     if extra if extra is not None else ("CHELPER_TESTS" not in os.environ and task.extra_tests):
         passed = run_extra(task) and passed
+    elif extra is not None and not names_from("CHELPER_TESTS"):
+        say(BLUE, "No test is chosen: none is run", DEF)
     return passed
 
 

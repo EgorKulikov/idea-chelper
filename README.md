@@ -556,7 +556,7 @@ Debug profile first for the two to be the same program.)
 A **generated test**, one the part `extra_tests` makes, is debugged from the test tree: Debug on its node,
 "Extra test 3" (Run there runs that test alone). There is no file of such a test, so the tester runs it
 first, without a debugger, and leaves it in the directory of that Debug (`extra.in`, with its answer as
-`extra.ans` if the task has a `brute`), which the solution then reads under the debugger; a run twice task
+`extra.ans` if the task has a `brute` that made one), which the solution then reads under the debugger; a run twice task
 is debugged run by run on it, as on a stored test. It needs a tester that knows `CHELPER_EXTRA_TESTS`
 (*Update Project Files* in a project that was set up before), and a solution that is debugged by itself:
 not a Rust task whose tester is a library (Run of such a test by itself is refused there, and with a tester
@@ -564,7 +564,8 @@ that is older, with a message that says so). The test is made anew by its number
 that makes the tests is to print the same test for the same number, as its template does; a number there is
 no test of any more is a test that failed. In a configuration a generated test is `extra/<number>` among its
 tests ("Only tests"), and Rerun Failed Tests takes the generated tests that failed with the stored ones; a
-debugger takes the first of the tests of its configuration, if that is a generated one, and the first of
+debugger takes the first of the tests of its configuration, if that is a generated one (of a number up to
+2147483647 in the plugin, and of fifteen digits in the extension; the testers take eighteen), and the first of
 its stored tests, as the task has them, otherwise; what is written after `extra/` and is no number of a test
 is a test that failed. (The run that comes before the debugger is a run of that test, with its `brute` and
 the solution: it takes what they take.)

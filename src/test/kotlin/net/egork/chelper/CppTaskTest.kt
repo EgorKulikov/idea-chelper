@@ -364,6 +364,15 @@ class CppTaskTest : JavaCodeInsightFixtureTestCase() {
             File(root, "kept_extra").deleteRecursively()
             File(root, "tasks/a_sum/brute.cpp").delete()
         }
+        // (a program that does not say how many tests it has, a number and nothing else, makes none: the ones that
+        // were asked for failed, each where it would be)
+        val counted = File(root, "tasks/a_sum/extra_tests.cpp").readText()
+        File(root, "tasks/a_sum/extra_tests.cpp").writeText(counted.replace("std::cout << 3 << std::endl;", "std::cout << \"2oops\" << std::endl;"))
+        assertTrue(File(root, "tasks/a_sum/extra_tests.cpp").readText() != counted)
+        val uncounted = run(mapOf("CHELPER_TEAMCITY" to "1", "CHELPER_EXTRA_TESTS" to "2,x,1"), false)
+        assertTrue(uncounted, uncounted.contains("testStarted name='Extra test 2' locationHint='chelper-extra://a_sum/2']") &&
+            uncounted.contains("testStarted name='Extra test 1' locationHint='chelper-extra://a_sum/1']") &&
+            uncounted.contains("testStarted name='Extra test x']") && !uncounted.contains("testStarted name='Extra tests']"))
         File(root, "tasks/a_sum/extra_tests.cpp").delete()
         assertEquals(1, Regex("#include <vector>").findAll(submission).count())
 

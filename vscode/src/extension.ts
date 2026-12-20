@@ -904,7 +904,7 @@ async function debug(task?: string, test?: string | null, anyway = false, extra?
         alone = workspace.language.id !== 'rust' || workspace.processTester;
         if (extra !== undefined && !alone) {
             // (a task that is debugged with its tester is debugged on all its tests, or on stored ones)
-            vscode.window.showWarningMessage(`${named} is not debugged on a generated test: the tester of this project is a library, ` +
+            notDebugged(`${named} is not debugged on a generated test: the tester of this project is a library, ` +
                 'with which a task is debugged whole. Debug Task debugs it on its tests.');
             backOut();
             return false;
@@ -956,7 +956,7 @@ async function debug(task?: string, test?: string | null, anyway = false, extra?
             }
         }
         if (extra !== undefined && (!leavesExtra(workspace) || (twice && !leavesRuns(workspace)))) {
-            vscode.window.showWarningMessage(`${named} is not debugged on a generated test: the tester of the project is older than this extension, ` +
+            notDebugged(`${named} is not debugged on a generated test: the tester of the project is older than this extension, ` +
                 'or was changed, and does not leave such a test for a debugger. CHelper: Update Project Files (Tester, Templates) brings one that is older up to date.');
             return null;
         }
@@ -1012,8 +1012,10 @@ async function debug(task?: string, test?: string | null, anyway = false, extra?
         const made = extra === undefined ? null : ofGenerated(twice, recorded.inputs.length, recorded.whole !== undefined);
         if (made === 'nothing') {
             // there is nothing to read a generated test from but what the tester left
-            vscode.window.showWarningMessage(recorded.recording === '' ? `${named} could not be run before it is debugged: ${recorded.text}. Nothing is debugged.`
-                : `The run of ${named} on extra test ${extra} that comes before the debugger left no test${ended}: nothing is debugged.` + printed());
+            notDebugged(recorded.recording === '' ? `${named} could not be run before it is debugged: ${recorded.text}. Nothing is debugged.`
+                : `The run of ${named} on extra test ${extra} that comes before the debugger left no test${ended}` +
+                    // (the usual reason, in the words of the tester)
+                    `${(/there is no generated test[^\r\n]*/.exec(plain(recorded.text)) ?? [''])[0].replace(/^(.)/, ', $1')}: nothing is debugged.` + printed());
             freeRecording(workspace, recorded.recording);
             over();
             return false;
@@ -1026,6 +1028,11 @@ async function debug(task?: string, test?: string | null, anyway = false, extra?
             // A generated test of a task that is not run twice is read as it is, in the one session, whatever
             // its interactor was sent: as a stored one is.
             const numbered = made === null || made === 'runs';
+            if (extra !== undefined && recorded.whole !== undefined) {
+                // (a generated test is no file of the task: where it is, with its answer if it has one, is told)
+                output.appendLine(`Extra test ${extra} of ${named} is debugged: the test is ${recorded.whole}` +
+                    (fs.existsSync(recorded.whole.replace(/\.in$/, '.ans')) ? `, its answer ${recorded.whole.replace(/\.in$/, '.ans')}` : ''));
+            }
             const runs = numbered ? recorded.inputs : [recorded.whole!];
             if (made === 'testForRuns') {
                 // (as with a stored test whose run left nothing of what its runs read)
@@ -1081,6 +1088,14 @@ async function debug(task?: string, test?: string | null, anyway = false, extra?
     }
     over();
     return await whileStarting(key, vscode.debug.startDebugging(root, debugConfiguration(workspace, named, on, lldb) as unknown as vscode.DebugConfiguration));
+}
+
+/** Why a generated test was not debugged, each time it was not: said, and kept for the tests of the extension. */
+const notDebuggedSaid: string[] = [];
+
+function notDebugged(message: string): void {
+    notDebuggedSaid.push(message);
+    vscode.window.showWarningMessage(message);
 }
 
 /** What the Debug of a task is starting, by project and task: the run before its sessions, a session. */
@@ -1531,6 +1546,8 @@ export interface Api {
     runProfile(kind: 'run' | 'debug', include: string[] | undefined, exclude: string[]): Promise<void>;
     /** The tests the Testing view has been given, each as `<task>/<test>`. */
     tests(): string[];
+    /** Why generated tests were not debugged, each time one was not, in what was said then. */
+    notDebugged(): string[];
 }
 
 /** Where it is kept which starter the update of the project files was last offered for. */
@@ -1669,6 +1686,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<Api> {
             await testing?.runProfile(kind, include, exclude);
         },
         tests: () => testing?.tests() ?? [],
+        notDebugged: () => [...notDebuggedSaid],
     };
 }
 

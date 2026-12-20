@@ -3,7 +3,7 @@ import * as vscode from 'vscode';
 import * as path from 'path';
 import { Workspace } from './workspace';
 import * as tasks from './tasks';
-import { kill, runCommand, testerEnvironment, testsLeft } from './commands';
+import { generatedItem, kill, runCommand, testerEnvironment, testsLeft } from './commands';
 import { Printed, lineReader, parseMessage, plain, storedTest } from './teamcity';
 
 /** What a test that failed was reported with. */
@@ -111,10 +111,15 @@ export class Testing implements vscode.Disposable {
             debug: this.controller.createRunProfile('Debug', vscode.TestRunProfileKind.Debug, async request => {
                 const [task, test] = (request.include?.[0]?.id ?? '').split('/');
                 if (task) {
-                    // (a generated test, which a run has reported, is debugged by its number: there is no file of it)
-                    // (and no stored test is called so: an item of one has its file)
-                    const extra = request.include?.[0]?.uri === undefined ? /^:Extra test ([1-9][0-9]*)$/.exec(test ?? '') : null;
-                    await this.debug(task, test === undefined || test.startsWith(':') ? null : test, extra ? Number(extra[1]) : undefined);
+                    // (a generated test, which a run has reported, is debugged by its number: there is no file
+                    // of it; and no stored test is called so: an item of one has its file)
+                    const reported = request.include?.[0]?.uri === undefined && test !== undefined && test.startsWith(':');
+                    const extra = reported ? generatedItem(test!.slice(1)) : undefined;
+                    if (extra === null) {
+                        vscode.window.showWarningMessage(`${test!.slice(1)} of ${task} is no test that is there: nothing is debugged.`);
+                        return;
+                    }
+                    await this.debug(task, test === undefined || test.startsWith(':') ? null : test, extra);
                 }
             }, true),
         };

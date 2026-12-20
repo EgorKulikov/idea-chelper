@@ -156,7 +156,7 @@ export function testerEnvironment(workspace: Workspace, task: string, options: R
     }
     if (options.stress) {
         variables.CHELPER_STRESS = '1';
-    } else if (options.extra !== undefined) {
+    } else if (options.extra !== undefined && options.extra.length > 0) {
         variables.CHELPER_EXTRA_TESTS = options.extra.join(',');
         if (options.tests !== undefined && options.tests.length > 0) {
             variables.CHELPER_TESTS = options.tests.join(',');
@@ -621,6 +621,19 @@ export function leavesExtra(workspace: Workspace): boolean {
     } catch {
         return false;
     }
+}
+
+/**
+ * The number of the generated test that an item of the Testing view which a run has reported stands for,
+ * by what it is called after the `:` of its name, "Extra test 3": null if it is called as one and has no
+ * number of a test (one the tester said there is none of), undefined if it is no generated test.
+ */
+export function generatedItem(name: string): number | null | undefined {
+    if (!name.startsWith('Extra test ')) {
+        return undefined;
+    }
+    const number = /^Extra test ([1-9][0-9]{0,17})$/.exec(name);
+    return number ? Number(number[1]) : null;
 }
 
 /**

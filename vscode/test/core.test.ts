@@ -10,7 +10,7 @@ import { Properties } from '../src/properties';
 import { LANGUAGES, Settings, Workspace, isMemoryLimit, language, replaceFile } from '../src/workspace';
 import * as starter from '../src/starter';
 import * as tasks from '../src/tasks';
-import { Debugged, debugConfiguration, debugOneByOne, freeRecording, freeRecordings, isPlainName, isRecordingKept, keepRecording, leavesExtra, leavesRuns, ofGenerated, newRecording, recordDirectory, recordedRun, recordedRuns, defaultPython, gone, kill, pythonCommand, runCommand, splitArguments, submissionCommand,
+import { Debugged, debugConfiguration, debugOneByOne, freeRecording, freeRecordings, generatedItem, isPlainName, isRecordingKept, keepRecording, leavesExtra, leavesRuns, ofGenerated, newRecording, recordDirectory, recordedRun, recordedRuns, defaultPython, gone, kill, pythonCommand, runCommand, splitArguments, submissionCommand,
     submissionCopy, submissionPlace, writtenSince,
     JUDGES, SUBMITTER_SITES, judgeOf, judgesFor, loginCommand, submitterCommand, submitterRefusal, testerEnvironment, testsCommand, testsLeft } from '../src/commands';
 import { Printed, lineReader, parseMessage, plain, storedTest } from '../src/teamcity';
@@ -706,6 +706,10 @@ test('the runs of a run twice task are debugged one after the other', async () =
     assert.deepEqual([ofGenerated(false, 0, true), ofGenerated(false, 2, true), ofGenerated(false, 2, false), ofGenerated(false, 0, false)],
         ['test', 'test', 'nothing', 'nothing']);
     assert.deepEqual([ofGenerated(true, 0, true), ofGenerated(true, 0, false)], ['testForRuns', 'nothing']);
+    // an item that a run reported is a generated test by what it is called, with the number it has there
+    assert.deepEqual(['Extra test 3', 'Extra test 12', 'Extra test 0', 'Extra test x', 'Extra test 03', 'Extra tests', 'Test 3', 'Extra test'].map(generatedItem),
+        [3, 12, null, null, null, undefined, undefined, undefined]);
+    assert.deepEqual(testerEnvironment(cpp, 'a', { extra: [] }), testerEnvironment(cpp, 'a', {}));
 });
 
 test('how a task is debugged', () => {

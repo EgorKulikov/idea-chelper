@@ -60,13 +60,16 @@ class RustDebugRunner : ProgramRunner<RunnerSettings> {
         // no file of it, and the tester is run first to leave it, as it is to leave what the runs are sent.
         val generated = if (configuration != null && workspace != null && workspace.hasTask(configuration.taskName) &&
             (workspace.language != Language.RUST || workspace.processTester)) RustTaskConfiguration.firstExtra(configuration.tests) else null
-        if (configuration != null && generated == null && RustTaskConfiguration.firstExtraEntry(configuration.tests) != null) {
-            // (a tester that does not know of such a test would run every test of the task under the debugger)
+        val entry = configuration?.let { RustTaskConfiguration.firstExtraEntry(it.tests) }
+        val library = workspace != null && workspace.language == Language.RUST && !workspace.processTester
+        if (configuration != null && entry != null && generated == null &&
+            (library || RustTaskConfiguration.firstExtra(configuration.tests) == null)) {
+            // (a tester that does not know of such a test would run every test of the task under the debugger;
+            // a task that is not there is told of where it is handed over)
             warn(configuration.project, com.intellij.openapi.util.text.StringUtil.escapeXmlEntities(configuration.taskName) +
-                " is not debugged on a generated test: " + (if (workspace != null && workspace.language == Language.RUST && !workspace.processTester)
-                    "the tester of this project is a library, with which a task is debugged whole."
+                " is not debugged on a generated test: " + (if (library) "the tester of this project is a library, with which a task is debugged whole."
                 else com.intellij.openapi.util.text.StringUtil.escapeXmlEntities(
-                    "${RustTaskConfiguration.firstExtraEntry(configuration.tests)} is not the number of one.")))
+                    if (entry.isEmpty()) "extra/ names none, it is extra/ and the number of the test." else "$entry is not the number of one.")))
             return
         }
         val test = if (generated != null) GENERATED

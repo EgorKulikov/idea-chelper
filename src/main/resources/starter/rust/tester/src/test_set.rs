@@ -534,12 +534,16 @@ fn run_extra(task: &mut Task, chosen: Option<&[String]>) -> bool {
                 let plain = if digits { entry.trim_start_matches('0') } else { entry.as_str() };
                 match plain.parse::<u64>().ok().filter(|&number| digits && number >= 1 && number <= count) {
                     Some(number) => numbers.push(number),
-                    None => missing.push(if digits && !plain.is_empty() { plain.to_string() } else { entry.clone() }),
+                    None => {
+                        let absent = if digits && !plain.is_empty() { plain.to_string() } else { entry.clone() };
+                        if !missing.contains(&absent) {
+                            missing.push(absent);
+                        }
+                    }
                 }
             }
             numbers.sort_unstable();
             numbers.dedup();
-            missing.dedup();
             for entry in missing {
                 let ide_name = format!("Extra test {entry}");
                 let problem = format!("there is no generated test {entry}: {} has {count}", task.part_file("extra_tests"));

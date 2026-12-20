@@ -4050,12 +4050,14 @@ static bool run_extra(const Task& task) {
             if (number >= 1 && number <= count) {
                 numbers.push_back(number);
             } else {
-                missing.push_back(digits && !plain.empty() ? plain : entry);
+                const std::string absent = digits && !plain.empty() ? plain : entry;
+                if (std::find(missing.begin(), missing.end(), absent) == missing.end()) {
+                    missing.push_back(absent);
+                }
             }
         }
         std::sort(numbers.begin(), numbers.end());
         numbers.erase(std::unique(numbers.begin(), numbers.end()), numbers.end());
-        missing.erase(std::unique(missing.begin(), missing.end()), missing.end());
         for (const std::string& entry : missing) {
             std::string ide_name = "Extra test " + entry;
             std::string absent = "there is no generated test " + entry + ": extra_tests.cpp has " + std::to_string(count);

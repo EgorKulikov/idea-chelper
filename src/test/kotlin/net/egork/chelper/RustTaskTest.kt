@@ -995,6 +995,9 @@ class RustTaskTest : JavaCodeInsightFixtureTestCase() {
         assertEquals("b_second (debug, run 2)", runner.handOver(environment, file, 2, "header", "2").runnerAndConfigurationSettings!!.name)
         assertEquals("b_second (debug, run 1, anew 3)", runner.handOver(environment, file, 1, "header", "2", 3).runnerAndConfigurationSettings!!.name)
         assertEquals("b_second (debug, anew 4)", runner.handOver(environment, null, 0, null, null, 4).runnerAndConfigurationSettings!!.name)
+        // (a generated test, read as it is, is the one session of its Debug: called as a Debug of a stored test is)
+        assertEquals("b_second (debug)", runner.handOver(environment, file, 0, "header", net.egork.chelper.rust.RustDebugRunner.GENERATED)
+            .runnerAndConfigurationSettings!!.name)
         java.nio.file.Files.delete(file)
         RustSupport.removeConfigurations(project, "b_second")
     }
@@ -1426,6 +1429,10 @@ class RustTaskTest : JavaCodeInsightFixtureTestCase() {
         // a debugger takes one test, the first: a generated one if that is first
         assertEquals(listOf(3, 3, null, null), listOf("extra/3", " extra/3,extra/5,1", "1,extra/3", null).map { RustTaskConfiguration.firstExtra(it) })
         assertEquals(listOf(true, true, false, false), listOf("extra/3", "1, extra/3", "1,2", null).map { RustTaskConfiguration.hasExtra(it) })
+        // (what is written first, whatever it is: a debugger says what is no number of a test)
+        assertEquals(listOf("3", "x", "", "3", null, null), listOf("extra/3,1", " extra/x ", "extra/", "extra/ 3", "1,extra/3", null)
+            .map { RustTaskConfiguration.firstExtraEntry(it) })
+        assertEquals(3, RustTaskConfiguration.extraNumber("extra/ 3"))
         val generated = RustSupport.configuration(project, "b_second", false).configuration as RustTaskConfiguration
         val told = generated.testerEnvironment(RustWorkspace.of(project)!!, "extra/3,2,extra/1,extra/x", false)
         assertEquals(listOf("3,1,x", "2"), listOf(told["CHELPER_EXTRA_TESTS"], told["CHELPER_TESTS"]))

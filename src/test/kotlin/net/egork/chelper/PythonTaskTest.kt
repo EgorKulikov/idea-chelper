@@ -521,6 +521,12 @@ class PythonTaskTest : JavaCodeInsightFixtureTestCase() {
         try {
             run(mapOf("CHELPER_EXTRA_TESTS" to "1", "CHELPER_RUN_INPUTS" to "kept_extra"))
             assertTrue(File(root, "kept_extra/extra.in").isFile)
+            // (one whose answer could not be made is left all the same: it is the answer that is not there)
+            File(root, "tasks/a_sum/brute.py").writeText("import sys\nsys.exit(3)\n")
+            val unanswered = run(mapOf("CHELPER_EXTRA_TESTS" to "1", "CHELPER_RUN_INPUTS" to "kept_extra"), false)
+            File(root, "tasks/a_sum/brute.py").delete()
+            assertTrue(unanswered, unanswered.contains("brute.py failed"))
+            assertEquals(unanswered, listOf("extra.in"), File(root, "kept_extra").list()!!.filter { it.startsWith("extra.") })
             generator.writeText(makes.replace("    print(1)\n", "    print(1)\n    sys.exit(1)\n"))
             val unmade = run(mapOf("CHELPER_EXTRA_TESTS" to "1", "CHELPER_RUN_INPUTS" to "kept_extra"), false)
             assertTrue(unmade, unmade.contains("extra_tests.py failed"))

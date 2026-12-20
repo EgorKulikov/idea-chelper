@@ -251,6 +251,15 @@ class RustStarterTest : JavaCodeInsightFixtureTestCase() {
             // a test that is not there leaves nothing, nor what the one before it left
             run("CHELPER_EXTRA_TESTS" to "7", "CHELPER_RUN_INPUTS" to "kept_extra", succeeds = false)
             assertEquals(emptyList<String>(), File(root, "kept_extra").list()!!.filter { it.startsWith("extra.") })
+            // nor does one that could not be made
+            run("CHELPER_EXTRA_TESTS" to "2", "CHELPER_RUN_INPUTS" to "kept_extra")
+            assertTrue(File(root, "kept_extra/extra.in").isFile)
+            val makes = part.readText()
+            part.writeText(makes.replace("    let number: u64 = number.parse().unwrap();\n", "    let number: u64 = number.parse().unwrap();\n    std::process::exit(1);\n"))
+            assertTrue(part.readText() != makes)
+            val unmade = run("CHELPER_EXTRA_TESTS" to "2", "CHELPER_RUN_INPUTS" to "kept_extra", succeeds = false)
+            assertTrue(unmade, unmade.contains("a_sum_extra_tests.rs failed"))
+            assertEquals(unmade, emptyList<String>(), File(root, "kept_extra").list()!!.filter { it.startsWith("extra.") })
             assertTrue(net.egork.chelper.rust.RustDebugRunner.leavesExtra(workspace))
         } finally {
             File(root, "kept_extra").deleteRecursively()

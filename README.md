@@ -616,8 +616,10 @@ is offered in a notification, once for a version of the plugin's files (*Not now
     `locationHint='chelper-rust://<task>/<test name>'`: that is what opens its file, and what
     *Rerun Failed Tests* takes the name of the test from, so the node itself can be called anything. A
     generated test is reported with `locationHint='chelper-extra://<task>/<number>'`, which opens the
-    program that makes it, and is what it is run and debugged by itself by.
-  - `CHELPER_TESTS`: comma separated names of the tests to run, and nothing else; a test named here is run
+    program that makes it, and is what the plugin runs and debugs it by itself by (the extension goes by
+    what it is called, "Extra test <number>"); so is a number that was asked for and has no test.
+  - `CHELPER_TESTS`: comma separated names of the tests to run, and nothing else (but the generated tests
+    that `CHELPER_EXTRA_TESTS` names); a test named here is run
     even if it is switched off. A test name is the name of its input file without the extension, so it has
     no comma in it.
   - `CHELPER_EXTRA_TESTS` (a tester that is a program only): comma separated numbers of the generated tests

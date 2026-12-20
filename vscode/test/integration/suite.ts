@@ -169,6 +169,7 @@ interface Api {
     finishedRuns(): number;
     runProfile(kind: 'run' | 'debug', include: string[] | undefined, exclude: string[]): Promise<void>;
     tests(): string[];
+    notDebugged(): string[];
 }
 
 const REQUIRE_TOOLS = (process.env.CHELPER_REQUIRE_TOOLS ?? '') !== '';
@@ -814,11 +815,27 @@ export async function run(): Promise<void> {
             // A test that is not there any more, the program having one test now, is not debugged: the run
             // that comes before the debugger leaves nothing, and no session is started.
             fs.writeFileSync(generator, fs.readFileSync(generator, 'utf8').replace('3', '1'));
+            const said = api.notDebugged().length;
             await api.runProfile('debug', [second], []);
-            await new Promise(resolve => setTimeout(resolve, 3000));
             assert.equal(started.length, 1, `no session for a generated test that is not there: ${started.map(session => session.name).join(', ')}`);
+            assert.deepEqual(api.notDebugged().slice(said).map(message => /left no test/.test(message) && /there is no generated test 2/.test(message)), [true],
+                `why it was not debugged: ${api.notDebugged().slice(said).join(' | ')}`);
             const kept = path.dirname(path.dirname(left));
             assert.deepEqual(fs.readdirSync(kept).filter(name => name.endsWith('.in_use')), [], 'nothing is said to be read from');
+            // nor is one of a project whose tester is older than generated tests that are run by their numbers
+            const tester = path.join(root, ...(id === 'cpp' ? ['tools', 'tester.cpp'] : id === 'python' ? ['tools', 'chelper.py'] : ['tester', 'src', 'test_set.rs']));
+            const current = fs.readFileSync(tester);
+            const modified = fs.statSync(tester).mtime;
+            fs.writeFileSync(tester, current.toString('utf8').split('CHELPER_EXTRA_TESTS').join('CHELPER_EXTRA_NOTHING'));
+            try {
+                await api.runProfile('debug', [second], []);
+                assert.equal(started.length, 1, `no session with a tester that is older: ${started.map(session => session.name).join(', ')}`);
+                assert.deepEqual(api.notDebugged().slice(said + 1).map(message => /older than this extension/.test(message)), [true],
+                    `why it was not debugged: ${api.notDebugged().slice(said + 1).join(' | ')}`);
+            } finally {
+                fs.writeFileSync(tester, current);
+                fs.utimesSync(tester, modified, modified);
+            }
         } finally {
             starting.dispose();
             vscode.debug.removeBreakpoints([breakpoint]);

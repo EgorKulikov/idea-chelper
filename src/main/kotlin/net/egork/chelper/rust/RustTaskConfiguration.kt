@@ -83,7 +83,10 @@ class RustTaskConfiguration(project: Project, factory: ConfigurationFactory, nam
     @Volatile
     var taskName: String = ""
 
-    /** Comma separated names of the stored tests to run; null runs everything. */
+    /**
+     * The tests to run, comma separated: the names of stored ones, and `extra/<number>` for the ones a program
+     * of the task makes; null runs everything.
+     */
     var tests: String? = null
 
     /**
@@ -286,6 +289,10 @@ class RustTaskConfiguration(project: Project, factory: ConfigurationFactory, nam
     fun runCommand(workspace: RustWorkspace, tests: String?, stress: Boolean, built: Built?): Pair<List<String>, Map<String, String>> {
         if (built != null && built.task != taskName) {
             throw ExecutionException("The run configuration was given another task while ${built.task} was being built")
+        }
+        if (!stress && tests?.split(',')?.any { extraEntry(it.trim())?.isEmpty() == true } == true) {
+            // (a tester would be told of no generated test, and run none of any kind)
+            throw ExecutionException("extra/ among the tests names no generated test: it is extra/ and the number of the test")
         }
         if (!stress && hasExtra(tests) && !RustDebugRunner.leavesExtra(workspace)) {
             // (a tester that does not know of it would run every test of the task, and say nothing)
@@ -491,7 +498,7 @@ class RustTaskConfiguration(project: Project, factory: ConfigurationFactory, nam
 
         override fun createEditor(): JComponent = FormBuilder.createFormBuilder()
             .addLabeledComponent("Task (its directory):", task)
-            .addLabeledComponent("Only tests (comma separated, empty for all):", tests)
+            .addLabeledComponent("Only tests (comma separated, empty for all; extra/N is generated test N):", tests)
             .addComponent(holder)
             .panel
     }
@@ -545,7 +552,7 @@ class RustTaskConfiguration(project: Project, factory: ConfigurationFactory, nam
             tests?.split(',')?.map { it.trim() }?.firstOrNull { it.isNotEmpty() }?.let { extraNumber(it) }
 
         /** What is written for the number of a generated test in a test that is called as one is, `extra/...`: also what is no number. */
-        fun extraEntry(test: String): String? = if (test.startsWith("extra/")) test.removePrefix("extra/") else null
+        fun extraEntry(test: String): String? = if (test.startsWith("extra/")) test.removePrefix("extra/").trim() else null
 
         /** [extraEntry] of the first of the tests of a configuration. */
         fun firstExtraEntry(tests: String?): String? =

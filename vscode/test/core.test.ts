@@ -10,7 +10,7 @@ import { Properties } from '../src/properties';
 import { LANGUAGES, Settings, Workspace, isMemoryLimit, language, replaceFile } from '../src/workspace';
 import * as starter from '../src/starter';
 import * as tasks from '../src/tasks';
-import { Debugged, debugConfiguration, debugOneByOne, freeRecording, freeRecordings, isPlainName, isRecordingKept, keepRecording, leavesExtra, leavesRuns, newRecording, recordDirectory, recordedRun, recordedRuns, defaultPython, gone, kill, pythonCommand, runCommand, splitArguments, submissionCommand,
+import { Debugged, debugConfiguration, debugOneByOne, freeRecording, freeRecordings, isPlainName, isRecordingKept, keepRecording, leavesExtra, leavesRuns, ofGenerated, newRecording, recordDirectory, recordedRun, recordedRuns, defaultPython, gone, kill, pythonCommand, runCommand, splitArguments, submissionCommand,
     submissionCopy, submissionPlace, writtenSince,
     JUDGES, SUBMITTER_SITES, judgeOf, judgesFor, loginCommand, submitterCommand, submitterRefusal, testerEnvironment, testsCommand, testsLeft } from '../src/commands';
 import { Printed, lineReader, parseMessage, plain, storedTest } from '../src/teamcity';
@@ -700,6 +700,12 @@ test('the runs of a run twice task are debugged one after the other', async () =
     assert.equal(leavesExtra(cpp), false);
     assert.equal(leavesExtra(project('python')), true);
     assert.equal(leavesExtra(project('rust')), true);
+    // what a debugger is given of a generated test: what the runs of a run twice task read, the test, or nothing
+    assert.deepEqual([ofGenerated(true, 2, true), ofGenerated(true, 1, true), ofGenerated(true, 2, false)], ['runs', 'runs', 'runs']);
+    // (a task that is not run twice reads the test, whatever its interactor was sent, and nothing else in its place)
+    assert.deepEqual([ofGenerated(false, 0, true), ofGenerated(false, 2, true), ofGenerated(false, 2, false), ofGenerated(false, 0, false)],
+        ['test', 'test', 'nothing', 'nothing']);
+    assert.deepEqual([ofGenerated(true, 0, true), ofGenerated(true, 0, false)], ['testForRuns', 'nothing']);
 });
 
 test('how a task is debugged', () => {

@@ -811,6 +811,14 @@ export async function run(): Promise<void> {
                 assert.equal(debugged.exitCode, 0, `the program ends well; the debugger said: ${debugged.output.join('').slice(-2000)}`);
             }
             await until('what the session read is let go of', () => !fs.existsSync(path.dirname(left) + '.in_use'), MINUTE);
+            // A test that is not there any more, the program having one test now, is not debugged: the run
+            // that comes before the debugger leaves nothing, and no session is started.
+            fs.writeFileSync(generator, fs.readFileSync(generator, 'utf8').replace('3', '1'));
+            await api.runProfile('debug', [second], []);
+            await new Promise(resolve => setTimeout(resolve, 3000));
+            assert.equal(started.length, 1, `no session for a generated test that is not there: ${started.map(session => session.name).join(', ')}`);
+            const kept = path.dirname(path.dirname(left));
+            assert.deepEqual(fs.readdirSync(kept).filter(name => name.endsWith('.in_use')), [], 'nothing is said to be read from');
         } finally {
             starting.dispose();
             vscode.debug.removeBreakpoints([breakpoint]);

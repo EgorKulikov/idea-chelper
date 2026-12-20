@@ -564,7 +564,10 @@ that is older, with a message that says so). The test is made anew by its number
 that makes the tests is to print the same test for the same number, as its template does; a number there is
 no test of any more is a test that failed. In a configuration a generated test is `extra/<number>` among its
 tests ("Only tests"), and Rerun Failed Tests takes the generated tests that failed with the stored ones; a
-debugger takes the first of the tests of its configuration.
+debugger takes the first of the tests of its configuration, if that is a generated one, and the first of
+its stored tests, as the task has them, otherwise; what is written after `extra/` and is no number of a test
+is a test that failed. (The run that comes before the debugger is a run of that test, with its `brute` and
+the solution: it takes what they take.)
 
 Only run twice tasks are debugged so. A task with an interactor of its own, or with an external one, is
 debugged reading the test as it is, as before, though the tester leaves what its runs were sent as well
@@ -629,7 +632,7 @@ is offered in a notification, once for a version of the plugin's files (*Not now
     `<test>.<run>.in`, and what the solution printed, where the tester keeps it (a run twice task whose runs
     were both made), as `<test>.out`, which the file by the test is not changed for; what a generated test
     before it left there under the same name may remain (not in a stress run; a run that is told this is stopped as one nobody watches
-    is; a run that was to be started has a file, also one that could not be). It is for the tests that are files: the tests a program makes are all called `extra` there, each
+    is; a run that was to be started has a file, also one that could not be). It is for one test at a time: Debug names the one it runs so, a stored test or, by `CHELPER_EXTRA_TESTS`, a generated one. The tests a program makes are all called `extra` there, each
     over the one before, and nothing is left of a testing tool, which runs the solution itself. Debug of a run twice task sets it, on a run of one test that comes before the
     debugger, and gives every run that file to read.
   - `CHELPER_STRESS`: generate tests from the stress part until one fails, and keep that one as

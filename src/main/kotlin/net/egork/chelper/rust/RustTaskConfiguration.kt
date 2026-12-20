@@ -336,12 +336,13 @@ class RustTaskConfiguration(project: Project, factory: ConfigurationFactory, nam
         } else if (tests != null) {
             // (the generated tests among them are told by their numbers, and the stored ones by their names)
             val names = tests.split(',').map { it.trim() }.filter { it.isNotEmpty() }
-            val extra = names.mapNotNull { extraNumber(it) }
+            // (what is written for a number and is none is told as it is: the tester says that there is no such test)
+            val extra = names.mapNotNull { extraEntry(it) }
             if (extra.isEmpty()) {
                 variables["CHELPER_TESTS"] = tests
             } else {
                 variables["CHELPER_EXTRA_TESTS"] = extra.joinToString(",")
-                names.filter { extraNumber(it) == null }.takeIf { it.isNotEmpty() }?.let { variables["CHELPER_TESTS"] = it.joinToString(",") }
+                names.filter { extraEntry(it) == null }.takeIf { it.isNotEmpty() }?.let { variables["CHELPER_TESTS"] = it.joinToString(",") }
             }
         } else {
             val skipped = RustTaskSettings.disabledTests(workspace, taskName)
@@ -533,11 +534,8 @@ class RustTaskConfiguration(project: Project, factory: ConfigurationFactory, nam
         fun extraTest(number: Int): String = "extra/$number"
 
         /** The number of the generated test that is called so, if it is one. */
-        fun extraNumber(test: String): Int? = if (test.startsWith("extra/")) test.removePrefix("extra/").toIntOrNull()?.takeIf { it > 0 } else null
-
-        /** The number of the generated test, if the tests of a configuration are that one test. */
-        fun onlyExtra(tests: String?): Int? =
-            tests?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }?.singleOrNull()?.let { extraNumber(it) }
+        fun extraNumber(test: String): Int? =
+            extraEntry(test)?.takeIf { entry -> entry.isNotEmpty() && entry.all { it in '0'..'9' } }?.toIntOrNull()?.takeIf { it > 0 }
 
         /**
          * The number of the generated test a configuration is debugged on: the first of its tests, if that
@@ -546,9 +544,16 @@ class RustTaskConfiguration(project: Project, factory: ConfigurationFactory, nam
         fun firstExtra(tests: String?): Int? =
             tests?.split(',')?.map { it.trim() }?.firstOrNull { it.isNotEmpty() }?.let { extraNumber(it) }
 
+        /** What is written for the number of a generated test in a test that is called as one is, `extra/...`: also what is no number. */
+        fun extraEntry(test: String): String? = if (test.startsWith("extra/")) test.removePrefix("extra/") else null
+
+        /** [extraEntry] of the first of the tests of a configuration. */
+        fun firstExtraEntry(tests: String?): String? =
+            tests?.split(',')?.map { it.trim() }?.firstOrNull { it.isNotEmpty() }?.let { extraEntry(it) }
+
         /** Whether generated tests are among the tests of a configuration. */
         fun hasExtra(tests: String?): Boolean =
-            tests?.split(',')?.any { extraNumber(it.trim()) != null } == true
+            tests?.split(',')?.any { extraEntry(it.trim()) != null } == true
 
         /** The task and the test, as a configuration names it, that a test of the test tree is by where it is said to be. */
         fun testAt(url: String?): Pair<String, String>? {

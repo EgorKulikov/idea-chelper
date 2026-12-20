@@ -23,7 +23,7 @@ pub struct Request {
     pub stress: bool,
     /// The numbers of the generated tests to run, and no others; all of them without it, where
     /// the stored tests are all run.
-    pub extra: Option<Vec<u64>>,
+    pub extra: Option<Vec<String>>,
 }
 
 impl Request {
@@ -32,13 +32,7 @@ impl Request {
             tests: std::env::var_os("CHELPER_TESTS").map(|_| names_from("CHELPER_TESTS")),
             skipped: names_from("CHELPER_SKIP_TESTS"),
             stress: std::env::var_os("CHELPER_STRESS").is_some(),
-            extra: std::env::var_os("CHELPER_EXTRA_TESTS")
-                .map(|_| {
-                    // (numbers as they are counted, and nothing else that could be read as one)
-                    names_from("CHELPER_EXTRA_TESTS").iter()
-                        .filter(|number| number.bytes().all(|digit| digit.is_ascii_digit()))
-                        .filter_map(|number| number.parse().ok()).collect()
-                }),
+            extra: std::env::var_os("CHELPER_EXTRA_TESTS").map(|_| names_from("CHELPER_EXTRA_TESTS")),
         }
     }
 }
@@ -487,8 +481,13 @@ fn stress_test(worker: &mut Task, number: u64) -> Option<Failed> {
 /// The tests the extra_tests part of the task prints, each run once. Returns whether all passed.
 ///
 /// @param chosen the numbers of the ones to run, all without it
-fn run_extra(task: &mut Task, chosen: Option<&[u64]>) -> bool {
+fn run_extra(task: &mut Task, chosen: Option<&[String]>) -> bool {
     let set = "Extra tests";
+    if let Some(directory) = crate::task::record_directory() {
+        // (what a run before this one left there of a generated test is not this run's, whatever comes of it)
+        let _ = std::fs::remove_file(directory.join("extra.in"));
+        let _ = std::fs::remove_file(directory.join("extra.ans"));
+    }
     say(format!("{LINE}\n{BLUE}Test set: {set}{DEF}"));
     ide_message("testSuiteStarted", &[("name", set)]);
     // a test that cannot be made is a failed test, so that it is seen
@@ -522,21 +521,61 @@ fn run_extra(task: &mut Task, chosen: Option<&[u64]>) -> bool {
         return broken(format!("{}, asked how many tests it has: {problem}", task.part_file("extra_tests")));
     }
     let (mut total, mut failed, mut max_time) = (0, 0, 0);
-    // a test that is asked for and is not there is a test that failed: it was there when it was chosen
-    for &number in chosen.unwrap_or_default().iter().filter(|&&number| number == 0 || number > count) {
-        let ide_name = format!("Extra test {number}");
-        let problem = format!("there is no generated test {number}: {} has {count}", task.part_file("extra_tests"));
-        ide_message("testStarted", &[("name", &ide_name)]);
-        ide_message("testFailed", &[("name", &ide_name), ("message", &problem)]);
-        ide_message("testFinished", &[("name", &ide_name)]);
-        say(format!("{RED}{problem}{DEF}"));
-        total += 1;
-        failed += 1;
-    }
-    for number in 1..=count {
-        if chosen.is_some_and(|chosen| !chosen.contains(&number)) {
-            continue;
+    // The numbers of the ones that are run: all, or the ones that are chosen, each once, in their order.
+    // One that is asked for and is not there is a test that failed: it was there when it was chosen. A
+    // number is written as it is counted, in digits; what is not one is no test either.
+    let mut numbers: Vec<u64> = Vec::new();
+    match chosen {
+        None => {}
+        Some(chosen) => {
+            let mut missing: Vec<String> = Vec::new();
+            for entry in chosen {
+                let digits = entry.bytes().all(|digit| digit.is_ascii_digit());
+                let plain = if digits { entry.trim_start_matches('0') } else { entry.as_str() };
+                match plain.parse::<u64>().ok().filter(|&number| digits && number >= 1 && number <= count) {
+                    Some(number) => numbers.push(number),
+                    None => missing.push(if digits && !plain.is_empty() { plain.to_string() } else { entry.clone() }),
+                }
+            }
+            numbers.sort_unstable();
+            numbers.dedup();
+            missing.dedup();
+            for entry in missing {
+                let ide_name = format!("Extra test {entry}");
+                let problem = format!("there is no generated test {entry}: {} has {count}", task.part_file("extra_tests"));
+                // (said to be where a test of that number would be, so that it is run again as the one that failed)
+                let location = format!("chelper-extra://{}/{}", task.name, entry);
+                if entry.bytes().all(|digit| digit.is_ascii_digit()) {
+                    ide_message("testStarted", &[("name", &ide_name), ("locationHint", &location)]);
+                } else {
+                    ide_message("testStarted", &[("name", &ide_name)]);
+                }
+                ide_message("testFailed", &[("name", &ide_name), ("message", &problem)]);
+                ide_message("testFinished", &[("name", &ide_name)]);
+                say(format!("{RED}{problem}{DEF}"));
+                total += 1;
+                failed += 1;
+            }
         }
+    }
+    let all = chosen.is_none();
+    let mut next = 0u64;
+    let mut at = 0usize;
+    loop {
+        // (the ones that are chosen, and not every number up to the last: there may be a great many)
+        let number = if all {
+            next += 1;
+            if next > count {
+                break;
+            }
+            next
+        } else {
+            let Some(&number) = numbers.get(at) else {
+                break;
+            };
+            at += 1;
+            number
+        };
         let ide_name = format!("Extra test {number}");
         let _ = std::fs::remove_file(&answer);
         let mut problem = produce(&extra_tests, &[number.to_string().as_ref()], Stream::Null, &input, 60000);

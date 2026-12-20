@@ -60,6 +60,15 @@ class RustDebugRunner : ProgramRunner<RunnerSettings> {
         // no file of it, and the tester is run first to leave it, as it is to leave what the runs are sent.
         val generated = if (configuration != null && workspace != null && workspace.hasTask(configuration.taskName) &&
             (workspace.language != Language.RUST || workspace.processTester)) RustTaskConfiguration.firstExtra(configuration.tests) else null
+        if (configuration != null && generated == null && RustTaskConfiguration.firstExtraEntry(configuration.tests) != null) {
+            // (a tester that does not know of such a test would run every test of the task under the debugger)
+            warn(configuration.project, com.intellij.openapi.util.text.StringUtil.escapeXmlEntities(configuration.taskName) +
+                " is not debugged on a generated test: " + (if (workspace != null && workspace.language == Language.RUST && !workspace.processTester)
+                    "the tester of this project is a library, with which a task is debugged whole."
+                else com.intellij.openapi.util.text.StringUtil.escapeXmlEntities(
+                    "${RustTaskConfiguration.firstExtraEntry(configuration.tests)} is not the number of one.")))
+            return
+        }
         val test = if (generated != null) GENERATED
             else if (configuration != null && workspace != null && workspace.hasTask(configuration.taskName) &&
                 runsApart(configuration, workspace)) debuggedTest(configuration, workspace) else null
@@ -202,29 +211,29 @@ class RustDebugRunner : ProgramRunner<RunnerSettings> {
             private fun debugged() {
                 val printed = if (recorded.text.isBlank()) "" else
                     "<br><br>" + com.intellij.openapi.util.text.StringUtil.escapeXmlEntities(recorded.text).replace("\n", "<br>")
-                if (generated != null && (older || !twice || recorded.inputs.isEmpty())) {
-                    // A generated test is read as it is where the task is not run twice, whatever its
-                    // interactor was sent, as a stored one is; there is nothing to read it from but what
-                    // the tester left.
+                // A generated test is read as it is where the task is not run twice, whatever its interactor
+                // was sent, as a stored one is; there is nothing to read it from but what the tester left.
+                val made = if (generated != null) ofGenerated(older, twice, recorded.inputs.size, recorded.whole != null) else OfGenerated.RUNS
+                if (made != OfGenerated.RUNS) {
                     val left = recorded.whole
-                    if (older) {
+                    if (made == OfGenerated.OLDER) {
                         warn(project, "$named is not debugged on a generated test: the tester of the project is older than this plugin, " +
                             "or was changed, and does not leave such a test for a debugger. Tools | CHelper | Update Project Files brings one that is older up to date.")
                         chain.end()
-                    } else if (left != null) {
-                        if (twice) {
+                    } else if (made == OfGenerated.NOTHING || left == null) {
+                        warn(project, (if (recorded.exitCode == NOT_RUN) "$named could not be run before it is debugged"
+                            else "The run of $shown that comes before the debugger left no test" +
+                                (if (recorded.exitCode != 0) " (it ended with ${recorded.exitCode})" else "")) +
+                            ": nothing is debugged." + printed)
+                        chain.end()
+                    } else {
+                        if (made == OfGenerated.TEST_FOR_RUNS) {
                             // (as with a stored test whose run left nothing of what its runs read)
                             warn(project, "The run of $shown that comes before the debugger left nothing of what its runs read" +
                                 (if (recorded.exitCode != 0) " (it ended with ${recorded.exitCode})" else "") +
                                 ": the solution is debugged reading the test as it is." + printed)
                         }
                         asItIs(left, whole)
-                    } else {
-                        warn(project, (if (recorded.exitCode == NOT_RUN) "$named could not be run before it is debugged"
-                            else "The run of $shown that comes before the debugger left no test" +
-                                (if (recorded.exitCode != 0) " (it ended with ${recorded.exitCode})" else "")) +
-                            ": nothing is debugged." + printed)
-                        chain.end()
                     }
                     return
                 }
@@ -877,6 +886,35 @@ class RustDebugRunner : ProgramRunner<RunnerSettings> {
 
         /** What a generated test is called where the tester leaves it and what its runs were sent: `extra.in`, `extra.1.in`. */
         const val GENERATED = "extra"
+
+        /** What the run that comes before the debugger left of a generated test, and so what is debugged. */
+        enum class OfGenerated {
+            /** The tester does not leave such a test: nothing is debugged. */
+            OLDER,
+            /** What the runs of a run twice task read: they are debugged one by one. */
+            RUNS,
+            /** The test, which the solution reads as it is. */
+            TEST,
+            /** The test, and nothing of what the runs of a run twice task read: it is read as it is, and that is said. */
+            TEST_FOR_RUNS,
+            /** No test: nothing is debugged. */
+            NOTHING
+        }
+
+        /**
+         * [OfGenerated] of a run.
+         *
+         * @param older whether the tester of the project is older than what is asked of it
+         * @param twice whether the runs of the task are debugged one by one
+         * @param runs how many runs left what they read
+         * @param whole whether the test itself was left
+         */
+        fun ofGenerated(older: Boolean, twice: Boolean, runs: Int, whole: Boolean): OfGenerated =
+            if (older) OfGenerated.OLDER
+            else if (twice && runs > 0) OfGenerated.RUNS
+            else if (!whole) OfGenerated.NOTHING
+            else if (twice) OfGenerated.TEST_FOR_RUNS
+            else OfGenerated.TEST
 
         /**
          * Whether the tester of the project runs a generated test by its number and leaves it for a debugger

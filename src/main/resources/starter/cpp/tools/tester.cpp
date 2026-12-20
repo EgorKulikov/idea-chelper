@@ -3975,18 +3975,6 @@ static bool run_stress(const Task& task) {
                 verdict_name(verdict) + (verdict.message.empty() ? "" : " (" + verdict.message + ")"));
 }
 
-/// The numbers of the generated tests that are chosen (CHELPER_EXTRA_TESTS): numbers as they are counted, and
-/// nothing else that could be read as one.
-static std::vector<long long> extra_numbers() {
-    std::vector<long long> numbers;
-    for (const std::string& name : names_from("CHELPER_EXTRA_TESTS")) {
-        if (!name.empty() && name.size() <= 18 && std::all_of(name.begin(), name.end(), [](unsigned char digit) { return std::isdigit(digit) != 0; })) {
-            numbers.push_back(std::stoll(name));
-        }
-    }
-    return numbers;
-}
-
 /// The tests the extra_tests part of the task prints, each run once. Returns whether all passed.
 static bool run_extra(const Task& task) {
     const char* set = "Extra tests";
@@ -3995,6 +3983,13 @@ static bool run_extra(const Task& task) {
         std::cout << LINE << "\n" << BLUE << "Test set: " << set << DEF << std::endl;
     }
     ide_message("testSuiteStarted", {{"name", set}});
+    if (const char* directory = std::getenv("CHELPER_RUN_INPUTS");
+            directory != nullptr && *directory != 0 && !has_environment("CHELPER_STRESS")) {
+        // (what a run before this one left there of a generated test is not this run's, whatever comes of it)
+        std::error_code gone;
+        fs::remove(fs::path(directory) / "extra.in", gone);
+        fs::remove(fs::path(directory) / "extra.ans", gone);
+    }
     int total = 0, failed = 0;
     long long max_time = 0;
     auto finish = [&](const std::string& problem) {
@@ -4038,30 +4033,51 @@ static bool run_extra(const Task& task) {
         return broken("Extra tests", "extra_tests.cpp, asked how many tests it has: " + problem);
     }
     bool was_quiet = quiet;
-    // (the numbers of the ones to run, if it is said which: all without that)
+    // The numbers of the ones that are run: all, or the ones that are chosen, each once, in their order. One
+    // that is asked for and is not there is a test that failed: it was there when it was chosen. A number is
+    // written as it is counted, in digits; what is not one is no test either.
     const bool some = has_environment("CHELPER_EXTRA_TESTS");
-    const std::vector<long long> chosen = extra_numbers();
-    // a test that is asked for and is not there is a test that failed: it was there when it was chosen
-    for (long long number : chosen) {
-        if (number >= 1 && number <= count) {
-            continue;
+    std::vector<long long> numbers;
+    if (some) {
+        std::vector<std::string> missing;
+        for (const std::string& entry : names_from("CHELPER_EXTRA_TESTS")) {
+            const bool digits = std::all_of(entry.begin(), entry.end(), [](unsigned char digit) { return digit >= '0' && digit <= '9'; });
+            std::string plain = entry;
+            if (digits) {
+                plain.erase(0, std::min(plain.find_first_not_of('0'), plain.size()));
+            }
+            long long number = digits && !plain.empty() && plain.size() <= 18 ? std::stoll(plain) : 0;
+            if (number >= 1 && number <= count) {
+                numbers.push_back(number);
+            } else {
+                missing.push_back(digits && !plain.empty() ? plain : entry);
+            }
         }
-        std::string ide_name = "Extra test " + std::to_string(number);
-        std::string missing = "there is no generated test " + std::to_string(number) + ": extra_tests.cpp has " + std::to_string(count);
-        ide_message("testStarted", {{"name", ide_name}});
-        ide_message("testFailed", {{"name", ide_name}, {"message", missing}});
-        ide_message("testFinished", {{"name", ide_name}});
-        {
-            std::lock_guard<std::mutex> lock(print_mutex);
-            std::cout << RED << missing << DEF << std::endl;
+        std::sort(numbers.begin(), numbers.end());
+        numbers.erase(std::unique(numbers.begin(), numbers.end()), numbers.end());
+        missing.erase(std::unique(missing.begin(), missing.end()), missing.end());
+        for (const std::string& entry : missing) {
+            std::string ide_name = "Extra test " + entry;
+            std::string absent = "there is no generated test " + entry + ": extra_tests.cpp has " + std::to_string(count);
+            // (said to be where a test of that number would be, so that it is run again as the one that failed)
+            if (std::all_of(entry.begin(), entry.end(), [](unsigned char digit) { return digit >= '0' && digit <= '9'; })) {
+                ide_message("testStarted", {{"name", ide_name}, {"locationHint", "chelper-extra://" + task.name + "/" + entry}});
+            } else {
+                ide_message("testStarted", {{"name", ide_name}});
+            }
+            ide_message("testFailed", {{"name", ide_name}, {"message", absent}});
+            ide_message("testFinished", {{"name", ide_name}});
+            {
+                std::lock_guard<std::mutex> lock(print_mutex);
+                std::cout << RED << absent << DEF << std::endl;
+            }
+            total++;
+            failed++;
         }
-        total++;
-        failed++;
     }
-    for (long long number = 1; number <= count; number++) {
-        if (some && std::find(chosen.begin(), chosen.end(), number) == chosen.end()) {
-            continue;
-        }
+    // (the ones that are chosen, and not every number up to the last: there may be a great many)
+    for (long long next = 1, at = 0; some ? at < static_cast<long long>(numbers.size()) : next <= count; next++, at++) {
+        const long long number = some ? numbers[static_cast<size_t>(at)] : next;
         std::string ide_name = "Extra test " + std::to_string(number);
         std::error_code ignored;
         fs::remove(answer, ignored);
@@ -4217,7 +4233,7 @@ static int run(int argc, char** argv) {
     // (none of them where none is chosen; ones that are chosen of a task that has none are tests that failed)
     const bool extra = has_environment("CHELPER_EXTRA_TESTS");
     bool passed = (extra && !has_environment("CHELPER_TESTS")) || run_stored(task);
-    if (extra ? !extra_numbers().empty() : !has_environment("CHELPER_TESTS") && !task.extra_tests.empty()) {
+    if (extra ? !names_from("CHELPER_EXTRA_TESTS").empty() : !has_environment("CHELPER_TESTS") && !task.extra_tests.empty()) {
         passed = run_extra(task) && passed;
     }
     return passed ? 0 : 1;

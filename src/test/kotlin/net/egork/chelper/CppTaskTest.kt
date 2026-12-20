@@ -258,7 +258,7 @@ class CppTaskTest : JavaCodeInsightFixtureTestCase() {
 
         // tests that a program makes are run after the ones in files
         File(root, "tasks/a_sum/extra_tests.cpp").writeText("#include <iostream>\nint main(int argc, char** argv) {\n" +
-            "    if (argc < 2) {\n        std::cout << 2 << std::endl;\n        return 0;\n    }\n" +
+            "    if (argc < 2) {\n        std::cout << 3 << std::endl;\n        return 0;\n    }\n" +
             "    std::cout << 1 << \"\\n\" << argv[1] << \" 100\\n\";\n}\n")
         val extra = run(mapOf("CHELPER_TEAMCITY" to "1"))
         assertTrue(extra, extra.contains("##teamcity[testSuiteStarted name='Extra tests']") &&
@@ -277,8 +277,10 @@ class CppTaskTest : JavaCodeInsightFixtureTestCase() {
                 !named.contains("name='Test 2'"))
             assertTrue(named, named.indexOf("name='Test 1'") < named.indexOf("name='Extra test 1'"))
             // several of them, as they are counted, and with none of them chosen none is run, nor is the program asked
-            val both = run(mapOf("CHELPER_TEAMCITY" to "1", "CHELPER_EXTRA_TESTS" to "2, 1,01,x"))
-            assertTrue(both, both.contains("name='Extra test 1'") && both.contains("name='Extra test 2'") && !both.contains("name='Test "))
+            val both = run(mapOf("CHELPER_TEAMCITY" to "1", "CHELPER_EXTRA_TESTS" to "3, 1,01,3"))
+            assertTrue(both, !both.contains("name='Extra test 2'") && !both.contains("name='Test "))
+            assertEquals(both, listOf(1, 1), listOf("testStarted name='Extra test 1'", "testStarted name='Extra test 3'").map { both.split(it).size - 1 })
+            assertTrue(both, both.indexOf("name='Extra test 1'") < both.indexOf("name='Extra test 3'"))
             val neither = run(mapOf("CHELPER_TEAMCITY" to "1", "CHELPER_EXTRA_TESTS" to "", "CHELPER_TESTS" to "2"))
             assertTrue(neither, neither.contains("name='Test 2'") && !neither.contains("Extra test") && !neither.contains("name='Test 1'"))
         } finally {
@@ -286,9 +288,14 @@ class CppTaskTest : JavaCodeInsightFixtureTestCase() {
             File(root, "tasks/a_sum/tests/2.ans").delete()
         }
         // one that is not there is a test that failed: it was there when it was chosen
-        val missing = run(mapOf("CHELPER_TEAMCITY" to "1", "CHELPER_EXTRA_TESTS" to "2,7"), false)
-        assertTrue(missing, missing.contains("testFailed name='Extra test 7' message='there is no generated test 7: extra_tests.cpp has 2'") &&
-            missing.contains("testFinished name='Extra test 2'"))
+        // (and is said to be where a test of that number would be, for it to be run again as the one that failed)
+        val missing = run(mapOf("CHELPER_TEAMCITY" to "1", "CHELPER_EXTRA_TESTS" to "2,7,7,x,0"), false)
+        assertTrue(missing, missing.contains("testStarted name='Extra test 7' locationHint='chelper-extra://a_sum/7']") &&
+            missing.contains("testFailed name='Extra test 7' message='there is no generated test 7: extra_tests.cpp has 3'") &&
+            missing.contains("testFinished name='Extra test 2'") && !missing.contains("name='Extra test 1'"))
+        assertEquals(missing, listOf(1, 1, 1), listOf("testFailed name='Extra test 7'", "testFailed name='Extra test x'", "testFailed name='Extra test 0'")
+            .map { missing.split(it).size - 1 })
+        assertEquals("extra/7", net.egork.chelper.rust.RustTaskConfiguration.failedTests(listOf("chelper-extra://a_sum/7")))
         // and is left for a debugger where it is told: a generated test is no file otherwise
         assertFalse(File(root, "kept_extra").exists())
         try {
@@ -300,10 +307,20 @@ class CppTaskTest : JavaCodeInsightFixtureTestCase() {
             run(mapOf("CHELPER_EXTRA_TESTS" to "1", "CHELPER_RUN_INPUTS" to "kept_extra"))
             assertEquals("1\n1 100\n", File(root, "kept_extra/extra.in").readText().replace("\r\n", "\n"))
             assertEquals("101\n", File(root, "kept_extra/extra.ans").readText().replace("\r\n", "\n"))
+            // (the plugin has the answer of that run, and the console of its debugger what is expected)
+            val answered = net.egork.chelper.rust.RustDebugRunner.recordRuns(
+                net.egork.chelper.rust.RustSupport.configuration(project, "a_sum", false).configuration as net.egork.chelper.rust.RustTaskConfiguration,
+                workspace, net.egork.chelper.rust.RustDebugRunner.GENERATED, null, emptyMap(), 1)
+            assertEquals(answered.text, "101\n", answered.answer?.toFile()?.readText()?.replace("\r\n", "\n"))
+            assertEquals("Extra test 1\nInput:\n1\n1 100\n\nExpected:\n101\n\nOutput:\n",
+                net.egork.chelper.rust.RustDebugRunner.runHeader(workspace, "a_sum", net.egork.chelper.rust.RustDebugRunner.GENERATED, answered.whole!!, 0, true, "Extra test 1", answered.answer))
             File(root, "tasks/a_sum/brute.cpp").delete()
             run(mapOf("CHELPER_EXTRA_TESTS" to "2", "CHELPER_RUN_INPUTS" to "kept_extra"))
             assertFalse(File(root, "kept_extra/extra.ans").exists())
             assertEquals(listOf("extra.in"), File(root, "kept_extra").list()!!.filter { it.startsWith("extra.") }.sorted())
+            // a test that is not there leaves nothing, nor what the one before it left
+            run(mapOf("CHELPER_EXTRA_TESTS" to "7", "CHELPER_RUN_INPUTS" to "kept_extra"), false)
+            assertEquals(emptyList<String>(), File(root, "kept_extra").list()!!.filter { it.startsWith("extra.") })
             // the plugin has it of that run, with what the console of its debugger starts with
             val configuration = net.egork.chelper.rust.RustSupport.configuration(project, "a_sum", false).configuration as net.egork.chelper.rust.RustTaskConfiguration
             val recorded = net.egork.chelper.rust.RustDebugRunner.recordRuns(configuration, workspace, net.egork.chelper.rust.RustDebugRunner.GENERATED, null, emptyMap(), 2)
@@ -321,6 +338,17 @@ class CppTaskTest : JavaCodeInsightFixtureTestCase() {
             tester.writeText(written.replace("CHELPER_EXTRA_TESTS", "CHELPER_EXTRA_NOTHING"))
             try {
                 assertFalse(net.egork.chelper.rust.RustDebugRunner.leavesExtra(workspace))
+                // (and is not asked for a generated test by itself: it would run every test of the task)
+                val older = net.egork.chelper.rust.RustSupport.configuration(project, "a_sum", false).configuration as net.egork.chelper.rust.RustTaskConfiguration
+                try {
+                    older.runCommand(workspace, "1,extra/2", false, null)
+                    fail("a tester that does not know of generated tests by their numbers was asked for one")
+                } catch (e: com.intellij.execution.ExecutionException) {
+                    assertTrue(e.message, e.message!!.contains("CHELPER_EXTRA_TESTS"))
+                }
+                older.runCommand(workspace, "1", false, null)
+                older.runCommand(workspace, "extra/2", true, null)
+                net.egork.chelper.rust.RustSupport.removeConfigurations(project, "a_sum")
             } finally {
                 tester.writeText(written)
             }

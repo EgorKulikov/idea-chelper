@@ -623,6 +623,20 @@ export function leavesExtra(workspace: Workspace): boolean {
     }
 }
 
+/**
+ * What the run that comes before the debugger left of a generated test, and so what is debugged: what the
+ * runs of a run twice task read, one by one (`runs`); the test, which the solution reads as it is (`test`);
+ * the test where nothing is there of what the runs of a run twice task read, which is said (`testForRuns`);
+ * or nothing (`nothing`).
+ *
+ * @param twice whether the runs of the task are debugged one by one
+ * @param runs how many runs left what they read
+ * @param whole whether the test itself was left
+ */
+export function ofGenerated(twice: boolean, runs: number, whole: boolean): 'runs' | 'test' | 'testForRuns' | 'nothing' {
+    return twice && runs > 0 ? 'runs' : !whole ? 'nothing' : twice ? 'testForRuns' : 'test';
+}
+
 /** A debug session that was asked for: whether it started, and how what it debugged ended once it is over. */
 export interface Debugged {
     started: PromiseLike<boolean>;

@@ -847,6 +847,9 @@ class RustTaskTest : JavaCodeInsightFixtureTestCase() {
         val configuration = made!!.configuration as RustTaskConfiguration
         assertEquals(listOf("b_second", "extra/3", "b_second #extra 3"), listOf(configuration.taskName, configuration.tests, configuration.name))
         assertTrue(producer.isConfigurationFromContext(configuration, context("chelper-extra://b_second/3")))
+        // (it is the test that is meant, and not what else the file of the program that makes it may be run as)
+        assertTrue(producer.isPreferredConfiguration(made, made))
+        assertTrue(producer.shouldReplace(made, made))
         assertFalse(producer.isConfigurationFromContext(configuration, context("chelper-extra://b_second/4")))
         // the tester is told the number, and no stored test
         val told = configuration.testerEnvironment(workspace, configuration.tests, false)
@@ -1409,15 +1412,23 @@ class RustTaskTest : JavaCodeInsightFixtureTestCase() {
         assertEquals("b_second" to "extra/3", RustTaskConfiguration.testAt("chelper-extra://./b_second/3"))
         assertEquals("b_second" to "_1", RustTaskConfiguration.testAt("chelper-rust://b_second/_1"))
         assertNull(RustTaskConfiguration.testAt("chelper-extra://b_second/0"))
-        assertEquals(3, RustTaskConfiguration.onlyExtra(" extra/3 "))
-        assertNull(RustTaskConfiguration.onlyExtra("extra/3,1"))
-        assertNull(RustTaskConfiguration.onlyExtra("extra"))
+        // what is written for a number and is none is a generated test all the same, which the tester says there is none of
+        assertEquals(listOf("3", "0", "x", "", null, null), listOf("extra/3", "extra/0", "extra/x", "extra/", "extra", "3").map { RustTaskConfiguration.extraEntry(it) })
+        assertEquals(listOf(3, null, null, null, null), listOf("extra/3", "extra/0", "extra/+3", "extra/99999999999", "extra/x").map { RustTaskConfiguration.extraNumber(it) })
+        // what a debugger is given of a generated test: what the runs of a run twice task read, the test, or nothing
+        fun of(older: Boolean, twice: Boolean, runs: Int, whole: Boolean) = net.egork.chelper.rust.RustDebugRunner.ofGenerated(older, twice, runs, whole)
+        assertEquals(listOf(net.egork.chelper.rust.RustDebugRunner.Companion.OfGenerated.OLDER, net.egork.chelper.rust.RustDebugRunner.Companion.OfGenerated.OLDER), listOf(of(true, true, 2, true), of(true, false, 0, false)))
+        assertEquals(listOf(net.egork.chelper.rust.RustDebugRunner.Companion.OfGenerated.RUNS, net.egork.chelper.rust.RustDebugRunner.Companion.OfGenerated.RUNS, net.egork.chelper.rust.RustDebugRunner.Companion.OfGenerated.RUNS), listOf(of(false, true, 2, true), of(false, true, 1, true), of(false, true, 2, false)))
+        // (a task that is not run twice reads the test, whatever its interactor was sent, and nothing else in its place)
+        assertEquals(listOf(net.egork.chelper.rust.RustDebugRunner.Companion.OfGenerated.TEST, net.egork.chelper.rust.RustDebugRunner.Companion.OfGenerated.TEST, net.egork.chelper.rust.RustDebugRunner.Companion.OfGenerated.NOTHING, net.egork.chelper.rust.RustDebugRunner.Companion.OfGenerated.NOTHING), listOf(of(false, false, 0, true), of(false, false, 2, true),
+            of(false, false, 2, false), of(false, false, 0, false)))
+        assertEquals(listOf(net.egork.chelper.rust.RustDebugRunner.Companion.OfGenerated.TEST_FOR_RUNS, net.egork.chelper.rust.RustDebugRunner.Companion.OfGenerated.NOTHING), listOf(of(false, true, 0, true), of(false, true, 0, false)))
         // a debugger takes one test, the first: a generated one if that is first
         assertEquals(listOf(3, 3, null, null), listOf("extra/3", " extra/3,extra/5,1", "1,extra/3", null).map { RustTaskConfiguration.firstExtra(it) })
         assertEquals(listOf(true, true, false, false), listOf("extra/3", "1, extra/3", "1,2", null).map { RustTaskConfiguration.hasExtra(it) })
         val generated = RustSupport.configuration(project, "b_second", false).configuration as RustTaskConfiguration
-        val told = generated.testerEnvironment(RustWorkspace.of(project)!!, "extra/3,2,extra/1", false)
-        assertEquals(listOf("3,1", "2"), listOf(told["CHELPER_EXTRA_TESTS"], told["CHELPER_TESTS"]))
+        val told = generated.testerEnvironment(RustWorkspace.of(project)!!, "extra/3,2,extra/1,extra/x", false)
+        assertEquals(listOf("3,1,x", "2"), listOf(told["CHELPER_EXTRA_TESTS"], told["CHELPER_TESTS"]))
         val alone = generated.testerEnvironment(RustWorkspace.of(project)!!, "extra/3", false)
         assertEquals("3", alone["CHELPER_EXTRA_TESTS"])
         assertFalse(alone.containsKey("CHELPER_TESTS"))

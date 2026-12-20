@@ -191,7 +191,7 @@ class RustStarterTest : JavaCodeInsightFixtureTestCase() {
         try {
             val written = part.readText()
             assertTrue(written, written.contains("const TESTS: u64 = 1;") && written.contains("    // out.println(n);\n"))
-            part.writeText(written.replace("const TESTS: u64 = 1;", "const TESTS: u64 = 2;")
+            part.writeText(written.replace("const TESTS: u64 = 1;", "const TESTS: u64 = 3;")
                 .replace("    // out.println(n);\n", "    out.println(format!(\"1\\n{number} 100\"));\n"))
             fun run(vararg told: Pair<String, String>, succeeds: Boolean = true): String {
                 val builder = ProcessBuilder("cargo", "run", "--quiet", "--package", "tester", "--", "run", "a_sum")
@@ -217,18 +217,40 @@ class RustStarterTest : JavaCodeInsightFixtureTestCase() {
             assertTrue(named, named.indexOf("name='Test 1'") < named.indexOf("name='Extra test 1'"))
             // not with stored tests that are chosen and no generated one; several of them, as they are counted
             assertFalse(run("CHELPER_TEAMCITY" to "1", "CHELPER_TESTS" to "1").contains("Extra test"))
-            val both = run("CHELPER_TEAMCITY" to "1", "CHELPER_EXTRA_TESTS" to "2, 1,01,x")
-            assertTrue(both, both.contains("name='Extra test 1'") && both.contains("name='Extra test 2'") && !both.contains("name='Test "))
+            val both = run("CHELPER_TEAMCITY" to "1", "CHELPER_EXTRA_TESTS" to "3, 1,01,3")
+            assertTrue(both, !both.contains("name='Extra test 2'") && !both.contains("name='Test "))
+            assertEquals(both, listOf(1, 1), listOf("testStarted name='Extra test 1'", "testStarted name='Extra test 3'").map { both.split(it).size - 1 })
             assertFalse(run("CHELPER_TEAMCITY" to "1", "CHELPER_EXTRA_TESTS" to "", "CHELPER_TESTS" to "1").contains("Extra test"))
             // one that is not there is a test that failed: it was there when it was chosen
-            val missing = run("CHELPER_TEAMCITY" to "1", "CHELPER_EXTRA_TESTS" to "2,7", succeeds = false)
-            assertTrue(missing, missing.contains("testFailed name='Extra test 7' message='there is no generated test 7: a_sum_extra_tests.rs has 2'") &&
-                missing.contains("testFinished name='Extra test 2'"))
+            // (and is said to be where a test of that number would be, for it to be run again as the one that failed)
+            val missing = run("CHELPER_TEAMCITY" to "1", "CHELPER_EXTRA_TESTS" to "2,7,7,x,0", succeeds = false)
+            assertTrue(missing, missing.contains("testStarted name='Extra test 7' locationHint='chelper-extra://a_sum/7']") &&
+                missing.contains("testFailed name='Extra test 7' message='there is no generated test 7: a_sum_extra_tests.rs has 3'") &&
+                missing.contains("testFinished name='Extra test 2'") && !missing.contains("name='Extra test 1'"))
+            assertEquals(missing, listOf(1, 1, 1), listOf("testFailed name='Extra test 7'", "testFailed name='Extra test x'", "testFailed name='Extra test 0'")
+                .map { missing.split(it).size - 1 })
             // and is left for a debugger where it is told: a generated test is no file otherwise
             assertFalse(File(root, "kept_extra").exists())
             run("CHELPER_EXTRA_TESTS" to "2", "CHELPER_RUN_INPUTS" to "kept_extra")
             assertEquals("1\n2 100\n", File(root, "kept_extra/extra.in").readText())
             assertFalse(File(root, "kept_extra/extra.ans").exists())
+            // with its answer, where the task has a slow solution that is right; what the test before it left is gone
+            val brute = File(root, "tasks/a_sum/src/bin/a_sum_brute.rs")
+            brute.writeText("fn main() {\n    let text = std::io::read_to_string(std::io::stdin()).unwrap();\n" +
+                "    let numbers: Vec<i64> = text.split_whitespace().map(|number| number.parse().unwrap()).collect();\n" +
+                "    println!(\"{}\", numbers[1] + numbers[2]);\n}\n")
+            try {
+                run("CHELPER_EXTRA_TESTS" to "1", "CHELPER_RUN_INPUTS" to "kept_extra")
+                assertEquals("1\n1 100\n", File(root, "kept_extra/extra.in").readText())
+                assertEquals("101\n", File(root, "kept_extra/extra.ans").readText())
+            } finally {
+                brute.delete()
+            }
+            run("CHELPER_EXTRA_TESTS" to "2", "CHELPER_RUN_INPUTS" to "kept_extra")
+            assertEquals(listOf("extra.in"), File(root, "kept_extra").list()!!.filter { it.startsWith("extra.") }.sorted())
+            // a test that is not there leaves nothing, nor what the one before it left
+            run("CHELPER_EXTRA_TESTS" to "7", "CHELPER_RUN_INPUTS" to "kept_extra", succeeds = false)
+            assertEquals(emptyList<String>(), File(root, "kept_extra").list()!!.filter { it.startsWith("extra.") })
             assertTrue(net.egork.chelper.rust.RustDebugRunner.leavesExtra(workspace))
         } finally {
             File(root, "kept_extra").deleteRecursively()

@@ -115,8 +115,8 @@ with a message and leaves it as it is.
   tester that knows `CHELPER_EXTRA_TESTS` (**Update Project Files** in a project that was set up before), and
   a solution that is debugged by itself: not a Rust task whose tester is a library, where a message says so.
   The test is made anew by its number, so the program that makes the tests is to print the same test for the
-  same number, as its template does. (Run on such an item does not run it alone: generated tests are run
-  with the task.)
+  same number, as its template does. (Run on such an item alone runs nothing: generated tests are run with their task, by Run on
+  the task.)
 - **Switch Between Debug and Release Build** is kept per task, in its `task.json` (Rust and C++). A
   `task.json` that cannot be read is not written over: the error says so.
 

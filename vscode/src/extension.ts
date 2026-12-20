@@ -6,7 +6,7 @@ import { LANGUAGES, Language, PROPERTIES_ENCODING, SETTINGS_FILE, Settings, Work
 import { Properties } from './properties';
 import * as tasks from './tasks';
 import * as starter from './starter';
-import { JUDGES, Judge, SESSIONS, SUBMITTER_SITES, debugBuildCommand, Debugged, debugConfiguration, debugOneByOne, freeRecording, freeRecordings, keepRecording, leavesExtra, leavesRuns, GENERATED, newRecording, recordedRuns, fromRoot, gone, kill, runCommand, submissionCommand, submissionCopy,
+import { JUDGES, Judge, SESSIONS, SUBMITTER_SITES, debugBuildCommand, Debugged, debugConfiguration, debugOneByOne, freeRecording, freeRecordings, keepRecording, leavesExtra, leavesRuns, ofGenerated, GENERATED, newRecording, recordedRuns, fromRoot, gone, kill, runCommand, submissionCommand, submissionCopy,
     submissionPlace, judgesFor, loginCommand, sessionsAreTracked, submitterCommand, submitterRefusal, testerEnvironment, testsCommand, writtenSince } from './commands';
 import { Listener } from './listener';
 import { DRAIN, Failure, Testing } from './testing';
@@ -1009,7 +1009,8 @@ async function debug(task?: string, test?: string | null, anyway = false, extra?
         };
         const ended = recorded.code === 0 ? '' : ` (it ended with ${recorded.code ?? 'no exit code'})`;
         const label = extra !== undefined ? `extra test ${extra}` : `test ${on}`;
-        if (extra !== undefined && recorded.inputs.length === 0 && recorded.whole === undefined) {
+        const made = extra === undefined ? null : ofGenerated(twice, recorded.inputs.length, recorded.whole !== undefined);
+        if (made === 'nothing') {
             // there is nothing to read a generated test from but what the tester left
             vscode.window.showWarningMessage(recorded.recording === '' ? `${named} could not be run before it is debugged: ${recorded.text}. Nothing is debugged.`
                 : `The run of ${named} on extra test ${extra} that comes before the debugger left no test${ended}: nothing is debugged.` + printed());
@@ -1021,12 +1022,12 @@ async function debug(task?: string, test?: string | null, anyway = false, extra?
             // (nowhere to keep it: the test was not run)
             vscode.window.showWarningMessage(`${named} could not be run before it is debugged: ${recorded.text}. ` +
                 'The solution is debugged reading the test as it is.');
-        } else if (recorded.inputs.length > 0 || recorded.whole !== undefined) {
+        } else if (made !== null || recorded.inputs.length > 0) {
             // A generated test of a task that is not run twice is read as it is, in the one session, whatever
             // its interactor was sent: as a stored one is.
-            const numbered = recorded.inputs.length > 0 && (extra === undefined || twice);
+            const numbered = made === null || made === 'runs';
             const runs = numbered ? recorded.inputs : [recorded.whole!];
-            if (!numbered && twice) {
+            if (made === 'testForRuns') {
                 // (as with a stored test whose run left nothing of what its runs read)
                 vscode.window.showWarningMessage(`The run of ${named} on ${label} left nothing of what its runs read${ended}` +
                     ': the solution is debugged reading the test as it is.' + printed());

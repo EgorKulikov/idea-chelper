@@ -537,8 +537,8 @@ for any longer; a Debug that is started while such a session may still come, or 
 are called otherwise, "… run 1, anew 1", as the IDE starts what is called the same once at a time). That a run was stopped is known by the
 code its program ended with, which is not 0 in RustRover and CLion (as seen on Linux: where a debugger ends
 a stopped program with 0, the second run is debugged after it), and in PyCharm by the tool, see below. (On Windows a
-Rust task cannot be built while its program runs: a Debug of it that goes on is stopped before the task is
-debugged anew.) A run
+Rust task cannot be built while its program runs: stop a Debug of it that goes on before you debug the task
+anew.) A run
 that is started anew from its tab (Rerun) is not followed any more: the Debug is over with the run that was
 ended for it, so Debug the task again instead; so is the first run of a Debug that another Debug of the same task has
 taken the place of. If the first run fails without the debugger too, there is nothing for a second one to

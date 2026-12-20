@@ -97,7 +97,7 @@ with a message and leaves it as it is.
   the first run reads "first" and the test, and once the debugger says it has ended with 0 the second one
   reads what the first printed in that run of the tester (not in its debug session). A run that fails or is
   stopped is the last (one that you start anew in its debugger is that run still; on Windows a Rust task cannot be built while
-  its program runs, so a session of it that goes on is stopped before the task is debugged anew) (a message says that the second was not debugged, also where the debugger did not
+  its program runs: stop a session of it that goes on before you debug the task anew) (a message says that the second was not debugged, also where the debugger did not
   say how the first ended), and so is one of a Debug that another one of the task replaced. The run of the tester is stopped at twice the time
   limit, or two seconds over it, so a solution that never ends is debugged too; if it leaves what only the
   first run read (a first run that failed), a warning says so and that run is debugged. If it leaves

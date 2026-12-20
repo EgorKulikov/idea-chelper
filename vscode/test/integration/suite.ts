@@ -1263,6 +1263,7 @@ export async function run(): Promise<void> {
                                 // A first run that the one who debugs starts anew is that run still: the second is
                                 // not debugged because the debugger of the first was ended for that, and it is once
                                 // the first has ended well.
+                                console.log(`    ${what}: a first run that is started anew`);
                                 held = true;
                                 holding = undefined;
                                 assert.equal(await execute('chelper.debug'), true, `${what}: the debugger starts`);
@@ -1294,6 +1295,11 @@ export async function run(): Promise<void> {
                             // A Debug that another Debug of the task takes the place of starts no session any more: its
                             // first run is held, the Debug after it goes through both of its runs meanwhile, and
                             // when the held one is over nothing comes of it. The sessions are alike by their names.
+                            // (Not where the program of a task cannot be built while it runs, which is so of a Rust
+                            // task on Windows: cargo writes the program anew, and Windows does not let go of one that runs.)
+                            const rebuilt = !(process.platform === 'win32' && id === 'rust');
+                            console.log(`    ${what}: a Debug that takes the place of one whose first run is held${rebuilt ? '' : ': not here'}`);
+                            if (rebuilt) {
                             held = true;
                             holding = undefined;
                             assert.equal(await execute('chelper.debug'), true, `${what}: the debugger starts`);
@@ -1324,6 +1330,7 @@ export async function run(): Promise<void> {
                             assert.equal(codes[names[1]], 0, `${what}: that run ends well${said()}`);
                             assert.deepEqual([codesOf[earlier.id], codesOf[later.id]], [0, 0],
                                 `${what}: the run that was held ended well, as the first run of the Debug that took the place did${said()}`);
+                            }
                             started = [];
                             ended = [];
                             order = [];
@@ -1331,6 +1338,7 @@ export async function run(): Promise<void> {
                             if (one.name === 'run twice') {
                                 // A first run that fails under its debugger, by itself, is the last, the second
                                 // being there to be debugged: what the debugger says of how it ended is heard.
+                                console.log(`    ${what}: a first run that fails under its debugger`);
                                 failing = true;
                                 holding = undefined;
                                 assert.equal(await execute('chelper.debug'), true, `${what}: the debugger starts`);

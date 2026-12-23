@@ -49,9 +49,14 @@ class SubmitterOutput(
     /**
      * Something the tool asks of the user, see the `ask` event: a line of text, one that is not shown, one
      * of the options, or JSON to paste. [detail] is what the user has to know to answer, [site] the judge
-     * as the tool calls it.
+     * as the tool calls it, and [field] the value it asks for.
      */
-    class Question(val kind: String, val text: String, val options: List<String>, val detail: String, val site: String) {
+    class Question(declaredKind: String?, val text: String, val options: List<String>, val detail: String, val site: String,
+                   val field: String? = null, internal val ordinal: Long = 0) {
+        val kind = declaredKind ?: "text"
+        internal val isLogin = declaredKind == "text" && field == "login"
+        internal val isPassword = declaredKind == "secret" && field == "password"
+
         /**
          * The line that answers the question: one JSON value, a string, the number of an option, the pasted
          * array; null for no answer. @return null if what was given cannot be the answer
@@ -73,6 +78,8 @@ class SubmitterOutput(
     }
 
     private var question: Question? = null
+    internal var questionsAsked = 0L
+        private set
 
     /** Whether the tool has asked for cookies the way one that cannot ask a tool does: it then waits for ever. */
     var waitsForPaste = false
@@ -219,8 +226,8 @@ class SubmitterOutput(
             "ask" -> if (!isOver) {
                 val options = event.get("options")?.takeIf { it.isJsonArray }?.asJsonArray
                     ?.mapNotNull { it.takeIf { option -> option.isJsonPrimitive }?.asString } ?: emptyList()
-                question = Question(string("kind") ?: "text", string("text") ?: "", options, string("detail") ?: "",
-                    string("site") ?: "")
+                question = Question(string("kind"), string("text") ?: "", options, string("detail") ?: "",
+                    string("site") ?: "", string("field"), ++questionsAsked)
                 waitsForPaste = false
                 asks = true
                 if (!outcome.isFinal) {

@@ -1,17 +1,28 @@
 package net.egork.chelper
 
+import com.google.gson.Gson
+import com.google.gson.JsonObject
 import com.intellij.execution.configurations.GeneralCommandLine
+import com.intellij.openapi.ui.DialogWrapper
 import com.intellij.testFramework.PlatformTestUtil
 import com.intellij.testFramework.fixtures.BasePlatformTestCase
+import com.intellij.testFramework.runInEdtAndWait
+import com.intellij.ui.UiInterceptors
+import com.intellij.util.ui.UIUtil
 import com.intellij.util.xmlb.XmlSerializer
 import net.egork.chelper.submit.Judge
 import net.egork.chelper.submit.LoginAction
+import net.egork.chelper.submit.LoginCredentials
+import net.egork.chelper.submit.LoginCredentialsDialog
 import net.egork.chelper.submit.Outcome
 import net.egork.chelper.submit.Submission
 import net.egork.chelper.submit.Submissions
 import net.egork.chelper.submit.SubmitterOutput
 import net.egork.chelper.submit.Web
 import java.io.File
+import javax.swing.JLabel
+import javax.swing.JPasswordField
+import javax.swing.JTextField
 
 /**
  * Following the submitter tool: its event lines, its plain output when there are none, and the history
@@ -335,6 +346,7 @@ class SubmissionsTest : BasePlatformTestCase() {
         assertTrue(output.hasQuestion())
         val question = output.takeQuestion()!!
         assertEquals("choice", question.kind)
+        assertEquals("auth", question.field)
         assertEquals("How", question.text)
         assertEquals(listOf("Log in", "Anonymously"), question.options)
         assertEquals("Generate an API key at https://example.com/developer", question.detail)
@@ -589,6 +601,325 @@ class SubmissionsTest : BasePlatformTestCase() {
     """.trimIndent().replace('@', '$') + "\n"
 
     private val test: String get() = "${javaClass.simpleName}.$name"
+
+    private val codechefUrl = "https://www.codechef.com/problems/FLOW001"
+    private val loginValue = " user\"\\é "
+    private val passwordValue = " pass\"\\密\t "
+
+    fun testOneCredentialFormForSubmission() = checkCredentialForm(login = false)
+
+    fun testOneCredentialFormForLogin() = checkCredentialForm(login = true)
+
+    private fun checkCredentialForm(login: Boolean) {
+        if (missing(test, Tools.noPython())) {
+            return
+        }
+        val submissions = Submissions(project).apply { sound = false }
+        val judges = listOf(
+            "codechef" to codechefUrl,
+            "ucup" to "https://contest.ucup.ac/contest/1/problem/1",
+            "uoj" to "https://uoj.ac/problem/1",
+            "toph" to "https://toph.co/p/a",
+            "yosupo" to "https://judge.yosupo.jp/problem/aplusb",
+        )
+        try {
+            for ((site, url) in judges) {
+                val judge = Judge.ALL.single { it.name == site }
+                val individual = ArrayList<Pair<String, String?>>()
+                val forms = ArrayList<Pair<String, String>>()
+                val enteredPassword = passwordValue.toCharArray()
+                submissions.answerer = { _, _, question ->
+                    individual.add(question.kind to question.field)
+                    if (question.field == "auth") "0" else null
+                }
+                submissions.credentialAnswerer = { _, namedJudge, question ->
+                    forms.add(namedJudge.title to question.detail)
+                    LoginCredentials(loginValue, enteredPassword)
+                }
+                val steps = buildList {
+                    if (site == "yosupo") {
+                        val choice = credentialQuestion("choice", "auth", site).apply {
+                            add("options", Gson().toJsonTree(listOf("Log in", "Anonymously")))
+                        }
+                        add(choice to 0)
+                    }
+                    add(credentialQuestion("text", "login", site) to loginValue)
+                    add(credentialQuestion("secret", "password", site) to passwordValue)
+                }
+                val line = credentialScript(*steps.toTypedArray(), login = login)
+                if (login) {
+                    submissions.login(judge, line)
+                } else {
+                    submissions.submit("A. Login needed for ${judge.title}", url, line)
+                }
+                val entry = submissions.submissions.first()
+                assertAccepted(submissions, entry)
+                assertEquals(site, listOf(judge.title to "Use your <account> & password"), forms)
+                assertEquals(site, if (site == "yosupo") listOf("choice" to "auth") else emptyList(), individual)
+                assertTrue("the consumed password was cleared", enteredPassword.all { it == '\u0000' })
+                assertEquals("", entry.log)
+                assertEquals("", submissions.state.submissions.first().log)
+            }
+        } finally {
+            submissions.dispose()
+        }
+    }
+
+    fun testCancellingCredentialFormSendsNull() {
+        if (missing(test, Tools.noPython())) {
+            return
+        }
+        val submissions = Submissions(project).apply { sound = false }
+        val judge = Judge.ALL.single { it.name == "codechef" }
+        val individual = ArrayList<String>()
+        submissions.answerer = { _, _, question -> individual.add(question.kind); null }
+        try {
+            for (login in listOf(false, true)) {
+                val dialogs = ArrayList<String>()
+                interceptCredentialForm(DialogWrapper.CANCEL_EXIT_CODE) { dialog ->
+                    val (user, password) = credentialFields(dialog)
+                    user.text = loginValue
+                    password.text = passwordValue
+                    dialogs.add(dialog.title)
+                }
+                val line = credentialScript(credentialQuestion("text", "login") to null, login = login)
+                if (login) {
+                    submissions.login(judge, line)
+                } else {
+                    submissions.submit("A. Cancelled", codechefUrl, line)
+                }
+                val entry = submissions.submissions.first()
+                until("the submitter ends after cancellation") { submissions.followed == 0 }
+                assertEquals(Outcome.FAILED, entry.outcome())
+                assertEquals("No answer was given", entry.status)
+                assertEquals(listOf("Log in to CodeChef"), dialogs)
+                assertTrue("no separate prompts", individual.isEmpty())
+            }
+        } finally {
+            submissions.dispose()
+        }
+    }
+
+    fun testPasswordOnlyAnswersTheNextMatchingQuestion() {
+        if (missing(test, Tools.noPython())) {
+            return
+        }
+        val submissions = Submissions(project).apply { sound = false }
+        val normal = "individual reply"
+        val following = listOf(
+            credentialQuestion("secret", "password") to passwordValue,
+            credentialQuestion("secret", "token") to normal,
+            credentialQuestion("secret", "password", site = "toph") to normal,
+            credentialQuestion("text", "hint") to normal,
+            credentialQuestion("secret", null) to normal,
+        )
+        try {
+            for ((next, expected) in following) {
+                val entered = passwordValue.toCharArray()
+                submissions.credentialAnswerer = { _, _, _ -> LoginCredentials(loginValue, entered) }
+                submissions.answerer = { _, _, _ ->
+                    assertTrue("the pending password was cleared before asking", entered.all { it == '\u0000' })
+                    normal
+                }
+                submissions.submit("A. Next question", codechefUrl, credentialScript(
+                    credentialQuestion("text", "login") to loginValue,
+                    next to expected,
+                    credentialQuestion("secret", "password") to normal,
+                ))
+                assertAccepted(submissions, submissions.submissions.first())
+            }
+        } finally {
+            submissions.dispose()
+        }
+    }
+
+    fun testLoginWithoutMatchingMetadataStaysSeparate() {
+        if (missing(test, Tools.noPython())) {
+            return
+        }
+        val submissions = Submissions(project).apply { sound = false }
+        val standalone = listOf(
+            codechefUrl to credentialQuestion("text", null),
+            codechefUrl to credentialQuestion(null, "login"),
+            codechefUrl to credentialQuestion("text", "login", site = ""),
+            codechefUrl to credentialQuestion("text", "login", site = "toph"),
+            "https://codeforces.com/problemset/problem/1/A" to credentialQuestion("text", "login", site = "codeforces"),
+        )
+        val asked = ArrayList<Pair<String, String?>>()
+        val token = "test API token"
+        submissions.credentialAnswerer = { _, judge, _ -> fail("Unexpected form for ${judge.title}"); null }
+        submissions.answerer = { _, _, question ->
+            asked.add(question.kind to question.field)
+            if (question.field == "token") token else loginValue
+        }
+        try {
+            for ((url, question) in standalone) {
+                submissions.submit("A. Separate questions", url, credentialScript(question to loginValue))
+                assertAccepted(submissions, submissions.submissions.first())
+            }
+            assertEquals(List(standalone.size) { "text" }, asked.map { it.first })
+            asked.clear()
+            submissions.submit("A. Kattis token", "https://open.kattis.com/problems/hello", credentialScript(
+                credentialQuestion("text", "login", site = "kattis") to loginValue,
+                credentialQuestion("secret", "token", site = "kattis") to token,
+            ))
+            assertAccepted(submissions, submissions.submissions.first())
+            assertEquals(listOf("text" to "login", "secret" to "token"), asked)
+        } finally {
+            submissions.dispose()
+        }
+    }
+
+    fun testPasswordStaysWithTheSubmitterThatAsked() = withPendingPassword { submissions, first, go, entered ->
+        submissions.answerer = { _, _, _ -> "separate process" }
+        submissions.submit("B. Other", codechefUrl, credentialScript(
+            credentialQuestion("secret", "password") to "separate process",
+        ))
+        assertAccepted(submissions, submissions.submissions.first(), stillRunning = 1)
+        go.writeText("")
+        assertAccepted(submissions, first)
+        assertTrue("the consumed password was cleared", entered.all { it == '\u0000' })
+    }
+
+    fun testRemovingSubmissionClearsPendingPassword() = withPendingPassword { submissions, entry, _, entered ->
+        submissions.remove(entry)
+        assertTrue("removing the submission cleared its password", entered.all { it == '\u0000' })
+    }
+
+    fun testDisposingSubmissionsClearsPendingPassword() = withPendingPassword { submissions, _, _, entered ->
+        submissions.dispose()
+        assertTrue("disposing the submissions cleared the password", entered.all { it == '\u0000' })
+    }
+
+    private fun withPendingPassword(check: (Submissions, Submission, File, CharArray) -> Unit) {
+        if (missing(test, Tools.noPython())) {
+            return
+        }
+        val submissions = Submissions(project).apply { sound = false }
+        val directory = com.intellij.openapi.util.io.FileUtil.createTempDirectory("chelper-credential-test", null)
+        val entered = passwordValue.toCharArray()
+        submissions.credentialAnswerer = { _, _, _ -> LoginCredentials(loginValue, entered) }
+        var process: Process? = null
+        submissions.started = { _, handler -> process = handler.process }
+        try {
+            val go = File(directory, "go")
+            submissions.submit("A. First", codechefUrl, credentialScript(
+                credentialQuestion("text", "login") to loginValue,
+                credentialQuestion("secret", "password") to passwordValue,
+                pauseAfterLogin = go,
+            ))
+            submissions.started = null
+            val first = submissions.submissions.single()
+            until("the first submitter got the login") { submissions.state.submissions.single().status == "Login received" }
+            assertTrue("the password is still pending", entered.concatToString() == passwordValue)
+            check(submissions, first, go, entered)
+            until("the paused submitter exits") { process?.isAlive == false }
+        } finally {
+            submissions.dispose()
+            process?.takeIf { it.isAlive }?.destroyForcibly()
+            directory.deleteRecursively()
+        }
+    }
+
+    fun testCredentialFormValidatesAndClearsPasswordAfterOkAndCancel() = runInEdtAndWait {
+        val judge = Judge.of(codechefUrl)!!
+        val question = SubmitterOutput.Question("text", "Enter your login", emptyList(), "Use <account> & password", "codechef", "login")
+        for (exit in listOf(DialogWrapper.OK_EXIT_CODE, DialogWrapper.CANCEL_EXIT_CODE)) {
+            val dialog = LoginCredentialsDialog(project, judge, question)
+            try {
+                val (login, password) = credentialFields(dialog)
+                val labels = UIUtil.findComponentsOfType(dialog.form, JLabel::class.java)
+                assertTrue(dialog.title.contains("CodeChef"))
+                assertTrue(login.isEditable && password.isEditable)
+                assertTrue(password.echoCharIsSet())
+                assertTrue(labels.any { it.labelFor === login } && labels.any { it.labelFor === password })
+                assertTrue(labels.any { it.text?.contains("Use &lt;account&gt; &amp; password") == true })
+                assertSame(login, dialog.preferredFocusedComponent)
+                interceptCredentialForm(exit) { shown ->
+                    assertSame(dialog, shown)
+                    login.text = " "
+                    assertSame(login, dialog.doValidate()?.component)
+                    login.text = loginValue
+                    password.text = " "
+                    assertSame(password, dialog.doValidate()?.component)
+                    password.text = passwordValue
+                    assertNull(dialog.doValidate())
+                }
+                val credentials = dialog.ask()
+                try {
+                    if (exit == DialogWrapper.OK_EXIT_CODE) {
+                        assertEquals(loginValue, credentials?.login)
+                        assertTrue("the returned password matches the edited field",
+                            credentials?.password?.contentEquals(passwordValue.toCharArray()) == true)
+                    } else {
+                        assertNull(credentials)
+                    }
+                    assertEquals(0, password.document.length)
+                } finally {
+                    credentials?.password?.fill('\u0000')
+                }
+            } finally {
+                if (!dialog.isDisposed) dialog.close(DialogWrapper.CANCEL_EXIT_CODE)
+            }
+        }
+    }
+
+    private fun credentialFields(dialog: LoginCredentialsDialog): Pair<JTextField, JPasswordField> {
+        val password = UIUtil.findComponentsOfType(dialog.form, JPasswordField::class.java).single()
+        val login = UIUtil.findComponentsOfType(dialog.form, JTextField::class.java).single { it !== password }
+        return login to password
+    }
+
+    private fun interceptCredentialForm(exit: Int, edit: (LoginCredentialsDialog) -> Unit) {
+        UiInterceptors.registerPossible(testRootDisposable,
+            object : UiInterceptors.UiInterceptor<LoginCredentialsDialog>(LoginCredentialsDialog::class.java) {
+                override fun doIntercept(dialog: LoginCredentialsDialog) {
+                    try {
+                        edit(dialog)
+                    } finally {
+                        dialog.close(exit)
+                    }
+                }
+            })
+    }
+
+    private fun assertAccepted(submissions: Submissions, entry: Submission, stillRunning: Int = 0) {
+        until("the submitter for ${entry.task} ends") { submissions.followed == stillRunning }
+        assertEquals(entry.status, Outcome.ACCEPTED, entry.outcome())
+    }
+
+    private fun credentialQuestion(kind: String?, field: String?, site: String = "codechef"): JsonObject =
+        JsonObject().apply {
+            addProperty("event", "ask")
+            if (kind != null) addProperty("kind", kind)
+            if (field != null) addProperty("field", field)
+            addProperty("site", site)
+            addProperty("text", "Enter $field")
+            addProperty("detail", "Use your <account> & password")
+        }
+
+    private fun credentialScript(vararg steps: Pair<JsonObject, Any?>, login: Boolean = false,
+                                 pauseAfterLogin: File? = null): GeneralCommandLine {
+        val fixture = Gson().toJson(steps.map { (question, answer) -> listOf(question, answer) })
+        val script = """
+            import json, pathlib, sys, time
+            for index, (question, expected) in enumerate(json.loads(sys.argv[1])):
+                print('##submitter ' + json.dumps(question), file=sys.stderr, flush=True)
+                actual = json.loads(sys.stdin.readline())
+                if type(actual) != type(expected) or actual != expected:
+                    sys.exit('wrong reply to question ' + str(index + 1))
+                if actual is None:
+                    print('##submitter {"event":"error","reason":"no_answer","text":"No answer was given"}', file=sys.stderr)
+                    sys.exit(1)
+                if index == 0 and sys.argv[3]:
+                    print('##submitter {"event":"progress","text":"Login received"}', file=sys.stderr, flush=True)
+                    while not pathlib.Path(sys.argv[3]).exists():
+                        time.sleep(0.02)
+            if sys.argv[2] == 'false':
+                print('##submitter {"event":"verdict","outcome":"accepted","text":"Accepted"}', file=sys.stderr)
+        """.trimIndent()
+        return GeneralCommandLine(Tools.python, "-X", "utf8", "-c", script, fixture, login.toString(), pauseAfterLogin?.path ?: "")
+    }
 
     fun testAnsweringTheSubmitter() {
         if (missing(test, Tools.noShell())) {

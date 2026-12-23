@@ -58,8 +58,27 @@ class Submissions(private val project: Project) : PersistentStateComponent<Submi
     }
 
     /** A submitter that is still running. */
-    private class Running(val handler: OSProcessHandler, login: Boolean) {
+    private class Running(val handler: OSProcessHandler, login: Boolean, val credentialJudge: Judge?) {
         val output = SubmitterOutput(login)
+
+        /** The password entered with a login, held under [lock] until the very next question. */
+        var password: PendingPassword? = null
+
+        fun clearPassword() {
+            password?.value?.fill('\u0000')
+            password = null
+        }
+
+        fun takePassword(question: SubmitterOutput.Question): String? {
+            val pending = password ?: return null
+            return try {
+                if (question.ordinal == pending.ordinal && question.isPassword && question.site == credentialJudge?.name) {
+                    pending.value.concatToString()
+                } else null
+            } finally {
+                clearPassword()
+            }
+        }
 
         /**
          * The number of the wait for a paste that was noticed last, see [SubmitterOutput.pasteWaits]: every
@@ -70,6 +89,8 @@ class Submissions(private val project: Project) : PersistentStateComponent<Submi
         /** Claimed by whoever announces the verdict, so that it is announced once. */
         val announced = AtomicBoolean()
     }
+
+    private class PendingPassword(val ordinal: Long, val value: CharArray)
 
     /** Guards the history and the fields of the submissions in it. */
     private val lock = Any()
@@ -162,6 +183,7 @@ class Submissions(private val project: Project) : PersistentStateComponent<Submi
         val entries = synchronized(lock) {
             disposed = true
             val all = ArrayList(running.values)
+            all.forEach { it.clearPassword() }
             running.clear()
             all
         }
@@ -196,7 +218,7 @@ class Submissions(private val project: Project) : PersistentStateComponent<Submi
     fun remove(submission: Submission) {
         val entry = synchronized(lock) {
             saved.submissions.remove(submission)
-            running.remove(submission)
+            running.remove(submission)?.also { it.clearPassword() }
         }
         entry?.handler?.destroyProcess()
         changed()
@@ -206,16 +228,17 @@ class Submissions(private val project: Project) : PersistentStateComponent<Submi
      * Runs the submitter with the given command line (the SUBMITTER_EVENTS variable should be set in it)
      * and shows the submission in the tool window.
      */
-    fun submit(task: String, problemUrl: String, commandLine: GeneralCommandLine) = start(task, problemUrl, commandLine, false)
+    fun submit(task: String, problemUrl: String, commandLine: GeneralCommandLine) = start(task, problemUrl, commandLine)
 
     /**
      * Logs in to a judge ahead of the submissions: runs `submitter login <judge>` with the given command
      * line and shows it among the submissions, where it asks what it has to as a submission does. It has
      * no verdict: it is done when the submitter ends, and has worked if that ended well.
      */
-    fun login(judge: Judge, commandLine: GeneralCommandLine) = start(loginTitle(judge), judge.address, commandLine, true)
+    fun login(judge: Judge, commandLine: GeneralCommandLine) = start(loginTitle(judge), judge.address, commandLine, judge)
 
-    private fun start(task: String, problemUrl: String, commandLine: GeneralCommandLine, login: Boolean) {
+    private fun start(task: String, problemUrl: String, commandLine: GeneralCommandLine, loginJudge: Judge? = null) {
+        val login = loginJudge != null
         val submission = Submission()
         submission.task = task
         submission.problemUrl = problemUrl
@@ -230,7 +253,10 @@ class Submissions(private val project: Project) : PersistentStateComponent<Submi
             }
             saved.submissions.add(0, submission)
             while (saved.submissions.size > LIMIT) {
-                running.remove(saved.submissions.removeAt(saved.submissions.size - 1))?.let { dropped.add(it) }
+                running.remove(saved.submissions.removeAt(saved.submissions.size - 1))?.let {
+                    it.clearPassword()
+                    dropped.add(it)
+                }
             }
         }
         for (old in dropped) {
@@ -245,7 +271,8 @@ class Submissions(private val project: Project) : PersistentStateComponent<Submi
                 changed()
                 return
             }
-            val entry = Running(OSProcessHandler(commandLine), login)
+            val credentialJudge = (loginJudge ?: Judge.of(problemUrl))?.takeIf { it.name in PASSWORD_JUDGES }
+            val entry = Running(OSProcessHandler(commandLine), login, credentialJudge)
             started?.invoke(submission, entry.handler)
             val late = synchronized(lock) {
                 val gone = disposed || !listed(submission)
@@ -319,6 +346,9 @@ class Submissions(private val project: Project) : PersistentStateComponent<Submi
             val output = entry.output
             val before = output.eventTooLong
             val told = news(output)
+            if (output.isOver || output.outcome.isFinal) {
+                entry.clearPassword()
+            }
             // a message that is too long to be read: the tool is not followed further, and is stopped
             stop = output.eventTooLong && !before
             // every time the tool starts to wait, not the first only: what looked like a wait and was
@@ -371,14 +401,12 @@ class Submissions(private val project: Project) : PersistentStateComponent<Submi
         }
         ApplicationManager.getApplication().invokeLater({
             // taken here, a moment later: what the tool printed before asking has arrived by now
-            val question = synchronized(lock) {
-                if (running[submission] === entry) entry.output.takeQuestion() else null
-            } ?: return@invokeLater
-            // whether the tool is still there to be answered: it may go while a dialog is up
-            val waiting = { synchronized(lock) { !disposed && running[submission] === entry && !entry.output.isOver } }
-            val custom = answerer
-            val reply = if (custom != null) custom(project, doing(submission), question) else
-                ask(project, doing(submission), question, waiting)
+            val (question, password) = synchronized(lock) {
+                if (running[submission] !== entry) return@invokeLater
+                val asked = entry.output.takeQuestion() ?: return@invokeLater
+                asked to entry.takePassword(asked)
+            }
+            val reply = password ?: ask(submission, entry, question)
             // an answer that cannot be one is no answer: the tool says what it makes of that
             val line = question.line(reply) ?: "null"
             ApplicationManager.getApplication().executeOnPooledThread {
@@ -387,7 +415,7 @@ class Submissions(private val project: Project) : PersistentStateComponent<Submi
                 // asks next, having read it, is a new wait.
                 var there = false
                 follow(submission, entry) { output ->
-                    there = !output.isOver
+                    there = !output.isOver && (password == null || output.questionsAsked == question.ordinal)
                     there && output.answered()
                 }
                 if (there) {
@@ -397,6 +425,9 @@ class Submissions(private val project: Project) : PersistentStateComponent<Submi
                         input.flush()
                     } catch (ignored: java.io.IOException) {
                         // the tool has gone
+                        synchronized(lock) {
+                            if (entry.password?.ordinal == question.ordinal + 1) entry.clearPassword()
+                        }
                     }
                 } else if (reply != null) {
                     // an answer that was given to a dialog nobody waited behind is not dropped silently
@@ -406,8 +437,35 @@ class Submissions(private val project: Project) : PersistentStateComponent<Submi
         }, project.disposed)
     }
 
+    private fun ask(submission: Submission, entry: Running, question: SubmitterOutput.Question): String? {
+        // The tool may go while a dialog is up. Check again before keeping any password for it.
+        fun waiting() = synchronized(lock) { !disposed && running[submission] === entry && !entry.output.isOver }
+        val judge = entry.credentialJudge
+        if (judge != null && question.isLogin && question.site == judge.name) {
+            if (!waiting()) return null
+            val custom = credentialAnswerer
+            val credentials = (if (custom != null) custom(project, judge, question)
+                else LoginCredentialsDialog(project, judge, question, if (submission.login) null else doing(submission)).ask())
+                ?: return null
+            synchronized(lock) {
+                if (waiting() && !entry.output.outcome.isFinal && entry.output.questionsAsked == question.ordinal) {
+                    entry.password = PendingPassword(question.ordinal + 1, credentials.password)
+                } else {
+                    credentials.password.fill('\u0000')
+                }
+            }
+            return credentials.login
+        }
+        val custom = answerer
+        return if (custom != null) custom(project, doing(submission), question) else
+            ask(project, doing(submission), question, ::waiting)
+    }
+
     /** For tests: answers in the place of the dialogs, given the title of the dialog and the question. */
     internal var answerer: ((Project, String, SubmitterOutput.Question) -> String?)? = null
+
+    /** For tests: answers in the place of the combined login form. */
+    internal var credentialAnswerer: ((Project, Judge, SubmitterOutput.Question) -> LoginCredentials?)? = null
 
     /** For tests: called with every outcome that is announced, whether it sounds or not. */
     internal var announced: ((Outcome) -> Unit)? = null
@@ -425,6 +483,9 @@ class Submissions(private val project: Project) : PersistentStateComponent<Submi
         /** The variable that tells the submitter what it may say and ask on its standard error, and its value. */
         const val EVENTS_VARIABLE = "SUBMITTER_EVENTS"
         const val EVENTS = "ask"
+
+        /** The submitter asks these judges' login and password questions back to back. */
+        private val PASSWORD_JUDGES = setOf("codechef", "toph", "uoj", "ucup", "yosupo")
 
         /** What the user is told of an answer that was given once the submitter was gone. */
         const val ANSWER_NOT_USED = "the submitter had ended: the answer was not used"

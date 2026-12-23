@@ -371,10 +371,10 @@ address, the progress and the verdict as `##submitter {json}` lines on standard 
 those. With an older submitter the window reads its ordinary output instead: the verdict is then told from the
 colour of the line, or from its wording when the output has no colours.
 
-The variable is set to `ask`, which lets submitter ask the plugin what it would ask you in a terminal: a
-login and a password the first time, cookies when a session has expired. The plugin shows the question as a
-dialog, with what submitter says about where to get the answer, and gives it your answer; cancelling the
-dialog ends the submission. So there is no need to log in beforehand. A submitter older than that cannot
+The variable is set to `ask`, which lets submitter ask the plugin what it would ask you in a terminal. When
+a judge asks for a login and password, the IDE shows them in one form named for the judge, with the password
+masked. Other questions, such as a request for cookies, have their own dialogs with submitter's instructions.
+Cancelling the login form sends neither value. A submitter older than `ask` cannot
 ask here: the submission then fails saying that you are not logged in, and `submitter login <address of
 the problem>` in a terminal is the way.
 

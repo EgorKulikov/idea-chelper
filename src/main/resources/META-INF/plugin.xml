@@ -46,6 +46,11 @@
             <li>Java, Kotlin: an interactor that throws is a Wrong Answer (not where it is a VirtualMachineError, an InterruptedException or an IOException,
                 or the checker it asked that threw: a Runtime Error).</li>
         </ul>
+        <p>New in 5.1.8:</p>
+        <ul>
+            <li>Submit Solution and Log In to a Judge show one form when a judge asks for a login and password.
+                The password is masked, and canceling sends neither credential.</li>
+        </ul>
     ]]></change-notes>
 
     <depends>com.intellij.modules.platform</depends>

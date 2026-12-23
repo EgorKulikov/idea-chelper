@@ -20,6 +20,7 @@ import net.egork.chelper.submit.Submissions
 import net.egork.chelper.submit.SubmitterOutput
 import net.egork.chelper.submit.Web
 import java.io.File
+import java.util.Base64
 import javax.swing.JLabel
 import javax.swing.JPasswordField
 import javax.swing.JTextField
@@ -901,9 +902,12 @@ class SubmissionsTest : BasePlatformTestCase() {
     private fun credentialScript(vararg steps: Pair<JsonObject, Any?>, login: Boolean = false,
                                  pauseAfterLogin: File? = null): GeneralCommandLine {
         val fixture = Gson().toJson(steps.map { (question, answer) -> listOf(question, answer) })
+        // The JVM uses the native charset for process arguments, which may be ASCII.
+        val encodedFixture = Base64.getEncoder().encodeToString(fixture.toByteArray(Charsets.UTF_8))
         val script = """
-            import json, pathlib, sys, time
-            for index, (question, expected) in enumerate(json.loads(sys.argv[1])):
+            import base64, json, pathlib, sys, time
+            fixture = json.loads(base64.b64decode(sys.argv[1]).decode('utf-8'))
+            for index, (question, expected) in enumerate(fixture):
                 print('##submitter ' + json.dumps(question), file=sys.stderr, flush=True)
                 actual = json.loads(sys.stdin.readline())
                 if type(actual) != type(expected) or actual != expected:
@@ -918,7 +922,7 @@ class SubmissionsTest : BasePlatformTestCase() {
             if sys.argv[2] == 'false':
                 print('##submitter {"event":"verdict","outcome":"accepted","text":"Accepted"}', file=sys.stderr)
         """.trimIndent()
-        return GeneralCommandLine(Tools.python, "-X", "utf8", "-c", script, fixture, login.toString(), pauseAfterLogin?.path ?: "")
+        return GeneralCommandLine(Tools.python, "-X", "utf8", "-c", script, encodedFixture, login.toString(), pauseAfterLogin?.path ?: "")
     }
 
     fun testAnsweringTheSubmitter() {
